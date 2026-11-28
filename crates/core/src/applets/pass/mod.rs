@@ -10,6 +10,7 @@ pub mod service;
 pub(crate) fn status(error: domain::Error) -> canokey_protocol::response::StatusWord {
     use canokey_protocol::response::StatusWord as Sw;
     match error {
+        domain::Error::NoSpace => Sw::NOT_ENOUGH_MEMORY,
         domain::Error::Persistence => Sw::UNABLE_TO_PROCESS,
         _ => Sw::WRONG_DATA,
     }

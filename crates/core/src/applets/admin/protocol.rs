@@ -70,6 +70,7 @@ pub struct Grants {
 }
 pub(crate) fn auth_error(error: auth::Error) -> Sw {
     match error {
+        auth::Error::NoSpace => Sw::NOT_ENOUGH_MEMORY,
         auth::Error::Persistence => Sw::UNABLE_TO_PROCESS,
         auth::Error::Length => Sw::WRONG_LENGTH,
         auth::Error::Blocked => Sw::AUTHENTICATION_BLOCKED,
@@ -83,6 +84,7 @@ pub(crate) fn provision_error(error: crate::applets::ctap::provision::Error) -> 
     match error {
         Error::Length => Sw::WRONG_LENGTH,
         Error::Invalid => Sw::WRONG_DATA,
+        Error::NoSpace => Sw::NOT_ENOUGH_MEMORY,
         Error::Storage => Sw::UNABLE_TO_PROCESS,
         Error::NotActive => Sw::CONDITIONS_NOT_SATISFIED,
     }
@@ -91,6 +93,7 @@ pub(crate) fn provision_error(error: crate::applets::ctap::provision::Error) -> 
 fn ndef_error(error: crate::applets::ndef::ConfigurationError) -> Sw {
     match error {
         crate::applets::ndef::ConfigurationError::Value => Sw::WRONG_P1P2,
+        crate::applets::ndef::ConfigurationError::NoSpace => Sw::NOT_ENOUGH_MEMORY,
         crate::applets::ndef::ConfigurationError::Persistence => Sw::UNABLE_TO_PROCESS,
     }
 }

@@ -28,11 +28,23 @@ pub enum File {
 pub enum Failure {
     Missing,
     Io,
+    NoSpace,
 }
 #[cfg(feature = "admin")]
 pub(crate) enum ConfigurationError {
     Value,
     Persistence,
+    NoSpace,
+}
+#[cfg(feature = "admin")]
+impl ConfigurationError {
+    fn from_status(status: Sw) -> Self {
+        if status == Sw::NOT_ENOUGH_MEMORY {
+            Self::NoSpace
+        } else {
+            Self::Persistence
+        }
+    }
 }
 #[cfg(feature = "admin")]
 pub(crate) fn reset_persistent(
@@ -40,7 +52,7 @@ pub(crate) fn reset_persistent(
 ) -> Result<(), ConfigurationError> {
     Ndef::new()
         .install(true, p.storage)
-        .map_err(|_| ConfigurationError::Persistence)
+        .map_err(ConfigurationError::from_status)
 }
 #[cfg(feature = "admin")]
 pub(crate) fn configure_read_only(
@@ -52,7 +64,7 @@ pub(crate) fn configure_read_only(
     }
     Ndef::new()
         .set_read_only(value, p.storage)
-        .map_err(|_| ConfigurationError::Persistence)
+        .map_err(ConfigurationError::from_status)
 }
 #[cfg(feature = "admin")]
 pub(crate) fn configured_read_only(
@@ -72,6 +84,16 @@ pub trait Store {
         bytes: &[u8],
         truncate: bool,
     ) -> Result<(), Failure>;
+    fn write_message(&mut self, offset: usize, bytes: &[u8]) -> Result<(), Failure> {
+        let mut end = self.size(File::Message)?;
+        let zeros = [0; GAP_FILL_BYTES];
+        while end < offset {
+            let n = (offset - end).min(zeros.len());
+            self.write(File::Message, end, &zeros[..n], false)?;
+            end += n;
+        }
+        self.write(File::Message, offset, bytes, false)
+    }
 }
 pub struct Ndef {
     selected: Option<File>,
@@ -116,7 +138,7 @@ impl Ndef {
         let size = |result: Result<usize, Failure>| match result {
             Ok(n) => Ok(n),
             Err(Failure::Missing) => Ok(0),
-            Err(Failure::Io) => Err(Sw::UNABLE_TO_PROCESS),
+            Err(error) => Err(storage_status(error)),
         };
         if !reset {
             let cc = size(s.size(File::Capability))?;
@@ -128,9 +150,9 @@ impl Ndef {
             }
         }
         s.write(File::Message, 0, INITIAL, true)
-            .map_err(|_| Sw::UNABLE_TO_PROCESS)?;
+            .map_err(storage_status)?;
         s.write(File::Capability, 0, &DEFAULT_CC, true)
-            .map_err(|_| Sw::UNABLE_TO_PROCESS)?;
+            .map_err(storage_status)?;
         self.cc = DEFAULT_CC;
         self.valid = true;
         Ok(())
@@ -148,11 +170,11 @@ impl Ndef {
         if self.cc[14] == permission {
             return Ok(());
         }
+        if let Err(error) = s.write(File::Capability, 14, &[permission], false) {
+            self.valid = error == Failure::NoSpace;
+            return Err(storage_status(error));
+        }
         self.cc[14] = permission;
-        self.valid = false;
-        s.write(File::Capability, 14, &self.cc[14..], false)
-            .map_err(|_| Sw::UNABLE_TO_PROCESS)?;
-        self.valid = true;
         Ok(())
     }
     pub fn select(&mut self, p1: u8, p2: u8, data: &[u8]) -> Result<(), Sw> {
@@ -251,25 +273,9 @@ impl Ndef {
         }
         // Do not retain a continuation after an uncertain persistence result.
         self.write_offset = None;
-        Self::fill_gap(offset, s)?;
-        s.write(File::Message, offset, data, false)
-            .map_err(|_| Sw::UNABLE_TO_PROCESS)?;
+        s.write_message(offset, data).map_err(storage_status)?;
         if chained {
             self.write_offset = Some(offset + data.len());
-        }
-        Ok(())
-    }
-    /// Extend the stored prefix with zeros up to `offset`. Interrupted fills
-    /// leave only zeros that already read as zero, so they are invisible.
-    #[inline(never)]
-    fn fill_gap(offset: usize, s: &mut (impl Store + ?Sized)) -> Result<(), Sw> {
-        let mut end = s.size(File::Message).map_err(|_| Sw::UNABLE_TO_PROCESS)?;
-        let zeros = [0; GAP_FILL_BYTES];
-        while end < offset {
-            let n = (offset - end).min(GAP_FILL_BYTES);
-            s.write(File::Message, end, &zeros[..n], false)
-                .map_err(|_| Sw::UNABLE_TO_PROCESS)?;
-            end += n;
         }
         Ok(())
     }
@@ -281,13 +287,24 @@ fn record(file: File) -> crate::ports::Record {
         File::Message => crate::ports::Record::NdefMessage,
     }
 }
+fn storage_status(error: Failure) -> Sw {
+    if error == Failure::NoSpace {
+        Sw::NOT_ENOUGH_MEMORY
+    } else {
+        Sw::UNABLE_TO_PROCESS
+    }
+}
 fn failure(error: crate::ports::StorageError) -> Failure {
     match error {
         crate::ports::StorageError::Missing => Failure::Missing,
+        crate::ports::StorageError::NoSpace => Failure::NoSpace,
         _ => Failure::Io,
     }
 }
 impl<T: crate::ports::Storage + ?Sized> Store for T {
+    fn write_message(&mut self, offset: usize, bytes: &[u8]) -> Result<(), Failure> {
+        self.replace_ndef_at(offset as u32, bytes).map_err(failure)
+    }
     fn size(&mut self, file: File) -> Result<usize, Failure> {
         crate::ports::Storage::size(self, record(file))
             .map(|n| n as usize)

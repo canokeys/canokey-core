@@ -99,6 +99,9 @@ impl Storage for Records {
         )
         .map(|_| ())
     }
+    fn replace_ndef_at(&mut self, offset: u32, input: &[u8]) -> Result<(), StorageError> {
+        self.replace_at(Record::NdefMessage, offset, input)
+    }
     fn resize(&mut self, record: Record, length: u32) -> Result<(), StorageError> {
         mutation(host(|h| h.storage.resize(record.id(), length as usize)))
     }

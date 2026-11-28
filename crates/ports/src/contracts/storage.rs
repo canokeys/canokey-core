@@ -146,6 +146,19 @@ pub trait Storage {
     ) -> Result<(), StorageError> {
         Err(StorageError::Unavailable)
     }
+    /// Patch the NDEF message, zero-filling an offset beyond EOF. Backends
+    /// with admission must commit the gap and payload together.
+    #[cfg(feature = "ndef")]
+    fn replace_ndef_at(&mut self, offset: u32, input: &[u8]) -> Result<(), StorageError> {
+        const ZEROES: [u8; 256] = [0; 256];
+        let mut end = self.size(Record::NdefMessage)?;
+        while end < offset {
+            let n = (offset - end).min(ZEROES.len() as u32);
+            self.replace_at(Record::NdefMessage, end, &ZEROES[..n as usize])?;
+            end += n;
+        }
+        self.replace_at(Record::NdefMessage, offset, input)
+    }
     #[cfg(feature = "ndef")]
     fn resize(&mut self, _record: Record, _length: u32) -> Result<(), StorageError> {
         Err(StorageError::Unavailable)

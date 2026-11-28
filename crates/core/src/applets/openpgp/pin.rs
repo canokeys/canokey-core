@@ -27,6 +27,7 @@ fn min(id: Record) -> usize {
 }
 fn error(e: pin_mechanism::Error) -> Error {
     match e {
+        pin_mechanism::Error::NoSpace => Error::NoSpace,
         pin_mechanism::Error::Persistence => Error::Storage,
         pin_mechanism::Error::Length => Error::Length,
         pin_mechanism::Error::Blocked => Error::Blocked,

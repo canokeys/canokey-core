@@ -62,12 +62,15 @@ impl Pass {
         let result = match range {
             Some(range) => storage.replace_at(Record::Pass, range.start as u32, &self.slots[range]),
             None => storage.replace(Record::Pass, &self.slots),
-        }
-        .map_err(|_| Error::Persistence);
-        if result.is_err() {
+        };
+        if let Err(error) = result {
             self.available = false;
             memory.wipe(&mut self.slots);
-            return Err(Error::Persistence);
+            return Err(if error == StorageError::NoSpace {
+                Error::NoSpace
+            } else {
+                Error::Persistence
+            });
         }
         Ok(())
     }

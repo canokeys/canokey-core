@@ -86,7 +86,13 @@ impl RecordPin {
         let result = p
             .storage
             .replace(self.id, &b[..VALUE + value.len()])
-            .map_err(|_| Error::Persistence);
+            .map_err(|error| {
+                if error == canokey_ports::StorageError::NoSpace {
+                    Error::NoSpace
+                } else {
+                    Error::Persistence
+                }
+            });
         p.memory.wipe(&mut b);
         result
     }

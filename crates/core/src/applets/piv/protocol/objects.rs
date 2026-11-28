@@ -59,15 +59,23 @@ impl Put {
             if self.length + b.len() > self.cap {
                 return Err(Sw::WRONG_LENGTH);
             }
-            for (i, v) in b
-                .iter()
-                .enumerate()
-                .take(2usize.saturating_sub(self.length))
-            {
-                self.first[self.length + i] = *v;
+            let end = self.length + b.len();
+            if self.object.is_some_and(|i| i < repo::KEY_COUNT) {
+                // Delay the two-byte deletion encoding so deleting a missing
+                // certificate never needs to create an inline temporary.
+                if end <= self.first.len() {
+                    self.first[self.length..end].copy_from_slice(b);
+                    self.length = end;
+                    return Ok(());
+                }
+                if self.length <= self.first.len() {
+                    p.storage
+                        .stage_append(&self.first[..self.length])
+                        .map_err(repo::space)?;
+                }
             }
             p.storage.stage_append(b).map_err(repo::space)?;
-            self.length += b.len();
+            self.length = end;
         }
         Ok(())
     }
@@ -82,6 +90,11 @@ impl Put {
             p.storage.stage_abort();
             p.storage.remove(repo::OBJECTS[i]).map_err(repo::io)?;
         } else {
+            if i < repo::KEY_COUNT && self.length <= self.first.len() {
+                p.storage
+                    .stage_append(&self.first[..self.length])
+                    .map_err(repo::space)?;
+            }
             p.storage
                 .stage_commit(repo::OBJECTS[i])
                 .map_err(repo::space)?;

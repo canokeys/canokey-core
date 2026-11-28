@@ -13,6 +13,7 @@ pub(crate) enum Error {
     Length,
     Invalid,
     Storage,
+    NoSpace,
     NotActive,
 }
 
@@ -35,7 +36,7 @@ pub(crate) fn install_key(
             .map_err(|_| Error::Invalid)?;
         p.storage
             .replace(Record::CtapAttestationKey, &w.key.bytes[..32])
-            .map_err(|_| Error::Storage)?;
+            .map_err(storage_error)?;
         super::settings::save(&super::settings::Sm2::DEFAULT.encode(), p)
     })();
     w.clear(p.memory);
@@ -45,10 +46,18 @@ pub(crate) fn install_key(
 #[cfg(feature = "admin")]
 pub(crate) struct Certificate(canokey_ctap::provision::Certificate);
 #[cfg(feature = "admin")]
+fn storage_error(error: crate::ports::StorageError) -> Error {
+    if error == crate::ports::StorageError::NoSpace {
+        Error::NoSpace
+    } else {
+        Error::Storage
+    }
+}
+#[cfg(feature = "admin")]
 fn stage_error(error: canokey_ctap::provision::StageError<crate::ports::StorageError>) -> Error {
     use canokey_ctap::provision::StageError;
     match error {
-        StageError::Source(_) => Error::Storage,
+        StageError::Source(error) => storage_error(error),
         StageError::Length => Error::Length,
         StageError::NotActive => Error::NotActive,
     }

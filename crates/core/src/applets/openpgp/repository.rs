@@ -115,7 +115,7 @@ pub fn save_state(
 ) -> Result<(), Error> {
     p.storage
         .replace(Record::PgpState, &b[..state_layout::USED_END])
-        .map_err(io)
+        .map_err(space)
 }
 pub fn meta(
     p: &mut Platform<'_, impl crate::ports::Backends>,
@@ -172,7 +172,7 @@ pub fn empty_key(
 ) -> Result<(), Error> {
     let mut record = [FORMAT_VERSION; 1 + META_LEN];
     record[1..].copy_from_slice(m);
-    p.storage.replace(KEYS[role], &record).map_err(io)
+    p.storage.replace(KEYS[role], &record).map_err(space)
 }
 pub fn load_key(
     p: &mut Platform<'_, impl crate::ports::Backends>,
@@ -231,7 +231,7 @@ pub fn reset(p: &mut Platform<'_, impl crate::ports::Backends>) -> Result<(), Er
         m[key_meta::VERSION] = FORMAT_VERSION;
         m[key_meta::ALGORITHM] = crate::ports::alg::RSA2048;
         empty_key(p, i, &m)?;
-        p.storage.replace(CERTS[i], &[]).map_err(io)?;
+        p.storage.replace(CERTS[i], &[]).map_err(space)?;
     }
     s[state_layout::SEX] = 1;
     s[state_layout::SEX + 1] = b'9'; // ISO 5218: sex not applicable.

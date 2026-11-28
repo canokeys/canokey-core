@@ -66,6 +66,7 @@ pub enum WriteError {
     Length,
     Invalid,
     Storage,
+    NoSpace,
 }
 
 /// Validate before the first storage operation. The caller must already hold
@@ -75,5 +76,11 @@ pub fn save(wire: &[u8], target: &mut impl Sm2Settings) -> Result<(), WriteError
         return Err(WriteError::Length);
     }
     Sm2::decode(wire).ok_or(WriteError::Invalid)?;
-    target.replace(wire).map_err(|_| WriteError::Storage)
+    target.replace(wire).map_err(|error| {
+        if error == StorageError::NoSpace {
+            WriteError::NoSpace
+        } else {
+            WriteError::Storage
+        }
+    })
 }

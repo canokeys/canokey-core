@@ -52,6 +52,8 @@ pub(crate) use record::RecordPin;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Error {
     Persistence,
+    #[cfg(any(feature = "admin", feature = "openpgp"))]
+    NoSpace,
     #[cfg(any(feature = "admin", feature = "openpgp", feature = "piv"))]
     #[cfg_attr(
         all(feature = "piv", not(any(feature = "admin", feature = "openpgp"))),

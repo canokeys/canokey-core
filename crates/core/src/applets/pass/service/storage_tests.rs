@@ -6,6 +6,7 @@ struct Disk {
     bytes: [u8; FILE_SIZE],
     length: Option<usize>,
     fail: bool,
+    full: bool,
     applied: bool,
     patches: usize,
     last: (u32, usize),
@@ -16,6 +17,7 @@ impl Disk {
             bytes: [0; FILE_SIZE],
             length: None,
             fail: false,
+            full: false,
             applied: false,
             patches: 0,
             last: (0, 0),
@@ -34,6 +36,9 @@ impl Storage for Disk {
             self.length.is_none(),
             "only initialization replaces the file"
         );
+        if self.full {
+            return Err(StorageError::NoSpace);
+        }
         self.bytes.copy_from_slice(input);
         self.length = Some(input.len());
         Ok(())
@@ -147,4 +152,15 @@ fn clear_publishes_both_slots_once() {
     pass.install(&mut disk, &Wipe).unwrap();
     assert!(matches!(pass.slot(0), Ok(Slot::Off)));
     assert!(matches!(pass.slot(1), Ok(Slot::Off)));
+}
+
+#[test]
+fn full_storage_rejects_initialization_without_publishing_a_pass_record() {
+    let mut disk = Disk::new();
+    disk.full = true;
+    let mut pass = Pass::new();
+    let error = pass.install(&mut disk, &Wipe).unwrap_err();
+    assert_eq!(crate::applets::pass::status(error).value(), 0x6a84);
+    assert!(disk.length.is_none());
+    assert!(pass.slots.iter().all(|&byte| byte == 0));
 }

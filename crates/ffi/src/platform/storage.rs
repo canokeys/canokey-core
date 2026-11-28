@@ -355,6 +355,11 @@ impl Storage for StorageBackend {
         )
         .map(|_| ())
     }
+    #[cfg(all(feature = "ndef", feature = "storage-fixture"))]
+    fn replace_ndef_at(&mut self, offset: u32, input: &[u8]) -> Result<(), StorageError> {
+        self.replace_at(Record::NdefMessage, offset, input)
+    }
+
     fn load(&mut self, file: Record, out: &mut [u8]) -> Result<usize, StorageError> {
         #[cfg(feature = "storage")]
         {

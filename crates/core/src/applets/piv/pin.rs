@@ -140,12 +140,12 @@ impl Pins {
         self.state.encode(&mut bytes);
         let result = p.storage.replace(Record::PivState, &bytes);
         p.memory.wipe(&mut bytes);
-        if result.is_err() {
+        if let Err(error) = result {
             // A failed commit may have taken effect. Reload before any further
             // credential operation; never authorize from the speculative cache.
             self.available = false;
             self.state.pin_ok = false;
-            return Err(Sw::UNABLE_TO_PROCESS);
+            return Err(super::repository::space(error));
         }
         Ok(())
     }
@@ -211,6 +211,8 @@ impl Pins {
                 self.state.pin_ok = false;
                 Sw::UNABLE_TO_PROCESS
             }
+            #[cfg(any(feature = "admin", feature = "openpgp"))]
+            Error::NoSpace => Sw::NOT_ENOUGH_MEMORY,
             Error::Length => Sw::WRONG_LENGTH,
             Error::Blocked => Sw::AUTHENTICATION_BLOCKED,
             Error::Retries(n) => Sw::retries(n),

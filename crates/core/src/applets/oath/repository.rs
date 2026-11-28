@@ -54,8 +54,7 @@ const FILE_HEADER_BYTES: u32 = NEXT_ID + ID_BYTES as u32;
 fn io(_: StorageError) -> Error {
     Error::Storage
 }
-// Only insertion and staged rewrites can grow the record; ordinary storage
-// failures keep the shared constant mapping above.
+// Writes that can grow a record preserve the admission result.
 fn space(error: StorageError) -> Error {
     if error == StorageError::NoSpace {
         Error::NoSpace
@@ -87,7 +86,7 @@ impl<S: Storage + ?Sized, M: Memory + ?Sized> Store<'_, S, M> {
         self.located = None;
         self.storage
             .replace(Record::OathRecords, &empty_file())
-            .map_err(io)
+            .map_err(space)
     }
     pub fn install(&mut self) -> Result<(), Error> {
         self.located = None;
@@ -185,7 +184,6 @@ impl<S: Storage + ?Sized, M: Memory + ?Sized> Store<'_, S, M> {
     fn rewrite(&mut self, id: CredentialId, value: Option<&Credential>) -> Result<(), Error> {
         let (size, next) = self.header()?;
         let entry = self.locate(id)?;
-        self.located = None;
         let mut header = empty_file();
         header[NEXT_ID as usize..].copy_from_slice(&next.max(id.0.saturating_add(1)).to_be_bytes());
         let mut chunk = [0; COPY_CHUNK_BYTES];
@@ -221,6 +219,9 @@ impl<S: Storage + ?Sized, M: Memory + ?Sized> Store<'_, S, M> {
         })();
         if result.is_err() {
             self.storage.stage_abort();
+        }
+        if result != Err(StorageError::NoSpace) {
+            self.located = None;
         }
         self.memory.wipe(&mut chunk);
         self.memory.wipe(&mut bytes);
@@ -352,7 +353,7 @@ impl<S: Storage + ?Sized, M: Memory + ?Sized> auth::Repository for Store<'_, S, 
         let result = self
             .storage
             .replace(Record::OathMetadata, &bytes[..n])
-            .map_err(io);
+            .map_err(space);
         self.memory.wipe(&mut bytes);
         result
     }
@@ -367,7 +368,7 @@ pub fn reset(
 ) -> Result<(), Error> {
     storage
         .replace(Record::OathRecords, &empty_file())
-        .map_err(io)?;
+        .map_err(space)?;
     let mut mac = Mac::new(crypto, memory);
     let metadata = auth::Metadata::new(&mut mac)?;
     auth::Repository::replace(&mut Store::new(storage, memory), &metadata)

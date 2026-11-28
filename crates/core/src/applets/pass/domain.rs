@@ -20,6 +20,7 @@ pub enum Error {
     Record,
     Output,
     Persistence,
+    NoSpace,
 }
 #[derive(Clone, Copy)]
 pub struct SlotIndex(usize);

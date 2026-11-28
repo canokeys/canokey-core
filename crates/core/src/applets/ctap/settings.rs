@@ -22,6 +22,7 @@ pub(crate) fn save(
         match error {
             WriteError::Length => Error::Length,
             WriteError::Invalid => Error::Invalid,
+            WriteError::NoSpace => Error::NoSpace,
             WriteError::Storage => Error::Storage,
         }
     })

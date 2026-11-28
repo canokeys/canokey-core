@@ -206,7 +206,10 @@ impl Storage {
     pub fn patch(&mut self, id: u8, offset: usize, data: &[u8]) -> Result<usize, i32> {
         let id = self.check(id, 0)?;
         let mut record = self.records[id].as_ref().ok_or(-1)?.clone();
-        if offset > record.len() || offset > MAX_RECORD || data.len() > MAX_RECORD - offset {
+        if (offset > record.len() && id != Record::NdefMessage.id() as usize)
+            || offset > MAX_RECORD
+            || data.len() > MAX_RECORD - offset
+        {
             return Err(-2);
         }
         record.resize(record.len().max(offset + data.len()), 0);

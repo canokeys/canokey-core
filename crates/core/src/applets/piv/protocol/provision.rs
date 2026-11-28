@@ -77,7 +77,7 @@ impl Piv {
                     INSTALL_PENDING
                 }],
             )
-            .map_err(repo::io)?;
+            .map_err(repo::space)?;
         for id in repo::KEYS.iter().take(repo::USER_KEY_COUNT) {
             p.storage.remove(*id).map_err(repo::io)?;
         }
@@ -90,7 +90,7 @@ impl Piv {
         let r = p
             .storage
             .replace(Record::PivManagement, &m)
-            .map_err(repo::io);
+            .map_err(repo::space);
         p.memory.wipe(&mut m);
         r?;
         // Card Capability Container (CCC): F0 identifier, F1/F2 version 2.1,
@@ -106,7 +106,7 @@ impl Piv {
             .map_err(|_| Sw::UNABLE_TO_PROCESS)?;
         p.storage
             .replace(repo::OBJECTS[repo::CAPABILITY_OBJECT_INDEX], &ccc)
-            .map_err(repo::io)?;
+            .map_err(repo::space)?;
         // Cardholder Unique Identifier (CHUID): fixed FASC-N (30), random GUID
         // (34), expiration date 20500101 (35), empty issuer signature (3E),
         // and error-detection code (FE). The outer 53 wraps the object content.
@@ -122,16 +122,16 @@ impl Piv {
             .map_err(|_| Sw::UNABLE_TO_PROCESS)?;
         p.storage
             .replace(repo::OBJECTS[repo::CHUID_OBJECT_INDEX], &chuid)
-            .map_err(repo::io)?;
+            .map_err(repo::space)?;
         if reset_credentials {
             self.pins
                 .defaults(super::super::pin::RETRIES, super::super::pin::RETRIES, p)?;
         }
         p.storage
             .replace(Record::PivConfig, &self.config)
-            .map_err(repo::io)?;
+            .map_err(repo::space)?;
         p.storage
             .replace(Record::PivProvision, &[COMPLETE])
-            .map_err(repo::io)
+            .map_err(repo::space)
     }
 }
