@@ -88,11 +88,11 @@ development version 0.0.0, matching the common version policy.
   copy-on-write data and atomic metadata commit. LittleFS can still copy the
   suffix after an early-file write; this is not an eight-byte physical Flash
   write guarantee. Deletion and rename copy the file through 256-byte stack
-  chunks into the staging file. File caches are word aligned. Insertion
-  admission accounts for two 512-byte growth pages plus
-  `max(20 KiB, ceil((file_bytes + 146) / 512) * 512 + 8 * 512)` of OATH-local
-  update margin, which covers the staged copy for a later deletion. Other
-  applets do not enforce it, so it is not a global reserve. Mount failure never
+  chunks into the staging file. File caches are word aligned. OATH keeps no
+  space reserve of its own: the platform storage backend admits insertion and
+  staged rewrites and reports `StorageError::NoSpace`, which OATH returns as
+  `0x6A84`. The CIU backend reserves room for the largest record copy, which
+  covers the staged copy for a later deletion or rename. Mount failure never
   formats. Provision fresh storage: old empty and populated OATH files are
   rejected by the `OAT3` header check, not imported or silently reinterpreted.
   Uncertain writes disable storage until remount.

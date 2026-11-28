@@ -41,9 +41,10 @@ fn master(
             .random(&mut key)
             .map_err(|_| Status::Other)
             .and_then(|()| {
+                // First use creates the record, so admission can reject it.
                 p.storage
                     .replace(Record::CtapMaster, &key)
-                    .map_err(|_| Status::Other)
+                    .map_err(super::resident::space_status)
             }),
         Err(StorageError::Missing) => Err(Status::NoCredentials),
         _ => Err(Status::Other),
@@ -322,10 +323,11 @@ pub(super) fn counter(
         .ok_or(Status::Other)?;
     bytes = n.to_be_bytes();
     // Persist before publishing a signature; interrupted calls may skip counts,
-    // but can never publish the same count after a reboot.
+    // but can never publish the same count after a reboot. The first
+    // registration creates this record, so admission can reject it.
     p.storage
         .replace(Record::CtapCounter, &bytes)
-        .map_err(|_| Status::Other)?;
+        .map_err(super::resident::space_status)?;
     Ok(bytes)
 }
 
