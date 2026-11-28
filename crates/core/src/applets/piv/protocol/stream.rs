@@ -339,7 +339,7 @@ impl Piv {
             {
                 if let Err(error) = p.storage.stage_commit(repo::KEYS[id as usize]) {
                     p.storage.stage_abort();
-                    return Err(repo::io(error));
+                    return Err(repo::space(error));
                 }
             }
             Ok(out.len())

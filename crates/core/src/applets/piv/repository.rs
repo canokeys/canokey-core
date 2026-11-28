@@ -103,6 +103,15 @@ pub const DEFAULT_MGMT: [u8; MANAGEMENT_KEY_BYTES] = [
 pub fn io(_: StorageError) -> Sw {
     Sw::UNABLE_TO_PROCESS
 }
+/// Mapping for writes that can grow a record: key commits and PUT DATA.
+/// Other storage failures keep the constant mapping in `io`.
+pub fn space(error: StorageError) -> Sw {
+    if error == StorageError::NoSpace {
+        Sw::NOT_ENOUGH_MEMORY
+    } else {
+        Sw::UNABLE_TO_PROCESS
+    }
+}
 pub fn slot(id: u8) -> Result<usize, Sw> {
     SLOTS.iter().position(|s| *s == id).ok_or(Sw::WRONG_P1P2)
 }
@@ -291,7 +300,7 @@ pub fn save(
     p: &mut Platform<'_, impl crate::ports::Backends>,
 ) -> Result<(), Sw> {
     let a = m[ALGORITHM];
-    key_storage::commit(p.storage, KEYS[id], rsa(a), width(a), key, footer(m)).map_err(io)
+    key_storage::commit(p.storage, KEYS[id], rsa(a), width(a), key, footer(m)).map_err(space)
 }
 /// A label change resizes the record, so it republishes the existing key with
 /// the new footer through staging; interruption keeps the old key and label.
@@ -487,4 +496,11 @@ mod object_tests {
             requires_pin: pin,
         })
     }
+}
+
+#[test]
+fn budget_rejection_maps_to_not_enough_memory() {
+    assert_eq!(space(StorageError::NoSpace).value(), 0x6a84);
+    assert_eq!(space(StorageError::Uncertain), Sw::UNABLE_TO_PROCESS);
+    assert_eq!(io(StorageError::NoSpace), Sw::UNABLE_TO_PROCESS);
 }

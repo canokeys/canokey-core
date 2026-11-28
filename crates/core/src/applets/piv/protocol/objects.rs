@@ -51,7 +51,7 @@ impl Put {
                     self.cap = descriptor.capacity_bytes;
                     p.storage
                         .stage_target(repo::OBJECTS[descriptor.index], None)
-                        .map_err(repo::io)?;
+                        .map_err(repo::space)?;
                 }
             }
         }
@@ -66,7 +66,7 @@ impl Put {
             {
                 self.first[self.length + i] = *v;
             }
-            p.storage.stage_append(b).map_err(repo::io)?;
+            p.storage.stage_append(b).map_err(repo::space)?;
             self.length += b.len();
         }
         Ok(())
@@ -82,7 +82,9 @@ impl Put {
             p.storage.stage_abort();
             p.storage.remove(repo::OBJECTS[i]).map_err(repo::io)?;
         } else {
-            p.storage.stage_commit(repo::OBJECTS[i]).map_err(repo::io)?;
+            p.storage
+                .stage_commit(repo::OBJECTS[i])
+                .map_err(repo::space)?;
         }
         Ok(0)
     }

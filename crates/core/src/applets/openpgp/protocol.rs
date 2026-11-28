@@ -155,7 +155,7 @@ impl OpenPgp {
                 p.storage.stage_begin().map_err(io)?;
                 p.storage
                     .stage_target(CERTS[self.occurrence], None)
-                    .map_err(io)?;
+                    .map_err(repo::space)?;
                 Request::Certificate
             }
             IMPORT_KEY => {
@@ -185,7 +185,7 @@ impl OpenPgp {
                     .ok_or(Sw::WRONG_LENGTH)?;
                 return Ok(());
             }
-            Request::Certificate => p.storage.stage_append(b).map_err(io)?,
+            Request::Certificate => p.storage.stage_append(b).map_err(repo::space)?,
             Request::Import => self.import.feed(b, &mut w.key.bytes, p)?,
             Request::None => return Err(Sw::COMMAND_NOT_ALLOWED),
         }
@@ -249,7 +249,7 @@ impl OpenPgp {
                 let r = p
                     .storage
                     .stage_commit(CERTS[self.occurrence])
-                    .map_err(|e| Sw::from(io(e)));
+                    .map_err(|e| Sw::from(repo::space(e)));
                 if r.is_err() {
                     p.storage.stage_abort()
                 }
@@ -472,6 +472,7 @@ impl From<super::domain::Error> for Sw {
     fn from(error: super::domain::Error) -> Self {
         use super::domain::Error;
         match error {
+            Error::NoSpace => Sw::NOT_ENOUGH_MEMORY,
             Error::Storage | Error::Crypto => Sw::UNABLE_TO_PROCESS,
             Error::Data => Sw::WRONG_DATA,
             Error::Length => Sw::WRONG_LENGTH,

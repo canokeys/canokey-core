@@ -110,7 +110,6 @@ unsafe extern "C" {
 ))]
 unsafe extern "C" {
     fn ck_platform_read_at(file: u8, offset: u32, out: *mut u8, len: usize) -> i32;
-    fn ck_platform_has_space(bytes: u32, reserve: u32) -> i32;
 }
 
 #[cfg(feature = "ndef")]
@@ -356,22 +355,6 @@ impl Storage for StorageBackend {
         )
         .map(|_| ())
     }
-    #[cfg(any(
-        feature = "oath",
-        feature = "openpgp",
-        feature = "piv",
-        feature = "ctap",
-        feature = "ndef"
-    ))]
-    fn has_space(&mut self, bytes: u32, reserve: u32) -> Result<bool, StorageError> {
-        // SAFETY: The native storage adapter runs synchronously on the serialized storage owner.
-        match unsafe { ck_platform_has_space(bytes, reserve) } {
-            0 => Ok(false),
-            1 => Ok(true),
-            _ => Err(StorageError::Unavailable),
-        }
-    }
-
     fn load(&mut self, file: Record, out: &mut [u8]) -> Result<usize, StorageError> {
         #[cfg(feature = "storage")]
         {

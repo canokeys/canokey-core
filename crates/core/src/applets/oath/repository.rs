@@ -42,22 +42,8 @@ const ID_BYTES: usize = 4;
 const ENTRY_HEADER_BYTES: usize = ID_BYTES + codec::HEADER_BYTES;
 // Largest stored entry: ID plus a credential with maximum name and key.
 const MAX_ENTRY_BYTES: u32 = (ID_BYTES + codec::LENGTH) as u32;
-const STORAGE_PAGE_BYTES: u32 = 512;
-// Measured 204-page CIU policy: metadata compaction margin above the projected
-// OATH file copy, with a 20 KiB floor for the primary mixed workload.
-const METADATA_MARGIN_PAGES: u32 = 8;
-const MIN_UPDATE_RESERVE_BYTES: u32 = 20 * 1024;
-// Conservative durable growth for appending an entry, including a CTZ page.
-const PROJECTED_GROWTH_PAGES: u32 = 2;
 // Bounded stack chunk for copying entries into a staged replacement file.
 const COPY_CHUNK_BYTES: usize = 256;
-// OATH-local admission margin, not a reservation enforced by other applets.
-// Deletion and renaming stage a full copy, and a counter patch near the
-// beginning copies the surviving CTZ tail; both need about the file size.
-fn update_reserve(size: u32) -> u32 {
-    let pages = (size + MAX_ENTRY_BYTES).div_ceil(STORAGE_PAGE_BYTES);
-    ((pages + METADATA_MARGIN_PAGES) * STORAGE_PAGE_BYTES).max(MIN_UPDATE_RESERVE_BYTES)
-}
 // File layout: magic, then a big-endian lower bound for the next credential ID,
 // then packed entries (ID4, header6, name, key, counter8) with no padding.
 // Every ID ever assigned is below max(next, largest live ID + 1), so deleted
@@ -67,6 +53,15 @@ const NEXT_ID: u32 = FILE_MAGIC.len() as u32;
 const FILE_HEADER_BYTES: u32 = NEXT_ID + ID_BYTES as u32;
 fn io(_: StorageError) -> Error {
     Error::Storage
+}
+// Only insertion and staged rewrites can grow the record; ordinary storage
+// failures keep the shared constant mapping above.
+fn space(error: StorageError) -> Error {
+    if error == StorageError::NoSpace {
+        Error::NoSpace
+    } else {
+        Error::Storage
+    }
 }
 impl<C: BackendCrypto + ?Sized, M: Memory + ?Sized> Crypto for Mac<'_, C, M> {
     fn hmac(
@@ -229,7 +224,7 @@ impl<S: Storage + ?Sized, M: Memory + ?Sized> Store<'_, S, M> {
         }
         self.memory.wipe(&mut chunk);
         self.memory.wipe(&mut bytes);
-        result.map_err(io)
+        result.map_err(space)
     }
 }
 fn empty_file() -> [u8; FILE_HEADER_BYTES as usize] {
@@ -306,16 +301,6 @@ impl<S: Storage + ?Sized, M: Memory + ?Sized> Repository for Store<'_, S, M> {
             next = next.max(entry.id.0.checked_add(1).ok_or(Error::NoSpace)?);
             offset = entry.end;
         }
-        if !self
-            .storage
-            .has_space(
-                PROJECTED_GROWTH_PAGES * STORAGE_PAGE_BYTES,
-                update_reserve(size),
-            )
-            .map_err(io)?
-        {
-            return Err(Error::NoSpace);
-        }
         // u32::MAX is never assigned, so `id + 1` always bounds deleted IDs.
         if next == u32::MAX {
             return Err(Error::NoSpace);
@@ -328,7 +313,7 @@ impl<S: Storage + ?Sized, M: Memory + ?Sized> Repository for Store<'_, S, M> {
         let result = self
             .storage
             .replace_at(Record::OathRecords, size, &bytes[..length])
-            .map_err(io);
+            .map_err(space);
         self.memory.wipe(&mut bytes);
         result.map(|()| id)
     }

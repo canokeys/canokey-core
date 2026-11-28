@@ -60,6 +60,14 @@ pub const CERTS: [Record; 3] = [Record::PgpCertSig, Record::PgpCertDec, Record::
 pub fn io(_: StorageError) -> Error {
     Error::Storage
 }
+/// Mapping for writes that can grow a record: key and certificate commits.
+pub fn space(error: StorageError) -> Error {
+    if error == StorageError::NoSpace {
+        Error::NoSpace
+    } else {
+        Error::Storage
+    }
+}
 // State: version, terminated, PW1 reuse, cache seconds, reserved[4];
 // CA fingerprints[60]; length-prefixed name(39), login(63), lang(8), sex(1), URL(255).
 pub fn field(tag: u16) -> Option<(usize, usize)> {
@@ -208,7 +216,7 @@ pub fn save_key(
         b,
         &m,
     )
-    .map_err(io)
+    .map_err(space)
 }
 pub fn reset(p: &mut Platform<'_, impl crate::ports::Backends>) -> Result<(), Error> {
     let mut s = [0; STATE_LEN];
@@ -251,4 +259,15 @@ pub fn terminated(p: &mut Platform<'_, impl crate::ports::Backends>) -> Result<b
         return Err(Error::Storage);
     }
     Ok(bytes[state_layout::TERMINATED] != 0)
+}
+
+#[test]
+fn budget_rejection_maps_to_not_enough_memory() {
+    use canokey_protocol::response::StatusWord as Sw;
+    assert_eq!(Sw::from(space(StorageError::NoSpace)).value(), 0x6a84);
+    assert_eq!(Sw::from(io(StorageError::NoSpace)), Sw::UNABLE_TO_PROCESS);
+    assert_eq!(
+        Sw::from(space(StorageError::Uncertain)),
+        Sw::UNABLE_TO_PROCESS
+    );
 }

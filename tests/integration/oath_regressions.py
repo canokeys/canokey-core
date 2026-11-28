@@ -147,8 +147,8 @@ def run(library):
                 before=record_size();cmd(2,data=tlv(0x71,b'R-1'),le=None)
                 put(b'R-3',0x21)
                 assert record_size()==before
-                # A shared OATH file grows beyond 32 KiB until the free-space
-                # reserve is reached, then reports full without losing records.
+                # A shared OATH file grows beyond 32 KiB until the host image
+                # rejects growth, then reports full without losing records.
                 filled = []
                 for i in range(1024):
                     name = f'capacity-{i:04d}'.encode().ljust(64, b'x')

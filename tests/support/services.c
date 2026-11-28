@@ -101,10 +101,6 @@ int32_t ck_platform_write_at(uint8_t id, uint32_t offset, const uint8_t *input, 
   if (offset + n > (uint32_t)sizes[id]) sizes[id] = (int32_t)(offset + n);
   return (int32_t)n;
 }
-int32_t ck_platform_has_space(uint32_t bytes, uint32_t reserve) {
-  (void)reserve;
-  return bytes + (uint32_t)sizes[3] <= sizeof(files[3]);
-}
 #endif
 int32_t ck_platform_mac(uint8_t alg, const uint8_t *key, size_t k, const uint8_t *input, size_t n, uint8_t out[64]) {
   const EVP_MD *md = alg == 1 ? EVP_sha1() : alg == 2 ? EVP_sha256() : EVP_sha512();

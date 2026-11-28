@@ -36,11 +36,18 @@ fn count(
     match value {
         Ok(n) if expected.is_none_or(|expected| n == expected) => Ok(n),
         Err(-1) if expected.is_none() => Err(StorageError::Missing),
+        Err(crate::storage::NO_SPACE) => Err(StorageError::NoSpace),
         _ => Err(failure),
     }
 }
 fn mutation(value: Result<(), i32>) -> Result<(), StorageError> {
-    value.map_err(|_| StorageError::Uncertain)
+    value.map_err(|error| {
+        if error == crate::storage::NO_SPACE {
+            StorageError::NoSpace
+        } else {
+            StorageError::Uncertain
+        }
+    })
 }
 impl Records {
     fn stage(&mut self, operation: u8, id: u8, bytes: &[u8]) -> Result<(), StorageError> {
@@ -105,10 +112,6 @@ impl Storage for Records {
                     Err(StorageError::Unavailable)
                 }
             })
-    }
-    fn has_space(&mut self, bytes: u32, reserve: u32) -> Result<bool, StorageError> {
-        self.usage()
-            .map(|(used, total)| total - used >= reserve && total - used - reserve >= bytes)
     }
     fn config_read(&mut self, offset: usize, bytes: &mut [u8]) -> Result<(), StorageError> {
         host(|h| h.storage.config_read(offset, bytes)).map_err(|_| StorageError::Unavailable)

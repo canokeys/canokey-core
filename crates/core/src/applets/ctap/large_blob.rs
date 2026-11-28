@@ -351,10 +351,10 @@ impl Session {
             self.upload.length = length.get();
             self.upload.next = 0;
             self.upload.checksum.fill(0);
-            p.storage.stage_begin().map_err(|_| Status::Other)?;
+            p.storage.stage_begin().map_err(stage_status)?;
             p.storage
                 .stage_target(Record::CtapLargeBlob, Some(u32::from(length.get())))
-                .map_err(|_| Status::Other)?;
+                .map_err(stage_status)?;
             self.upload.active = true;
             p.crypto
                 .digest(DigestOperation::Init, &mut self.upload.hash, &[], &mut [])
@@ -387,7 +387,7 @@ impl Session {
         // This is the requested durable blob, written only after authentication.
         p.storage
             .stage_append(&params.bytes[..n])
-            .map_err(|_| Status::Other)?;
+            .map_err(stage_status)?;
         // Offset equals the old cursor (or zero); end was bounded by length.
         self.upload.next = end as u16;
         if self.upload.next == self.upload.length {
@@ -405,11 +405,19 @@ impl Session {
             }
             p.storage
                 .stage_commit(Record::CtapLargeBlob)
-                .map_err(|_| Status::Other)?;
+                .map_err(stage_status)?;
             self.upload.active = false;
         }
         w.output[0] = 0;
         Ok(1)
+    }
+}
+
+fn stage_status(error: crate::ports::StorageError) -> Status {
+    if error == crate::ports::StorageError::NoSpace {
+        Status::LargeBlobFull
+    } else {
+        Status::Other
     }
 }
 
@@ -457,6 +465,9 @@ mod tests {
         assert_eq!(parser.finish().err(), Some(Status::InvalidParameter));
         let mut storage = Records::default();
         storage.stage_begin().unwrap();
+        storage
+            .stage_target(Record::CtapLargeBlob, Some(3))
+            .unwrap();
         storage.stage_append(b"abc").unwrap();
         let mut session = Session::new();
         session.upload.active = true;
@@ -479,4 +490,11 @@ mod tests {
         assert_eq!(session.upload.next, 3);
         assert_eq!(storage.stage, b"abc");
     }
+}
+
+#[test]
+fn budget_rejection_maps_to_large_blob_full() {
+    use crate::ports::StorageError;
+    assert_eq!(stage_status(StorageError::NoSpace) as u8, 0x18);
+    assert_eq!(stage_status(StorageError::Uncertain), Status::Other);
 }

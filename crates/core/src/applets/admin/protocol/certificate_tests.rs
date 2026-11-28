@@ -22,6 +22,7 @@ struct Stage {
     calls: Vec<Operation>,
     fail: Option<Operation>,
     pending: Vec<u8>,
+    bound: bool,
     committed: Vec<u8>,
 }
 impl Stage {
@@ -30,6 +31,7 @@ impl Stage {
             calls: Vec::new(),
             fail: None,
             pending: Vec::new(),
+            bound: false,
             committed: PREVIOUS.to_vec(),
         }
     }
@@ -52,9 +54,16 @@ impl Storage for Stage {
     fn stage_begin(&mut self) -> Result<(), StorageError> {
         self.call(Operation::Begin)?;
         self.pending.clear();
+        self.bound = false;
+        Ok(())
+    }
+    fn stage_target(&mut self, record: Record, _: Option<u32>) -> Result<(), StorageError> {
+        assert_eq!(record, Record::CtapCertificate);
+        self.bound = true;
         Ok(())
     }
     fn stage_append(&mut self, bytes: &[u8]) -> Result<(), StorageError> {
+        assert!(bytes.is_empty() || self.bound);
         self.call(Operation::Append)?;
         self.pending.extend_from_slice(bytes);
         Ok(())

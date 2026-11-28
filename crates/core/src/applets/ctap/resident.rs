@@ -90,6 +90,14 @@ fn update(
 
 // Core stage_parts needs the shared file cache while writing the group and
 // releases it before returning. Read all unchanged peers before that lease.
+pub(super) fn space_status(error: StorageError) -> Status {
+    if error == StorageError::NoSpace {
+        Status::KeyStoreFull
+    } else {
+        Status::Other
+    }
+}
+
 struct ResidentUpdate<'a, 'p, B: crate::ports::Backends> {
     record: Record,
     platform: &'a mut Platform<'p, B>,
@@ -114,7 +122,7 @@ impl<B: crate::ports::Backends> group::update::Backend for ResidentUpdate<'_, '_
         self.platform
             .storage
             .replace_at(self.record, offset as u32, value)
-            .map_err(|_| Status::Other)
+            .map_err(space_status)
     }
     fn remove(&mut self) -> Result<(), Status> {
         self.platform
@@ -130,25 +138,25 @@ impl<B: crate::ports::Backends> group::update::Backend for ResidentUpdate<'_, '_
         self.platform
             .storage
             .stage_target(self.record, None)
-            .map_err(|_| Status::Other)
+            .map_err(space_status)
     }
     fn stage_append(&mut self, value: &[u8]) -> Result<(), Status> {
         self.platform
             .storage
             .stage_append(value)
-            .map_err(|_| Status::Other)
+            .map_err(space_status)
     }
     fn stage_parts(&mut self, parts: &[&[u8]]) -> Result<(), Status> {
         self.platform
             .storage
             .stage_parts(self.record, parts)
-            .map_err(|_| Status::Other)
+            .map_err(space_status)
     }
     fn stage_commit(&mut self) -> Result<(), Status> {
         self.platform
             .storage
             .stage_commit(self.record)
-            .map_err(|_| Status::Other)
+            .map_err(space_status)
     }
     fn stage_abort(&mut self) {
         self.platform.storage.stage_abort();
@@ -436,6 +444,7 @@ pub(super) mod tests {
         pub patch_bytes: usize,
         pub(crate) stage: Vec<u8>,
         stage_open: bool,
+        stage_record: Option<Record>,
         fail_mutation: Option<usize>,
         commit_then_fail: bool,
     }
@@ -529,16 +538,24 @@ pub(super) mod tests {
             self.mutation()?;
             self.stage.clear();
             self.stage_open = true;
+            self.stage_record = None;
+            Ok(())
+        }
+        fn stage_target(&mut self, record: Record, _: Option<u32>) -> Result<(), StorageError> {
+            assert!(self.stage_open);
+            self.stage_record = Some(record);
             Ok(())
         }
         fn stage_append(&mut self, bytes: &[u8]) -> Result<(), StorageError> {
             self.mutation()?;
             assert!(self.stage_open);
+            assert!(bytes.is_empty() || self.stage_record.is_some());
             self.stage.extend_from_slice(bytes);
             Ok(())
         }
         fn stage_commit(&mut self, id: Record) -> Result<(), StorageError> {
             self.mutation()?;
+            assert_eq!(self.stage_record.take(), Some(id));
             let bytes = self.stage.clone();
             self.publish(id, &bytes);
             self.stage_open = false;
@@ -1060,4 +1077,10 @@ pub(super) mod tests {
         let entry = decode(&bytes[..HEADER + n]).unwrap();
         assert_eq!((entry.name, entry.display, entry.blob), ("", "", &b""[..]));
     }
+}
+
+#[test]
+fn budget_rejection_maps_to_key_store_full() {
+    assert_eq!(space_status(StorageError::NoSpace) as u8, 0x28);
+    assert_eq!(space_status(StorageError::Uncertain), Status::Other);
 }

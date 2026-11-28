@@ -18,6 +18,9 @@ const CAPACITY: usize = 128 * 1024;
 // A shared OATH file may consume the available image budget. Do not impose a
 // lower per-record limit that contradicts the storage free-space query.
 const MAX_RECORD: usize = CAPACITY;
+/// The image would exceed CAPACITY. Rejected before mutation, like the CIU
+/// LittleFS admission check; the host image has no maintenance reserve.
+pub const NO_SPACE: i32 = -4;
 pub struct Storage {
     path: PathBuf,
     records: Vec<Option<Vec<u8>>>,
@@ -186,10 +189,11 @@ impl Storage {
     }
     fn replace(&mut self, id: usize, data: Vec<u8>) -> Result<usize, i32> {
         let len = data.len();
-        if len > MAX_RECORD
-            || self.used() - self.records[id].as_ref().map_or(0, Vec::len) + len > CAPACITY
-        {
+        if len > MAX_RECORD {
             return Err(-2);
+        }
+        if self.used() - self.records[id].as_ref().map_or(0, Vec::len) + len > CAPACITY {
+            return Err(NO_SPACE);
         }
         self.records[id] = Some(data);
         self.commit_record(id)?;

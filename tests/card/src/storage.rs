@@ -237,13 +237,6 @@ impl Storage for Records {
         bytes[start..end].copy_from_slice(input);
         Ok(())
     }
-    fn has_space(&mut self, bytes: u32, _: u32) -> Result<bool, StorageError> {
-        // OATH's reserve oracle historically considers only its own record.
-        let used = self.files[Record::OathRecords.id() as usize]
-            .as_ref()
-            .map_or(0, Vec::len);
-        Ok(bytes as usize + used <= RECORD_BYTES)
-    }
     #[cfg(any(
         feature = "oath",
         feature = "openpgp",

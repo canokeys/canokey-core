@@ -23,7 +23,9 @@ impl<C, S: Storage + ?Sized> canokey_ctap::registration::Publisher<C, Publicatio
     type Error = Status;
     fn commit(&mut self, _: &C, record: &Publication) -> Result<(), Status> {
         let record = Record::from_id(record.get()).ok_or(Status::Other)?;
-        self.0.stage_commit(record).map_err(|_| Status::Other)
+        self.0
+            .stage_commit(record)
+            .map_err(super::resident::space_status)
     }
     fn abort(&mut self, _: &Publication) {
         self.0.stage_abort();

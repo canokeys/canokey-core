@@ -12,7 +12,8 @@ struct Controls {
     header_reads: Cell<usize>,
     uncertain_commit: Cell<bool>,
     capacity: Cell<Option<u32>>,
-    reserve: Cell<u32>,
+    reject_growth: Cell<bool>,
+    bound: Cell<bool>,
     forbidden_read: Cell<Option<(usize, usize)>>,
     patches: Cell<usize>,
 }
@@ -37,6 +38,9 @@ impl Storage for Files<'_> {
         input: &[u8],
     ) -> Result<(), StorageError> {
         assert_eq!(record, Record::OathRecords);
+        if self.controls.reject_growth.get() && offset as usize + input.len() > self.bytes.len() {
+            return Err(StorageError::NoSpace);
+        }
         self.controls.patches.set(self.controls.patches.get() + 1);
         self.bytes
             .resize(self.bytes.len().max(offset as usize + input.len()), 0);
@@ -71,20 +75,18 @@ impl Storage for Files<'_> {
         out.copy_from_slice(source);
         Ok(())
     }
-    fn has_space(&mut self, needed: u32, reserve: u32) -> Result<bool, StorageError> {
-        self.controls.reserve.set(reserve);
-        Ok(self.controls.capacity.get().is_none_or(|capacity| {
-            (self.bytes.len() as u32)
-                .checked_add(needed)
-                .and_then(|used| used.checked_add(reserve))
-                .is_some_and(|used| used <= capacity)
-        }))
-    }
     fn stage_begin(&mut self) -> Result<(), StorageError> {
         self.stage.clear();
+        self.controls.bound.set(false);
+        Ok(())
+    }
+    fn stage_target(&mut self, record: Record, _: Option<u32>) -> Result<(), StorageError> {
+        assert_eq!(record, Record::OathRecords);
+        self.controls.bound.set(true);
         Ok(())
     }
     fn stage_append(&mut self, bytes: &[u8]) -> Result<(), StorageError> {
+        assert!(bytes.is_empty() || self.controls.bound.get());
         if self.controls.capacity.get().is_some_and(|capacity| {
             self.bytes.len() + self.stage.len() + bytes.len() > capacity as usize
         }) {
@@ -429,11 +431,8 @@ fn truncated_or_invalid_entry_headers_fail_closed() {
 }
 
 #[test]
-fn capacity_exceeds_one_hundred_and_reserves_delete_and_reinsert_space() {
+fn rejected_insert_preserves_records_and_delete_reclaims_space() {
     let controls = Controls::default();
-    // A finite device. Exhausting the growth reserve must still leave room to
-    // stage the copy that deletion needs, then admit a replacement entry.
-    controls.capacity.set(Some(96 * 1024));
     let mut files = Files {
         bytes: Vec::new(),
         stage: Vec::new(),
@@ -443,27 +442,26 @@ fn capacity_exceeds_one_hundred_and_reserves_delete_and_reinsert_space() {
     {
         let mut store = Store::new(&mut files, &Wipe);
         store.initialize().unwrap();
-        for index in 0u32..2048 {
-            match store.insert(&credential(&index.to_be_bytes())) {
-                Ok(id) => ids.push(id),
-                Err(Error::NoSpace) => break,
-                other => panic!("unexpected insertion result: {other:?}"),
-            }
+        for index in 0u32..110 {
+            ids.push(store.insert(&credential(&index.to_be_bytes())).unwrap());
         }
-        assert!(ids.len() > 100 && ids.len() < 2048);
-        let size = store.size().unwrap();
-        assert_eq!(controls.reserve.get(), update_reserve(size));
     }
     let original = files.bytes.clone();
+    controls.reject_growth.set(true);
     {
         let mut store = Store::new(&mut files, &Wipe);
         assert_eq!(store.insert(&credential(b"next")), Err(Error::NoSpace));
+        assert_eq!(
+            super::super::protocol::status(Error::NoSpace).value(),
+            0x6a84
+        );
     }
     assert_eq!(files.bytes, original);
     assert!(files.stage.is_empty());
     {
         let mut store = Store::new(&mut files, &Wipe);
         store.delete(ids[0]).unwrap();
+        controls.reject_growth.set(false);
         let replacement = store.insert(&credential(&0u32.to_be_bytes())).unwrap();
         assert!(replacement.0 > ids.last().unwrap().0);
         assert!(matches!(store.load(ids[0]), Err(Error::Missing)));

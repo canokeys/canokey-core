@@ -95,6 +95,7 @@ pub fn role(reference: u8) -> Option<usize> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
     Storage,
+    NoSpace,
     Crypto,
     Data,
     Length,

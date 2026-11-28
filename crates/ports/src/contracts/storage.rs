@@ -150,9 +150,6 @@ pub trait Storage {
     fn resize(&mut self, _record: Record, _length: u32) -> Result<(), StorageError> {
         Err(StorageError::Unavailable)
     }
-    fn has_space(&mut self, _bytes: u32, _reserve: u32) -> Result<bool, StorageError> {
-        Err(StorageError::Unavailable)
-    }
     fn load(&mut self, record: Record, output: &mut [u8]) -> Result<usize, StorageError>;
     /// Atomic replacement. Any failed mutation invalidates cached state.
     fn replace(&mut self, record: Record, input: &[u8]) -> Result<(), StorageError>;

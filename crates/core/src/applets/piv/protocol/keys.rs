@@ -203,7 +203,7 @@ impl Piv {
                 &w.key.bytes,
                 repo::footer(&m),
             )
-            .map_err(repo::io)?;
+            .map_err(repo::space)?;
             self.pending_public = Some(PendingPublicKey {
                 slot_index: id,
                 include_metadata: false,
