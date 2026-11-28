@@ -49,6 +49,9 @@ impl Put {
                     let descriptor = repo::object(tag).ok_or(Sw::FILE_NOT_FOUND)?;
                     self.object = Some(descriptor.index);
                     self.cap = descriptor.capacity_bytes;
+                    p.storage
+                        .stage_target(repo::OBJECTS[descriptor.index], None)
+                        .map_err(repo::io)?;
                 }
             }
         }

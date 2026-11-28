@@ -126,6 +126,10 @@ impl<B: crate::ports::Backends> group::update::Backend for ResidentUpdate<'_, '_
         self.platform
             .storage
             .stage_begin()
+            .map_err(|_| Status::Other)?;
+        self.platform
+            .storage
+            .stage_target(self.record, None)
             .map_err(|_| Status::Other)
     }
     fn stage_append(&mut self, value: &[u8]) -> Result<(), Status> {
@@ -137,7 +141,7 @@ impl<B: crate::ports::Backends> group::update::Backend for ResidentUpdate<'_, '_
     fn stage_parts(&mut self, parts: &[&[u8]]) -> Result<(), Status> {
         self.platform
             .storage
-            .stage_parts(parts)
+            .stage_parts(self.record, parts)
             .map_err(|_| Status::Other)
     }
     fn stage_commit(&mut self) -> Result<(), Status> {

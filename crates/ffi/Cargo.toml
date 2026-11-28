@@ -12,6 +12,8 @@ canokey-ports = { path = "../ports" }
 canokey-protocol = { path = "../protocol" }
 canokey-rust-core = { path = "../core" }
 [features]
+# Target-aware CIU model hooks supplied by the native test card.
+storage-fixture = ["native-platform"]
 ctap-restrict-algorithms = ["ctap", "canokey-rust-core/ctap-restrict-algorithms"]
 device-runtime = ["usb-device", "canokey-ports/device-runtime"]
 nfc = ["canokey-rust-core/ctap-nfc", "ndef", "usb-device", "canokey-ports/nfc"]

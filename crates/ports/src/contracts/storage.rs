@@ -16,6 +16,8 @@ pub enum StorageError {
     Missing,
     Unavailable,
     Uncertain,
+    /// Admission refused the write. The published record is unchanged.
+    NoSpace,
 }
 /// `Storage::record_sizes` marker for an absent record. LittleFS files are
 /// bounded by `0x7fffffff` bytes, so no record has this size.
@@ -26,9 +28,16 @@ pub trait Storage {
     /// Replace the unpublished staged object with borrowed pieces in one call.
     /// No handle or borrow survives the call; publication still needs commit.
     #[cfg(any(feature = "openpgp", feature = "piv", feature = "ctap"))]
-    fn stage_parts(&mut self, parts: &[&[u8]]) -> Result<(), StorageError> {
+    fn stage_parts(&mut self, record: Record, parts: &[&[u8]]) -> Result<(), StorageError> {
         let result = (|| {
+            let total = parts
+                .iter()
+                .try_fold(0u32, |total, part| {
+                    total.checked_add(u32::try_from(part.len()).ok()?)
+                })
+                .ok_or(StorageError::Unavailable)?;
             self.stage_begin()?;
+            self.stage_target(record, Some(total))?;
             for part in parts {
                 self.stage_append(part)?;
             }
@@ -60,6 +69,11 @@ pub trait Storage {
     #[cfg(feature = "storage-staging")]
     fn stage_begin(&mut self) -> Result<(), StorageError> {
         Err(StorageError::Unavailable)
+    }
+    /// Bind an active stage to its publication destination before appending.
+    #[cfg(feature = "storage-staging")]
+    fn stage_target(&mut self, _record: Record, _total: Option<u32>) -> Result<(), StorageError> {
+        Ok(())
     }
     #[cfg(feature = "storage-staging")]
     fn stage_append(&mut self, _bytes: &[u8]) -> Result<(), StorageError> {

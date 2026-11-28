@@ -128,7 +128,7 @@ impl Storage for Records {
     fn stage_abort(&mut self) {
         let _ = self.stage(stage::ABORT, 0, &[]);
     }
-    fn stage_parts(&mut self, parts: &[&[u8]]) -> Result<(), StorageError> {
+    fn stage_parts(&mut self, _record: Record, parts: &[&[u8]]) -> Result<(), StorageError> {
         if parts.len() > MAX_STAGE_PARTS {
             return Err(StorageError::Unavailable);
         }

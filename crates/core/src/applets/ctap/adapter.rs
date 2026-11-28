@@ -13,7 +13,9 @@ impl<S: canokey_ports::Storage + ?Sized> canokey_ctap::ports::CertificateStage
 {
     type Error = canokey_ports::StorageError;
     fn begin(&mut self) -> Result<(), Self::Error> {
-        self.0.stage_begin()
+        self.0.stage_begin()?;
+        self.0
+            .stage_target(crate::ports::Record::CtapCertificate, None)
     }
     fn append(&mut self, bytes: &[u8]) -> Result<(), Self::Error> {
         self.0.stage_append(bytes)

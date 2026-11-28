@@ -197,6 +197,7 @@ impl Piv {
             self.pending_commit = Some(id as u8);
             crate::mechanisms::key_storage::stage(
                 p.storage,
+                repo::KEYS[id],
                 repo::rsa(a),
                 repo::width(a),
                 &w.key.bytes,

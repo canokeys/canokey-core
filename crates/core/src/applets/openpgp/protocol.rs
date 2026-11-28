@@ -153,6 +153,9 @@ impl OpenPgp {
                     return Err(Sw::REFERENCE_NOT_FOUND);
                 }
                 p.storage.stage_begin().map_err(io)?;
+                p.storage
+                    .stage_target(CERTS[self.occurrence], None)
+                    .map_err(io)?;
                 Request::Certificate
             }
             IMPORT_KEY => {

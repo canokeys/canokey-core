@@ -198,6 +198,9 @@ impl<S: Storage + ?Sized, M: Memory + ?Sized> Store<'_, S, M> {
         let length = value.map_or(0, |value| encode(id, value, &mut bytes));
         let result = (|| {
             self.storage.stage_begin()?;
+            let total = size - (entry.end - entry.offset) + length as u32;
+            self.storage
+                .stage_target(Record::OathRecords, Some(total))?;
             self.storage.stage_append(&header)?;
             // Copy the surviving bytes around the entry; the replacement, if
             // any, is appended where the old entry started.

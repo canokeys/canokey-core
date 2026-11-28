@@ -352,6 +352,9 @@ impl Session {
             self.upload.next = 0;
             self.upload.checksum.fill(0);
             p.storage.stage_begin().map_err(|_| Status::Other)?;
+            p.storage
+                .stage_target(Record::CtapLargeBlob, Some(u32::from(length.get())))
+                .map_err(|_| Status::Other)?;
             self.upload.active = true;
             p.crypto
                 .digest(DigestOperation::Init, &mut self.upload.hash, &[], &mut [])

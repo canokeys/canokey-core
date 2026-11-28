@@ -45,7 +45,7 @@ libfuzzer-sys = { version = "=0.4.13", optional = true }
 default = []
 behavior = []
 composition = ["dep:canokey-rust-ffi"]
-native-fixture = ["composition", "canokey-rust-ffi/native-platform", "canokey-rust-ffi/static-backend", "dep:libc"]
+native-fixture = ["composition", "canokey-rust-ffi/storage-fixture", "canokey-rust-ffi/static-backend", "dep:libc"]
 transport-hid = ["composition", "ctap", "canokey-rust-ffi/usb-hid"]
 transport-usb = ["transport-hid", "canokey-rust-ffi/usb-device", "canokey-rust-ffi/usb-webusb", "canokey-rust-ffi/usb-keyboard"]
 transport-nfc = ["transport-usb", "canokey-rust-ffi/nfc"]

@@ -34,8 +34,8 @@ pub fn commit(
     key: &[u8; layout::SIZE],
     metadata: &[u8],
 ) -> Result<(), StorageError> {
-    let result =
-        stage(storage, rsa, width, key, metadata).and_then(|()| storage.stage_commit(record));
+    let result = stage(storage, record, rsa, width, key, metadata)
+        .and_then(|()| storage.stage_commit(record));
     if result.is_err() {
         storage.stage_abort();
     }
@@ -83,6 +83,7 @@ pub fn load(
 }
 pub fn stage(
     storage: &mut (impl Storage + ?Sized),
+    record: Record,
     rsa: bool,
     width: usize,
     key: &[u8; crate::ports::key_layout::SIZE],
@@ -92,7 +93,7 @@ pub fn stage(
         return Err(StorageError::Unavailable);
     }
     if !rsa {
-        return storage.stage_parts(&[&[KEY_FORMAT_VERSION], &key[..width], metadata]);
+        return storage.stage_parts(record, &[&[KEY_FORMAT_VERSION], &key[..width], metadata]);
     }
     let mut parts: [&[u8]; 8] = [&[]; 8];
     parts[0] = &[KEY_FORMAT_VERSION];
@@ -106,5 +107,5 @@ pub fn stage(
         parts[i + 2] = &component[..width];
     }
     parts[7] = metadata;
-    storage.stage_parts(&parts)
+    storage.stage_parts(record, &parts)
 }

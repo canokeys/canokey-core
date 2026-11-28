@@ -15,6 +15,10 @@ use canokey_ports::{Storage, StorageError};
 #[allow(clippy::cast_possible_truncation)]
 fn io_count(n: i32, expected: Option<usize>, failure: StorageError) -> Result<usize, StorageError> {
     // The native storage ABI uses signed 32-bit counts, including on 64-bit hosts.
+    #[cfg(feature = "storage-fixture")]
+    if n == -4 {
+        return Err(StorageError::NoSpace);
+    }
     match expected {
         Some(count) if n == count as i32 => Ok(count),
         Some(_) => Err(failure),
@@ -52,7 +56,15 @@ struct StoragePart {
 }
 #[cfg(any(feature = "openpgp", feature = "piv"))]
 unsafe extern "C" {
+    #[cfg(not(feature = "storage-fixture"))]
     fn ck_platform_stage_parts(parts: *const StoragePart, count: usize) -> i32;
+}
+
+#[cfg(feature = "storage-fixture")]
+unsafe extern "C" {
+    fn ck_test_storage_bind(record: u8, total: u32) -> i32;
+    #[cfg(any(feature = "openpgp", feature = "piv"))]
+    fn ck_test_storage_parts(record: u8, parts: *const StoragePart, count: usize) -> i32;
 }
 
 /// Native platform capability, created only at the serialized FFI boundary.
@@ -135,7 +147,7 @@ const MAX_STAGE_PARTS: usize = 8; // Native scatter/gather import limit.
 // so applets must invalidate cached state rather than retry from assumptions.
 impl Storage for StorageBackend {
     #[cfg(any(feature = "openpgp", feature = "piv"))]
-    fn stage_parts(&mut self, parts: &[&[u8]]) -> Result<(), StorageError> {
+    fn stage_parts(&mut self, _record: Record, parts: &[&[u8]]) -> Result<(), StorageError> {
         if parts.len() > MAX_STAGE_PARTS {
             return Err(StorageError::Unavailable);
         }
@@ -150,11 +162,27 @@ impl Storage for StorageBackend {
             };
         }
         // SAFETY: The descriptors and each borrowed part remain live through the synchronous C call.
-        if unsafe { ck_platform_stage_parts(native.as_ptr(), parts.len()) } == 0 {
-            Ok(())
-        } else {
-            Err(StorageError::Uncertain)
-        }
+        #[cfg(feature = "storage-fixture")]
+        let result = unsafe { ck_test_storage_parts(_record.id(), native.as_ptr(), parts.len()) };
+        #[cfg(not(feature = "storage-fixture"))]
+        // SAFETY: The descriptors and borrowed parts are live for this call.
+        let result = unsafe { ck_platform_stage_parts(native.as_ptr(), parts.len()) };
+        io_count(result, Some(0), StorageError::Uncertain).map(|_| ())
+    }
+    #[cfg(all(
+        feature = "storage-fixture",
+        any(
+            feature = "oath",
+            feature = "openpgp",
+            feature = "piv",
+            feature = "ctap",
+            feature = "ndef"
+        )
+    ))]
+    fn stage_target(&mut self, record: Record, total: Option<u32>) -> Result<(), StorageError> {
+        // SAFETY: The fixture uses the serialized native storage owner.
+        let result = unsafe { ck_test_storage_bind(record.id(), total.unwrap_or(u32::MAX)) };
+        io_count(result, Some(0), StorageError::Uncertain).map(|_| ())
     }
     fn usage(&mut self) -> Result<(u32, u32), StorageError> {
         #[cfg(feature = "storage")]
