@@ -26,7 +26,7 @@ pub const RECORD_ABSENT: u32 = u32::MAX;
 /// this record namespace or its resident-credential capacity.
 pub trait Storage {
     /// Replace the unpublished staged object with borrowed pieces in one call.
-    /// No handle or borrow survives the call; publication still needs commit.
+    /// The input borrows end on return. The stage still needs publication.
     #[cfg(any(feature = "openpgp", feature = "piv", feature = "ctap"))]
     fn stage_parts(&mut self, record: Record, parts: &[&[u8]]) -> Result<(), StorageError> {
         let result = (|| {
@@ -135,9 +135,8 @@ pub trait Storage {
         Ok(output.len())
     }
     /// Atomically patch one existing record, optionally extending it from an
-    /// offset at or before EOF. A failed mutation has uncertain outcome and
-    /// requires cache invalidation. The backend may use its filesystem's own
-    /// transaction; an additional whole-file staging copy is not required.
+    /// offset at or before EOF. An uncertain result requires cache invalidation.
+    /// Backends may use a filesystem transaction for the patch.
     fn replace_at(
         &mut self,
         _record: Record,
@@ -164,7 +163,7 @@ pub trait Storage {
         Err(StorageError::Unavailable)
     }
     fn load(&mut self, record: Record, output: &mut [u8]) -> Result<usize, StorageError>;
-    /// Atomic replacement. Any failed mutation invalidates cached state.
+    /// Atomic replacement. An uncertain result requires cache invalidation.
     fn replace(&mut self, record: Record, input: &[u8]) -> Result<(), StorageError>;
 }
 

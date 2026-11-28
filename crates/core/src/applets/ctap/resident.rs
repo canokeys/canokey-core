@@ -88,8 +88,6 @@ fn update(
     result
 }
 
-// Core stage_parts needs the shared file cache while writing the group and
-// releases it before returning. Read all unchanged peers before that lease.
 pub(super) fn space_status(error: StorageError) -> Status {
     if error == StorageError::NoSpace {
         Status::KeyStoreFull
@@ -98,6 +96,7 @@ pub(super) fn space_status(error: StorageError) -> Status {
     }
 }
 
+// The batch writer leases the shared file cache. Buffer unchanged peers first.
 struct ResidentUpdate<'a, 'p, B: crate::ports::Backends> {
     record: Record,
     platform: &'a mut Platform<'p, B>,
