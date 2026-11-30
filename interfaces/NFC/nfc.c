@@ -13,21 +13,44 @@
 void nfc_init(void) {}
 void nfc_loop(void) {}
 void nfc_handler(void) {}
+int nfc_can_idle(void) { return 0; }
 
 #else
 
 #define WTX_PERIOD 150
 #define WTX_LOCK_RETRY_PERIOD 1
 #define NFC_RECOVERY_PERIOD 200
-#define NFC_RUNTIME_IRQ_MASK (MAIN_IRQ_FIFO | MAIN_IRQ_RX_START)
+#define NFC_RUNTIME_IRQ_MASK MAIN_IRQ_RX_START
+#define NFC_FIFO_IRQ_MASK 0xF3 // Active-high mask. Leave watermark and over/underflow enabled.
+#define NFC_FIFO_COUNT_MASK 0x3F
+#define NFC_FIFO_BYTES 32
+#define NFC_RX_WATERMARK 24
+#define NFC_TX_WATERMARK 8
+#define NFC_TX_REFILL (NFC_FIFO_BYTES - NFC_TX_WATERMARK)
+#define NFC_ENABLE_TX 0x55
 enum { NFC_RECOVERY_NONE, NFC_RECOVERY_REQUESTED, NFC_RECOVERY_SILENCED, NFC_RECOVERY_UNSILENCE };
 
 enum { NFC_SEND_FAILED = -1, NFC_SEND_ABORTED = -2, NFC_MAX_RETRANSMITS = 2 };
 
 static volatile uint32_t state_spinlock;
 static volatile enum { TO_RECEIVE, TO_SEND } next_state;
-static uint8_t block_number, rx_frame_size, rx_frame_buf[32];
-static uint8_t retransmit_prologue, retransmit_data[29];
+static volatile uint8_t block_number, tx_inf_limit;
+static volatile uint16_t rx_frame_size, rx_loaded;
+static volatile uint8_t rx_reading, rx_dropping;
+static volatile uint8_t tx_length, tx_loaded;
+#if defined(PLATFORM_NFC_EXCLUSIVE_USB) && ENABLE_IFACE_CTAPHID
+#define rx_frame_buf (nfc_frame_storage()->rx)
+#define tx_frame_buf (nfc_frame_storage()->tx)
+#else
+static uint8_t rx_frame_buf[NFC_FRAME_CAPACITY], tx_frame_buf[NFC_TX_FRAME_CAPACITY];
+#endif
+#if defined(PLATFORM_NFC_EXCLUSIVE_USB)
+uint32_t nfc_irq_save(void);
+void nfc_irq_restore(uint32_t state);
+#else
+static uint32_t nfc_irq_save(void) { return 0; }
+static void nfc_irq_restore(uint32_t state) { (void)state; }
+#endif
 static struct {
   uint16_t size, sent;
   uint8_t sending, retries, cached_len;
@@ -57,13 +80,17 @@ static void restart_idle_timeout(void) {
 
 static void reset_transfer_state(void) {
   memset(&transfer_state, 0, sizeof(transfer_state));
-  retransmit_prologue = 0; // invalid: all supported block types have bit1 set
+  tx_frame_buf[0] = 0x00; // Invalid PCB marks an empty retransmission cache.
 }
 
 static void reset_nfc_state(void) {
   block_number = 1;
   apdu_buffer_rx_size = 0;
   reset_transfer_state();
+  tx_inf_limit = 0;
+  tx_length = 0;
+  rx_frame_size = rx_loaded = 0;
+  rx_dropping = 0;
   next_state = TO_RECEIVE;
 }
 
@@ -221,8 +248,8 @@ void nfc_init(void) {
   // FM11NT may already hold the reader's first frame by the time platform initialization
   // finishes, so the FIFO is deliberately not flushed here.
   idle_recovery_forced = 0;
-  const uint8_t irq_mask = NFC_RUNTIME_IRQ_MASK;
-  irq_config_pending = fm_write_regs(FM_REG_MAIN_IRQ_MASK, &irq_mask, 1) != FM_STATUS_OK;
+  const uint8_t irq_mask[] = {NFC_RUNTIME_IRQ_MASK, NFC_FIFO_IRQ_MASK};
+  irq_config_pending = fm_write_regs(FM_REG_MAIN_IRQ_MASK, irq_mask, sizeof(irq_mask)) != FM_STATUS_OK;
   if (irq_config_pending) ERR_MSG("Failed to update FM11NT IRQ mask\n");
   restart_idle_timeout();
 }
@@ -243,32 +270,41 @@ static void request_unsilence(void) {
 }
 
 static int do_nfc_send_frame(uint8_t prologue, uint8_t *data, uint8_t len) {
-  if (len > 29) return -1;
-
-  uint8_t tx_frame_buf[30];
+  const uint8_t length = len + 1;
+  const uint8_t initial = MIN(length, NFC_FIFO_BYTES);
+  const uint8_t clear = 0x00;
   tx_frame_buf[0] = prologue;
-  if (data != NULL) memcpy(tx_frame_buf + 1, data, len);
+  if (len && data != tx_frame_buf + 1) memcpy(tx_frame_buf + 1, data, len);
 
-  if (fm_write_fifo(tx_frame_buf, len + 1) != FM_STATUS_OK) return -1;
-  if (cleanup_pending) return NFC_SEND_ABORTED;
-  // Rule 11 retries the last transmitted block, including R(ACK)/S(WTX),
-  // not merely the last I-block from an earlier APDU. The local frame also
-  // avoids aliasing when the retransmit cache itself is the input.
-  retransmit_prologue = prologue;
-  transfer_state.cached_len = len;
-  memcpy(retransmit_data, tx_frame_buf + 1, len);
-  // Consume this turn just before TXEN: i2c_stop() can unmask a GPIO IRQ
-  // carrying the reader's next frame before the register write returns.
-  // Never overwrite that IRQ's newly published TO_SEND afterwards.
-  next_state = TO_RECEIVE;
-  const uint8_t val = 0x55;
-  if (fm_write_regs(FM_REG_RF_TXEN, &val, 1) != FM_STATUS_OK) return -1;
-  return 0;
+  // Serialize the first FIFO load and TXEN with GPIO. Subsequent FIFO
+  // loads run in the GPIO interrupt while it owns the transmitter.
+  const uint32_t irq_state = nfc_irq_save();
+  int result = NFC_SEND_FAILED;
+  if (cleanup_pending) {
+    result = NFC_SEND_ABORTED;
+  } else if (!rx_dropping && !tx_length &&
+             (length <= NFC_FIFO_BYTES || fm_write_regs(FM_REG_FIFO_FLUSH, &clear, 1) == FM_STATUS_OK) &&
+             fm_write_fifo(tx_frame_buf, initial) == FM_STATUS_OK) {
+    if (cleanup_pending) {
+      result = NFC_SEND_ABORTED;
+    } else {
+      // Rule 11 retries the last block, including R(ACK) and S(WTX).
+      transfer_state.cached_len = len;
+      tx_loaded = initial;
+      tx_length = length;
+      next_state = TO_RECEIVE;
+      const uint8_t enable = NFC_ENABLE_TX;
+      if (fm_write_regs(FM_REG_RF_TXEN, &enable, 1) == FM_STATUS_OK) result = 0;
+    }
+  }
+  nfc_irq_restore(irq_state);
+  return result;
 }
 
 static int nfc_send_frame(uint8_t prologue, uint8_t *data, uint8_t len) {
   for (;;) {
     if (cleanup_pending) return NFC_SEND_ABORTED;
+    if (idle_recovery_state == NFC_RECOVERY_REQUESTED) return NFC_SEND_FAILED;
     if (device_spinlock_lock(&state_spinlock, true) != 0) return -1;
     if (next_state == TO_SEND) {
       const int ret = !cleanup_pending ? do_nfc_send_frame(prologue, data, len) : NFC_SEND_ABORTED;
@@ -281,9 +317,9 @@ static int nfc_send_frame(uint8_t prologue, uint8_t *data, uint8_t len) {
 
 static int send_apdu_buffer(uint8_t resend) {
   if (resend) {
-    if (retransmit_prologue == 0 || transfer_state.retries >= NFC_MAX_RETRANSMITS) return NFC_SEND_FAILED;
+    if (!tx_frame_buf[0] || transfer_state.retries >= NFC_MAX_RETRANSMITS) return NFC_SEND_FAILED;
     ++transfer_state.retries;
-    return nfc_send_frame(retransmit_prologue, retransmit_data, transfer_state.cached_len);
+    return nfc_send_frame(tx_frame_buf[0], tx_frame_buf + 1, transfer_state.cached_len);
   }
 
   if (transfer_state.aggregate && transfer_state.sent == transfer_state.size) {
@@ -292,7 +328,7 @@ static int send_apdu_buffer(uint8_t resend) {
     transfer_state.aggregate = (uint8_t)more;
   }
 
-  uint8_t send_len = (uint8_t)MIN(transfer_state.size - transfer_state.sent, 29);
+  uint8_t send_len = (uint8_t)MIN(transfer_state.size - transfer_state.sent, tx_inf_limit);
   if (send_len == 0) return -1;
   uint8_t prologue = block_number | 0x02;
   if (transfer_state.size - transfer_state.sent > send_len || transfer_state.aggregate) prologue |= PCB_I_CHAINING;
@@ -329,6 +365,16 @@ static void send_wtx(void) {
   if (apdu_processing) device_set_timeout(send_wtx, WTX_PERIOD);
 }
 
+static bool nfc_transfer_busy(void) {
+  return next_state == TO_SEND || rx_loaded || rx_dropping || tx_length ||
+         apdu_buffer_rx_size || transfer_state.sending;
+}
+
+int nfc_can_idle(void) {
+  return !cleanup_pending && !idle_recovery_state && !irq_config_pending &&
+         !apdu_processing && !nfc_transfer_busy();
+}
+
 void nfc_loop(void) {
   if (apdu_processing) return; // never reclaim sources underneath a reentrant command
   if (cleanup_pending) {
@@ -336,6 +382,7 @@ void nfc_loop(void) {
     close_rx_request(NULL);
     apdu_cmd.pke_backed = 0;
     apdu_buffer_rx_size = 0;
+    block_number = 1;
     transfer_state.rx_mode = RX_INLINE;
     // An IRQ can interrupt FIFO writes; discard any TX bookkeeping written
     // by that old call after the IRQ reset, while retaining a new RX frame.
@@ -348,7 +395,7 @@ void nfc_loop(void) {
       // A transport error or a stale in-flight session counts as dirty; a session that completed
       // cleanly must keep its block-number/retransmit state, because the reader may still hold
       // the same ISO-DEP activation and neither a reset nor an RF silence would be RF-invisible.
-      const uint8_t dirty = idle_recovery_forced || next_state == TO_SEND || apdu_buffer_rx_size != 0 || transfer_state.sending;
+      const uint8_t dirty = idle_recovery_forced || nfc_transfer_busy();
       if (!dirty) {
         idle_recovery_state = NFC_RECOVERY_NONE;
         restart_idle_timeout();
@@ -363,6 +410,8 @@ void nfc_loop(void) {
       reset_nfc_session();
       const uint8_t silence = 0x33;
       if (fm_write_regs(FM_REG_RESET_SILENCE, &silence, 1) != FM_STATUS_OK) return; // stay REQUESTED, keep forced
+      const uint8_t clear = 0x00;
+      if (fm_write_regs(FM_REG_FIFO_FLUSH, &clear, 1) != FM_STATUS_OK) return;
       // Enter SILENCED before releasing the latch so no IRQ can observe the not-forced
       // REQUESTED state and cancel the recovery.
       idle_recovery_state = NFC_RECOVERY_SILENCED;
@@ -388,33 +437,43 @@ void nfc_loop(void) {
     return; // NFC_RECOVERY_SILENCED: wait for the unsilence timer
   }
   if (irq_config_pending) {
-    const uint8_t irq_mask = NFC_RUNTIME_IRQ_MASK;
-    if (fm_write_regs(FM_REG_MAIN_IRQ_MASK, &irq_mask, 1) == FM_STATUS_OK) irq_config_pending = 0;
+    const uint8_t irq_mask[] = {NFC_RUNTIME_IRQ_MASK, NFC_FIFO_IRQ_MASK};
+    if (fm_write_regs(FM_REG_MAIN_IRQ_MASK, irq_mask, sizeof(irq_mask)) == FM_STATUS_OK) irq_config_pending = 0;
     if (irq_config_pending) return;
   }
   if (next_state == TO_RECEIVE) return;
 
-  if ((rx_frame_buf[0] & PCB_MASK) == PCB_I_BLOCK) {
-    if (rx_frame_size < 3 || (rx_frame_buf[0] & 0xEE) != 0x02) { // no CID/NAD/RFU bits
+  rx_reading = 1;
+  if (cleanup_pending || next_state != TO_SEND) {
+    rx_reading = 0;
+    return;
+  }
+  const uint8_t pcb = rx_frame_buf[0];
+  const uint16_t frame_size = rx_frame_size;
+  if ((pcb & PCB_MASK) == PCB_I_BLOCK) {
+    if (frame_size < NFC_FRAME_OVERHEAD || (pcb & 0xEE) != 0x02) { // no CID/NAD/RFU bits
+      rx_reading = 0;
       nfc_error_handler(-6);
       return;
     }
     if (transfer_state.sending) {
+      rx_reading = 0;
       nfc_error_handler(-22);
       return;
     }
     // A repeated chained I-block must not append its payload a second time.
-    if ((rx_frame_buf[0] & 1) == block_number) goto acknowledge;
+    if ((pcb & 1) == block_number) goto acknowledge;
     block_number ^= 1;
 
-    const int received = append_rx(rx_frame_buf + 1, rx_frame_size - 3);
+    const int received = append_rx(rx_frame_buf + 1, frame_size - NFC_FRAME_OVERHEAD);
+    rx_reading = 0;
     if (received < 0) {
       nfc_error_handler(-3);
       return;
     }
     if (cleanup_pending) return;
 
-    if (rx_frame_buf[0] & PCB_I_CHAINING) {
+    if (pcb & PCB_I_CHAINING) {
       transfer_state.retries = 0;
       if (nfc_send_frame(R_ACK | block_number, NULL, 0) == NFC_SEND_FAILED) nfc_error_handler(-11);
       return;
@@ -460,13 +519,14 @@ void nfc_loop(void) {
       transfer_state.sending = 1;
       if (send_apdu_buffer(0) == NFC_SEND_FAILED) nfc_error_handler(-12);
     }
-  } else if ((rx_frame_buf[0] & PCB_MASK) == PCB_R_BLOCK) {
-    if (rx_frame_size != 3 || (rx_frame_buf[0] & 0xEE) != R_ACK) {
+  } else if ((pcb & PCB_MASK) == PCB_R_BLOCK) {
+    rx_reading = 0;
+    if (frame_size != NFC_FRAME_OVERHEAD || (pcb & 0xEE) != R_ACK) {
       nfc_error_handler(-6);
       return;
     }
-    if ((rx_frame_buf[0] & R_BLOCK_MASK) == R_ACK) {
-      if ((rx_frame_buf[0] & 1) != block_number) { // continue chaining
+    if ((pcb & R_BLOCK_MASK) == R_ACK) {
+      if ((pcb & 1) != block_number) { // continue chaining
         // Rule 13: an ACK advances only an outgoing response chain. Ignore
         // unsolicited ACKs without resetting selection or an incoming APDU.
         if (!transfer_state.sending) {
@@ -479,7 +539,7 @@ void nfc_loop(void) {
         if (send_apdu_buffer(1) == NFC_SEND_FAILED) nfc_error_handler(-14);
       }
     } else {
-      if ((rx_frame_buf[0] & 1) != block_number) {
+      if ((pcb & 1) != block_number) {
         // Rule 12: a different-BN R(NAK) requests R(ACK), even while
         // sending a chained response. It never consumes response bytes.
         goto acknowledge;
@@ -489,11 +549,79 @@ void nfc_loop(void) {
     }
   } else {
     // S-Block
+    rx_reading = 0;
   }
   return;
 acknowledge:
+  rx_reading = 0;
   transfer_state.retries = 0;
   if (nfc_send_frame(R_ACK | block_number, NULL, 0) == NFC_SEND_FAILED) nfc_error_handler(-11);
+}
+
+static int fifo_count(void) {
+  uint8_t count;
+  if (fm_read_regs(FM_REG_FIFO_WORDCNT, &count, 1) != FM_STATUS_OK) return -1;
+  count &= NFC_FIFO_COUNT_MASK;
+  return count <= NFC_FIFO_BYTES ? count : -1;
+}
+
+static int receive_fifo(int count, bool done) {
+  if (count < 0) return -1;
+  if (rx_dropping || rx_reading || next_state == TO_SEND) {
+    // A retry must never overwrite a published frame or contribute its tail to the next frame.
+    uint8_t discard[NFC_FIFO_BYTES];
+    rx_dropping = !done;
+    return count && fm_read_fifo(discard, (uint8_t)count) != FM_STATUS_OK ? -1 : 0;
+  }
+
+  const uint16_t start = rx_loaded;
+  const uint16_t end = start + count;
+  if (end > NFC_FRAME_CAPACITY || (count && fm_read_fifo(rx_frame_buf + start, (uint8_t)count) != FM_STATUS_OK)) return -1;
+  rx_loaded = end;
+  if (!done) return 0;
+  if (end < NFC_FRAME_OVERHEAD) return -1;
+  if (!tx_inf_limit) {
+    // FM11NT handles RATS itself. Read FSDI from RF_RATS for this activation.
+    // ISO/IEC 14443-4 FSD codes 0x00 through 0x08, minus PCB and CRC.
+    static const uint8_t inf_limits[] = {13, 21, 29, 37, 45, 61, 93, 125, 253};
+    uint8_t rats;
+    if (fm_read_regs(FM_REG_RF_RATS, &rats, 1) != FM_STATUS_OK) return -1;
+    rats >>= 4;
+    tx_inf_limit = inf_limits[rats < sizeof(inf_limits) ? rats : 0];
+  }
+  rx_loaded = 0;
+  rx_frame_size = end;
+  next_state = TO_SEND;
+  return 0;
+}
+
+static int transfer_fifo(const uint8_t irq[3]) {
+  const bool received = irq[0] & MAIN_IRQ_RX_DONE;
+  const bool watermark = irq[1] & FIFO_IRQ_WATER_LEVEL;
+  if (tx_length) {
+    const uint8_t remaining = tx_length - tx_loaded;
+    if (!(irq[0] & MAIN_IRQ_TX_DONE)) {
+      if (received) return -1;
+      if (watermark && remaining) {
+        const uint8_t count = MIN(remaining, NFC_TX_REFILL);
+        if (fm_write_fifo(tx_frame_buf + tx_loaded, count) != FM_STATUS_OK) return -1;
+        tx_loaded += count;
+      }
+      return 0;
+    }
+    if (remaining) return -1;
+    tx_length = 0;
+    // A co-latched TX watermark can be stale. A new RX has at least 24 bytes.
+    if (watermark && !received) {
+      const int count = fifo_count();
+      if (count < 0) return -1;
+      if (count < NFC_RX_WATERMARK) return 0;
+      return receive_fifo(NFC_RX_WATERMARK, false);
+    }
+  }
+  // One counted drain handles co-latched RX_DONE and the watermark.
+  if (received || watermark) return receive_fifo(received ? fifo_count() : NFC_RX_WATERMARK, received);
+  return 0;
 }
 
 void nfc_handler(void) {
@@ -550,32 +678,7 @@ void nfc_handler(void) {
   } else if ((irq[0] & 0x3F) && !apdu_processing) {
     restart_idle_timeout();
   }
-  if (irq[0] & MAIN_IRQ_RX_DONE) {
-    uint8_t frame_size, frame[sizeof(rx_frame_buf)];
-    if (fm_read_regs(FM_REG_FIFO_WORDCNT, &frame_size, 1) != FM_STATUS_OK) {
-      nfc_error_handler(-9);
-      return;
-    }
-    if (frame_size == 0) {
-      nfc_error_handler(-21);
-      return;
-    } else if (frame_size > sizeof(frame)) {
-      nfc_error_handler(-5);
-      return;
-    } else if (fm_read_fifo(frame, frame_size) != FM_STATUS_OK) {
-      nfc_error_handler(-10);
-      return;
-    } else {
-      // The main loop may still be appending this frame to PKE. Drain a
-      // reader retry/presence check without changing its bytes or length.
-      if (next_state == TO_SEND) {
-        return;
-      }
-      memcpy(rx_frame_buf, frame, frame_size);
-      rx_frame_size = frame_size;
-      next_state = TO_SEND;
-    }
-  }
+  if (transfer_fifo(irq) < 0) nfc_error_handler(-9);
 }
 
 #endif // NFC_CHIP != NFC_CHIP_NA

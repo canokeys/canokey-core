@@ -4,6 +4,7 @@
 #include <ctaphid.h>
 #include <device-config.h>
 #include <device.h>
+#include <nfc.h>
 #include <rand.h>
 #include <usb_device.h>
 #include <usbd_ctaphid.h>
@@ -33,7 +34,19 @@ _Static_assert(CTAPHID_RX_QUEUE_HIGH_WATER <= CTAPHID_RX_QUEUE_SIZE, "CTAPHID RX
 
 // Eight queued reports plus one main-loop work item absorb USB bursts without
 // moving report storage onto the call stack.
+#if defined(PLATFORM_NFC_EXCLUSIVE_USB) && ENABLE_NFC
+// This product selects NFC or USB at boot and resets before changing modes.
+// The USB RX queue is inaccessible while NFC owns the same storage.
+static union {
+  CTAPHID_RxEntry usb[CTAPHID_RX_QUEUE_SIZE];
+  nfc_frame_storage_t nfc;
+} rx_storage;
+#define rx_queue rx_storage.usb
+_Static_assert(sizeof(rx_storage.nfc) <= sizeof(rx_storage.usb), "NFC frames exceed the USB workspace");
+nfc_frame_storage_t *nfc_frame_storage(void) { return &rx_storage.nfc; }
+#else
 static CTAPHID_RxEntry rx_queue[CTAPHID_RX_QUEUE_SIZE];
+#endif
 static CTAPHID_RxEntry rx_entry;
 static CTAPHID_FRAME tx_frame;
 static CTAPHID_Channel channel;

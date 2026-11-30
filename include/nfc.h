@@ -52,6 +52,20 @@
 #define FIFO_IRQ_OVERFLOW (1 << 2)
 #define FIFO_IRQ_WATER_LEVEL (1 << 3)
 
+// ISO/IEC 14443-4 frame size includes PCB and the two CRC bytes.
+#define NFC_FRAME_CAPACITY 256
+#define NFC_FRAME_OVERHEAD 3
+#define NFC_TX_FRAME_CAPACITY (NFC_FRAME_CAPACITY - 2)
+
+#if defined(PLATFORM_NFC_EXCLUSIVE_USB) && ENABLE_IFACE_CTAPHID
+#include <stdint.h>
+typedef struct {
+  uint8_t rx[NFC_FRAME_CAPACITY];
+  uint8_t tx[NFC_TX_FRAME_CAPACITY];
+} nfc_frame_storage_t;
+extern nfc_frame_storage_t *nfc_frame_storage(void);
+#endif
+
 #define AUX_IRQ_HALT (1 << 2)
 #define AUX_IRQ_ERROR_MASK 0x78
 
@@ -78,6 +92,8 @@
 void nfc_init(void);
 void nfc_handler(void);
 void nfc_loop(void);
+// Check with NFC GPIO and timer interrupts masked.
+int nfc_can_idle(void);
 #else
 static inline void nfc_init(void) {}
 static inline void nfc_handler(void) {}

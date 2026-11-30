@@ -3,7 +3,9 @@
 // hardware hooks avoids replacing device-sim's USB timer or linking a fake NFC
 // implementation in place of the code being exercised.
 static uint8_t nfc_test_irq[3], nfc_test_rx[32], nfc_test_rx_len;
-static uint8_t nfc_test_tx[32], nfc_test_tx_len;
+static uint8_t nfc_test_tx[254], nfc_test_tx_len;
+static uint8_t nfc_test_rats, nfc_test_fifo_read_count;
+static bool nfc_test_manual_tx, nfc_test_refill;
 static void (*nfc_test_timer)(void);
 static unsigned nfc_test_releases;
 static int nfc_test_io_fail;
@@ -53,26 +55,35 @@ static fm_status_t nfc_test_read_regs(uint16_t reg, uint8_t *buf, uint8_t len) {
   }
   if (reg == FM_REG_FIFO_WORDCNT) *buf = nfc_test_rx_len;
   if (reg == FM_REG_RF_STATUS) *buf = nfc_test_rf_status;
+  if (reg == FM_REG_RF_RATS) *buf = nfc_test_rats;
   return FM_STATUS_OK;
 }
 static fm_status_t nfc_test_write_regs(uint16_t reg, const uint8_t *buf, uint8_t len) {
   (void)buf;
   (void)len;
   if (!nfc_test_io_fail && reg == FM_REG_MAIN_IRQ_MASK) nfc_test_main_irq_mask = *buf;
-  if (reg == FM_REG_RF_TXEN && nfc_test_on_tx_enable) {
-    void (*callback)(void) = nfc_test_on_tx_enable;
-    nfc_test_on_tx_enable = NULL;
-    callback();
+  if (reg == FM_REG_RF_TXEN && !nfc_test_io_fail) {
+    if (!nfc_test_manual_tx) nfc_test_irq[0] |= MAIN_IRQ_TX_DONE;
+    if (nfc_test_on_tx_enable) {
+      void (*callback)(void) = nfc_test_on_tx_enable;
+      nfc_test_on_tx_enable = NULL;
+      callback();
+    } else if (!nfc_test_manual_tx) {
+      nfc_test_handler();
+    }
   }
   return nfc_test_io_fail ? FM_STATUS_NACK : FM_STATUS_OK;
 }
 static fm_status_t nfc_test_read_fifo(uint8_t *buf, uint8_t len) {
+  ++nfc_test_fifo_read_count;
   memcpy(buf, nfc_test_rx, len);
   return FM_STATUS_OK;
 }
 static fm_status_t nfc_test_write_fifo(uint8_t *buf, uint8_t len) {
-  memcpy(nfc_test_tx, buf, len);
-  nfc_test_tx_len = len;
+  if (!nfc_test_refill) nfc_test_tx_len = 0;
+  assert_true((size_t)nfc_test_tx_len + len <= sizeof(nfc_test_tx));
+  memcpy(nfc_test_tx + nfc_test_tx_len, buf, len);
+  nfc_test_tx_len += len;
   if (nfc_test_reset_on_tx) {
     nfc_test_reset_on_tx = false;
     nfc_test_halt();
@@ -173,6 +184,9 @@ static void nfc_test_fixture(bool le) {
   nfc_test_reset_on_tx = false;
   nfc_test_read_succeeds_after_reset = false;
   nfc_test_on_tx_enable = NULL;
+  nfc_test_rats = 0x20; // Legacy APDU tests use a 32-byte reader FSD.
+  nfc_test_fifo_read_count = 0;
+  nfc_test_manual_tx = nfc_test_refill = false;
   nfc_test_fail_read = nfc_test_fail_write = 0;
   nfc_test_retry_on_write = 0;
   nfc_test_rf_status = 0;
@@ -196,6 +210,124 @@ static void test_nfc_recovery_irq_mask(void **unused) {
   nfc_test_loop();
   nfc_test_loop();
   assert_int_equal(nfc_test_main_irq_mask, NFC_RUNTIME_IRQ_MASK);
+}
+
+static void nfc_test_fifo_event(uint8_t main, const uint8_t *data, uint8_t count) {
+  if (count) memcpy(nfc_test_rx, data, count);
+  nfc_test_rx_len = count;
+  nfc_test_irq[0] = main;
+  nfc_test_irq[1] = FIFO_IRQ_WATER_LEVEL;
+  nfc_test_handler();
+}
+
+static void nfc_test_finish_large_tx(void) {
+  assert_int_equal(nfc_test_tx_len, NFC_FIFO_BYTES);
+  nfc_test_refill = true;
+  while (tx_loaded < tx_length) {
+    const uint8_t loaded = tx_loaded;
+    nfc_test_fifo_event(0, NULL, 0);
+    assert_true(tx_loaded > loaded);
+  }
+  nfc_test_refill = false;
+  nfc_test_fifo_event(MAIN_IRQ_TX_DONE, NULL, 0);
+  assert_int_equal(tx_length, 0);
+  assert_int_equal(rx_loaded, 0); // Ignore a stale TX watermark.
+}
+
+static void test_nfc_fifo_full_frames(void **unused) {
+  (void)unused;
+  nfc_test_fixture(true);
+  uint8_t frame[NFC_FRAME_CAPACITY];
+  for (size_t i = 0; i < sizeof(frame); ++i) frame[i] = (uint8_t)i;
+  frame[0] = 0x02;
+  nfc_test_rats = 0x80;
+  nfc_test_irq[0] = MAIN_IRQ_ACTIVE;
+  nfc_test_handler();
+  assert_false(nfc_can_idle());
+  nfc_test_loop();
+  assert_true(nfc_can_idle());
+  for (size_t off = 0; off < 240; off += NFC_RX_WATERMARK) {
+    nfc_test_fifo_event(0, frame + off, NFC_RX_WATERMARK);
+    assert_int_equal(next_state, TO_RECEIVE);
+    assert_false(nfc_can_idle());
+  }
+  const uint8_t reads = nfc_test_fifo_read_count;
+  nfc_test_fifo_event(MAIN_IRQ_RX_DONE, frame + 240, 16);
+  assert_int_equal(nfc_test_fifo_read_count, reads + 1);
+  assert_int_equal(rx_frame_size, sizeof(frame));
+  assert_memory_equal(rx_frame_buf, frame, sizeof(frame));
+  assert_int_equal(tx_inf_limit, 253);
+
+  // A second frame can span the watermark and completion without replacing
+  // the frame held by the application.
+  const uint8_t discarded[NFC_RX_WATERMARK] = {0x00};
+  nfc_test_fifo_event(0, discarded, sizeof(discarded));
+  assert_true(rx_dropping);
+  nfc_test_fifo_event(MAIN_IRQ_RX_DONE, NULL, 0);
+  assert_false(rx_dropping);
+  assert_memory_equal(rx_frame_buf, frame, sizeof(frame));
+
+  memcpy(shared_io_buffer, frame + 1, 253);
+  transfer_state.size = 253;
+  nfc_test_manual_tx = true;
+  assert_int_equal(send_apdu_buffer(0), 0);
+  assert_false(nfc_can_idle());
+  nfc_test_finish_large_tx();
+  assert_int_equal(nfc_test_tx_len, NFC_TX_FRAME_CAPACITY);
+  assert_memory_equal(nfc_test_tx + 1, frame + 1, 253);
+  uint8_t saved[NFC_TX_FRAME_CAPACITY];
+  memcpy(saved, nfc_test_tx, sizeof(saved));
+  nfc_test_frame(R_NAK | block_number, NULL, 0);
+  nfc_test_finish_large_tx();
+  assert_memory_equal(nfc_test_tx, saved, sizeof(saved));
+  assert_true(nfc_can_idle());
+
+  // Premature TX_DONE faults while data is still waiting to be written.
+  nfc_test_frame(R_NAK | block_number, NULL, 0);
+  assert_true(tx_length > tx_loaded);
+  nfc_test_fifo_event(MAIN_IRQ_TX_DONE, NULL, 0);
+  assert_true(cleanup_pending);
+  assert_false(nfc_can_idle());
+  nfc_test_manual_tx = false;
+
+  // A receive burst exceeding the advertised FSC cancels the activation.
+  nfc_test_fixture(true);
+  for (size_t off = 0; off < 240; off += NFC_RX_WATERMARK)
+    nfc_test_fifo_event(0, frame + off, NFC_RX_WATERMARK);
+  nfc_test_fifo_event(MAIN_IRQ_RX_DONE, frame, 17);
+  assert_true(cleanup_pending);
+  assert_int_equal(next_state, TO_RECEIVE);
+  nfc_test_fixture(true);
+  // A reader that omits the WTX echo must release the send wait on timeout.
+  request_idle_recovery();
+  assert_int_equal(nfc_send_frame(R_ACK, NULL, 0), NFC_SEND_FAILED);
+  set_nfc_state(0);
+  device_applet_session_clear();
+}
+
+static void test_nfc_reader_frame_limit(void **unused) {
+  (void)unused;
+  static const uint8_t inf_limits[] = {13, 21, 29, 37, 45, 61, 93, 125, 253};
+  for (uint8_t fsdi = 0; fsdi < 16; ++fsdi) {
+    nfc_test_fixture(true);
+    nfc_test_rats = (fsdi << 4) | 0x0A;
+    nfc_test_irq[0] = MAIN_IRQ_ACTIVE;
+    nfc_test_handler();
+    nfc_test_loop();
+    const uint8_t request[] = {0x02, 0x00, 0x00};
+    nfc_test_fifo_event(MAIN_IRQ_RX_DONE, request, sizeof(request));
+    const uint8_t limit = inf_limits[fsdi < sizeof(inf_limits) ? fsdi : 0];
+    assert_int_equal(tx_inf_limit, limit);
+    memset(shared_io_buffer, 0xAB, limit + 1);
+    transfer_state.size = limit + 1;
+    nfc_test_manual_tx = true;
+    assert_int_equal(send_apdu_buffer(0), 0);
+    assert_int_equal(tx_length, limit + 1);
+    assert_true(nfc_test_tx[0] & PCB_I_CHAINING);
+  }
+  nfc_test_manual_tx = false;
+  set_nfc_state(0);
+  device_applet_session_clear();
 }
 
 static void test_nfc_first_extended_select(void **unused) {
@@ -245,7 +377,7 @@ static void nfc_test_receive_during_tx_enable(void) {
   // has not returned yet.
   nfc_test_rx[0] = R_ACK | (block_number ^ 1);
   nfc_test_rx_len = 3;
-  nfc_test_irq[0] = MAIN_IRQ_RX_DONE;
+  nfc_test_irq[0] |= MAIN_IRQ_RX_DONE;
   nfc_test_handler();
 }
 
@@ -380,7 +512,7 @@ static void test_nfc_ack_without_response_chain(void **unused) {
       nfc_test_frame(0x12 | (block_number ^ 1), command, 7);
     const uint8_t bn = block_number;
     const uint32_t received = apdu_buffer_rx_size;
-    const uint8_t cached_pcb = retransmit_prologue;
+    const uint8_t cached_pcb = tx_frame_buf[0];
     assert_false(transfer_state.sending);
     // A different-BN ACK is meaningful only for an outgoing I-block chain.
     // It must not advance a completed response or abort an incoming command.
@@ -389,7 +521,7 @@ static void test_nfc_ack_without_response_chain(void **unused) {
     assert_int_equal(next_state, TO_RECEIVE);
     assert_int_equal(block_number, bn);
     assert_int_equal(apdu_buffer_rx_size, received);
-    assert_int_equal(retransmit_prologue, cached_pcb);
+    assert_int_equal(tx_frame_buf[0], cached_pcb);
     assert_int_equal(nfc_test_tx_len, 0);
     if (receiving) {
       nfc_test_frame(0x02 | (bn ^ 1), command + 7, sizeof(command) - 7);

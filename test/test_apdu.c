@@ -5596,6 +5596,8 @@ int main() {
       cmocka_unit_test(test_streaming_message_preserves_original_le_for_handler),
       cmocka_unit_test(test_pke_buffer_fallback_for_ctap),
       cmocka_unit_test(test_nfc_irq_rx_handoff),
+      cmocka_unit_test(test_nfc_fifo_full_frames),
+      cmocka_unit_test(test_nfc_reader_frame_limit),
       cmocka_unit_test(test_nfc_coalesced_activation),
       cmocka_unit_test(test_nfc_retry_last_rx_ack),
       cmocka_unit_test(test_nfc_shared_buffer_staging_bytes),

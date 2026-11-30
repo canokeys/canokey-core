@@ -137,9 +137,8 @@ void     device_set_timeout(void (*callback)(void), uint16_t timeout); // hardwa
 
 ```c
 void fm_csn_low(void); void fm_csn_high(void);
-void i2c_start(void); void i2c_stop(void); void i2c_bus_recover(void); void scl_delay(void);
-fm_status_t i2c_read_ack(void); void i2c_send_ack(void); void i2c_send_nack(void);
-fm_status_t i2c_write_byte(uint8_t data); uint8_t i2c_read_byte(void);
+void i2c_start(void); void i2c_stop(void); void i2c_bus_recover(void);
+fm_status_t i2c_write_byte(uint8_t data); uint8_t i2c_read_byte(bool last_byte);
 ```
 
 ### Mandatory from `rand.h`

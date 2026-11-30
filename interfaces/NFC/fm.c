@@ -86,7 +86,7 @@ void fm11_init(void) {
   // ISO/IEC 14443-4 TB1 encodes FWI=9 in bits 7:4 and SFGI=4 in bits 3:0.
   const uint8_t ats_tb1 = 0x94;
   // FM11NT082C Figure 3-2 places VOUT_RES_CFG and I2C Addr between T0 and TA1.
-  const uint8_t ats[] = {0x05, 0x72, 0xA0, 0x57, 0x00, ats_tb1, 0x00};
+  const uint8_t ats[] = {0x05, 0x78, 0xA0, 0x57, 0x00, ats_tb1, 0x00}; // FSCI 0x08 advertises 256 bytes.
   fm_csn_low();
   device_delay_us(500);
   fm_write_eeprom(FM_EEPROM_USER_CFG0, user_cfg, sizeof(user_cfg));
@@ -127,23 +127,10 @@ fm_status_t fm11nt_read(uint16_t addr, uint8_t *buf, uint8_t len) {
   i2c_start();
   I2C_WRITE_WITH_CHECK(slave_id);
 
-  // master transmit
   for (uint8_t k = 0; k < len; k++) {
-    buf[k] = i2c_read_byte();
-    if (k == len - 1) {
-      // master sends NACK to slave
-      i2c_send_nack();
-      // Generate STOP condition
-      i2c_stop();
-      break;
-    } else {
-      // master sends ACK to slave
-      i2c_send_ack();
-    }
-    // wait to receive next byte from slave
-    scl_delay();
+    buf[k] = i2c_read_byte(k + 1 == len);
   }
-
+  i2c_stop();
   return FM_STATUS_OK;
 }
 
