@@ -148,7 +148,7 @@ void stop_blinking(void);
 uint8_t device_is_blinking(void);
 bool device_allow_kbd_touch(void);
 #if ENABLE_NFC
-void fm11_init(void);
+fm_status_t fm11_init(void);
 fm_status_t fm_read_regs(uint16_t reg, uint8_t *buf, uint8_t len);
 fm_status_t fm_write_regs(uint16_t reg, const uint8_t *buf, uint8_t len);
 fm_status_t fm_read_eeprom(uint16_t addr, uint8_t *buf, uint8_t len);
@@ -161,7 +161,7 @@ fm_status_t fm11nt_write(uint16_t addr, const uint8_t *buf, uint8_t len);
 uint8_t fm_crc8(const uint8_t *data, const uint8_t data_length);
 #endif
 #else
-static inline void fm11_init(void) {}
+static inline fm_status_t fm11_init(void) { return FM_STATUS_OK; }
 #endif
 
 // Main-loop only: abandon applet security, request and response continuations.

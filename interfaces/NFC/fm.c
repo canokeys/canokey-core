@@ -5,13 +5,6 @@
 
 #include <stdint.h>
 
-#if NFC_CHIP == NFC_CHIP_FM11NT
-static void device_delay_us(int us) {
-  for (int i = 0; i < us * 10; ++i)
-    asm volatile("nop");
-}
-#endif
-
 fm_status_t fm_read_regs(uint16_t reg, uint8_t *buf, uint8_t len) {
 #if NFC_CHIP == NFC_CHIP_FM11NT
   return fm11nt_read(reg, buf, len);
@@ -78,27 +71,48 @@ fm_status_t fm_write_fifo(uint8_t *buf, uint8_t len) {
 #endif
 }
 
-void fm11_init(void) {
 #if NFC_CHIP == NFC_CHIP_FM11NT
-  uint8_t crc_buffer[13];
+static bool ensure_eeprom(uint16_t address, const uint8_t *expected, uint8_t length) {
+  uint8_t readback[7]; // The largest field is the seven-byte ATS and pad span.
+  if (fm_read_eeprom(address, readback, length) != FM_STATUS_OK) return false;
+  if (memcmp(readback, expected, length) == 0) return true;
+  return fm_write_eeprom(address, expected, length) == FM_STATUS_OK &&
+         fm_read_eeprom(address, readback, length) == FM_STATUS_OK &&
+         memcmp(readback, expected, length) == 0;
+}
+
+static bool provision_eeprom(void) {
+  // FM11NT082C section 3.2.3 stores UID0..2, BCC0, UID3..6, BCC1.
+  enum { UID_BCC_BYTES = 9 };
   const uint8_t user_cfg[] = {0x91, 0x80, 0x21, 0xCF};
   const uint8_t atqa_sak[] = {0x44, 0x00, 0x04, 0x20};
+  uint8_t identity[UID_BCC_BYTES + sizeof(atqa_sak)];
   // ISO/IEC 14443-4 TB1 encodes FWI=9 in bits 7:4 and SFGI=4 in bits 3:0.
   const uint8_t ats_tb1 = 0x94;
   // FM11NT082C Figure 3-2 places VOUT_RES_CFG and I2C Addr between T0 and TA1.
   const uint8_t ats[] = {0x05, 0x78, 0xA0, 0x57, 0x00, ats_tb1, 0x00}; // FSCI 0x08 advertises 256 bytes.
+  if (fm_read_eeprom(FM_EEPROM_SN, identity, UID_BCC_BYTES) != FM_STATUS_OK) return false;
+  // ISO/IEC 14443-3 includes the cascade tag 0x88 in the first BCC.
+  if ((0x88 ^ identity[0] ^ identity[1] ^ identity[2]) != identity[3] ||
+      (identity[4] ^ identity[5] ^ identity[6] ^ identity[7]) != identity[8]) return false;
+  memcpy(identity + UID_BCC_BYTES, atqa_sak, sizeof(atqa_sak));
+  const uint8_t crc8 = fm_crc8(identity, sizeof(identity));
+  return ensure_eeprom(FM_EEPROM_USER_CFG0, user_cfg, sizeof(user_cfg)) &&
+         ensure_eeprom(FM_EEPROM_ATS, ats, sizeof(ats)) &&
+         ensure_eeprom(FM_EEPROM_ATQA, atqa_sak, sizeof(atqa_sak)) &&
+         ensure_eeprom(FM_EEPROM_CRC8, &crc8, 1);
+}
+#endif
+
+fm_status_t fm11_init(void) {
+#if NFC_CHIP == NFC_CHIP_FM11NT
   fm_csn_low();
-  device_delay_us(500);
-  fm_write_eeprom(FM_EEPROM_USER_CFG0, user_cfg, sizeof(user_cfg));
-  fm_write_eeprom(FM_EEPROM_ATS, ats, sizeof(ats));
-  fm_write_eeprom(FM_EEPROM_ATQA, atqa_sak, sizeof(atqa_sak));
-  fm_read_eeprom(FM_EEPROM_SN, crc_buffer, 9);
-  DBG_MSG("SN: ");
-  PRINT_HEX(crc_buffer, 9);
-  memcpy(crc_buffer + 9, atqa_sak, sizeof(atqa_sak));
-  const uint8_t crc8 = fm_crc8(crc_buffer, sizeof(crc_buffer));
-  fm_write_eeprom(FM_EEPROM_CRC8, &crc8, 1);
+  device_delay(1); // FM11NT082C section 3.4.2 requires 250 us after CSN falls.
+  const bool ok = provision_eeprom();
   fm_csn_high();
+  return ok ? FM_STATUS_OK : FM_STATUS_NACK;
+#else
+  return FM_STATUS_OK;
 #endif
 }
 
