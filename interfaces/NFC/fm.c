@@ -83,7 +83,10 @@ void fm11_init(void) {
   uint8_t crc_buffer[13];
   const uint8_t user_cfg[] = {0x91, 0x80, 0x21, 0xCF};
   const uint8_t atqa_sak[] = {0x44, 0x00, 0x04, 0x20};
-  const uint8_t ats[] = {0x05, 0x72, 0xA0, 0x57, 0x00, 0x99, 0x00};
+  // ISO/IEC 14443-4 TB1 encodes FWI=9 in bits 7:4 and SFGI=4 in bits 3:0.
+  const uint8_t ats_tb1 = 0x94;
+  // FM11NT082C Figure 3-2 places VOUT_RES_CFG and I2C Addr between T0 and TA1.
+  const uint8_t ats[] = {0x05, 0x72, 0xA0, 0x57, 0x00, ats_tb1, 0x00};
   fm_csn_low();
   device_delay_us(500);
   fm_write_eeprom(FM_EEPROM_USER_CFG0, user_cfg, sizeof(user_cfg));
