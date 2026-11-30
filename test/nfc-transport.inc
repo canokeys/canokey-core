@@ -16,7 +16,7 @@ static void (*nfc_test_on_tx_enable)(void);
 static unsigned nfc_test_fail_read, nfc_test_fail_write;
 static unsigned nfc_test_retry_on_write;
 static uint8_t nfc_test_rf_status;
-static uint8_t nfc_test_main_irq_mask;
+static uint8_t nfc_test_main_irq_mask, nfc_test_fifo_irq_mask;
 void nfc_test_handler(void);
 void nfc_test_loop(void);
 static void nfc_test_halt(void) {
@@ -59,9 +59,11 @@ static fm_status_t nfc_test_read_regs(uint16_t reg, uint8_t *buf, uint8_t len) {
   return FM_STATUS_OK;
 }
 static fm_status_t nfc_test_write_regs(uint16_t reg, const uint8_t *buf, uint8_t len) {
-  (void)buf;
-  (void)len;
-  if (!nfc_test_io_fail && reg == FM_REG_MAIN_IRQ_MASK) nfc_test_main_irq_mask = *buf;
+  if (!nfc_test_io_fail && reg == FM_REG_MAIN_IRQ_MASK) {
+    assert_true(len == 1 || len == 2);
+    nfc_test_main_irq_mask = buf[0];
+    if (len == 2) nfc_test_fifo_irq_mask = buf[1];
+  }
   if (reg == FM_REG_RF_TXEN && !nfc_test_io_fail) {
     if (!nfc_test_manual_tx) nfc_test_irq[0] |= MAIN_IRQ_TX_DONE;
     if (nfc_test_on_tx_enable) {
@@ -210,6 +212,7 @@ static void test_nfc_recovery_irq_mask(void **unused) {
   nfc_test_loop();
   nfc_test_loop();
   assert_int_equal(nfc_test_main_irq_mask, NFC_RUNTIME_IRQ_MASK);
+  assert_int_equal(nfc_test_fifo_irq_mask, NFC_FIFO_IRQ_MASK);
 }
 
 static void nfc_test_fifo_event(uint8_t main, const uint8_t *data, uint8_t count) {
@@ -402,7 +405,7 @@ static void test_nfc_irq_rx_handoff(void **unused) {
   nfc_test_irq[0] = MAIN_IRQ_RX_DONE;
   nfc_test_handler();
   uint8_t saved[32];
-  const uint8_t saved_len = rx_frame_size;
+  const uint16_t saved_len = rx_frame_size;
   memcpy(saved, rx_frame_buf, saved_len);
   nfc_test_rx[0] = R_NAK | block_number;
   nfc_test_rx_len = 3;

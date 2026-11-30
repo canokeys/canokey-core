@@ -89,7 +89,9 @@ static void reset_nfc_state(void) {
   reset_transfer_state();
   tx_inf_limit = 0;
   tx_length = 0;
-  rx_frame_size = rx_loaded = 0;
+  // A reset revokes the turn. The published length stays with the buffer
+  // until the main loop releases it and the next frame is published.
+  rx_loaded = 0;
   rx_dropping = 0;
   next_state = TO_RECEIVE;
 }
@@ -237,6 +239,11 @@ static int load_next_aggregated_chunk(void) {
   return transfer_state.aggregate;
 }
 
+static fm_status_t configure_irq(void) {
+  const uint8_t masks[] = {NFC_RUNTIME_IRQ_MASK, NFC_FIFO_IRQ_MASK};
+  return fm_write_regs(FM_REG_MAIN_IRQ_MASK, masks, sizeof(masks));
+}
+
 void nfc_init(void) {
   reset_nfc_state();
   cleanup_pending = 0;
@@ -248,8 +255,7 @@ void nfc_init(void) {
   // FM11NT may already hold the reader's first frame by the time platform initialization
   // finishes, so the FIFO is deliberately not flushed here.
   idle_recovery_forced = 0;
-  const uint8_t irq_mask[] = {NFC_RUNTIME_IRQ_MASK, NFC_FIFO_IRQ_MASK};
-  irq_config_pending = fm_write_regs(FM_REG_MAIN_IRQ_MASK, irq_mask, sizeof(irq_mask)) != FM_STATUS_OK;
+  irq_config_pending = configure_irq() != FM_STATUS_OK;
   if (irq_config_pending) ERR_MSG("Failed to update FM11NT IRQ mask\n");
   restart_idle_timeout();
 }
@@ -437,8 +443,7 @@ void nfc_loop(void) {
     return; // NFC_RECOVERY_SILENCED: wait for the unsilence timer
   }
   if (irq_config_pending) {
-    const uint8_t irq_mask[] = {NFC_RUNTIME_IRQ_MASK, NFC_FIFO_IRQ_MASK};
-    if (fm_write_regs(FM_REG_MAIN_IRQ_MASK, irq_mask, sizeof(irq_mask)) == FM_STATUS_OK) irq_config_pending = 0;
+    if (configure_irq() == FM_STATUS_OK) irq_config_pending = 0;
     if (irq_config_pending) return;
   }
   if (next_state == TO_RECEIVE) return;
