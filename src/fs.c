@@ -205,6 +205,21 @@ int get_file_size(const char *path) {
   return err;
 }
 
+int fs_scan_root(int (*visit)(void *ctx, const struct lfs_info *info), void *ctx) {
+  lfs_dir_t dir;
+  int result = lfs_dir_open(&lfs, &dir, "/");
+  if (result < 0) return result;
+
+  struct lfs_info info;
+  while ((result = lfs_dir_read(&lfs, &dir, &info)) > 0) {
+    if (strcmp(info.name, ".") == 0 || strcmp(info.name, "..") == 0) continue;
+    result = visit(ctx, &info);
+    if (result < 0) break;
+  }
+  const int close_result = lfs_dir_close(&lfs, &dir);
+  return result < 0 ? result : close_result;
+}
+
 int fs_reader_open(fs_reader_t *reader, const char *path) {
   if (reader->opened) return LFS_ERR_INVAL;
   int err = cache_acquire(reader);

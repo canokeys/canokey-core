@@ -117,6 +117,13 @@ int write_attr(const char *path, uint8_t attr, const void *buf, lfs_size_t len);
 int remove_attr(const char *path, uint8_t attr);
 int get_file_size(const char *path);
 
+/** Visit the contents of the filesystem root, omitting "." and "..".
+ * The read-only visitor may query attribute lengths. The entry is valid only
+ * during the visit. A negative LittleFS error stops the scan and is returned
+ * after closing the directory.
+ */
+int fs_scan_root(int (*visit)(void *ctx, const struct lfs_info *info), void *ctx);
+
 /**
  * Return the payload length of a LittleFS user attribute without reading it.
  *

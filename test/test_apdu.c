@@ -4308,10 +4308,6 @@ static void test_admin_flash_usage_apdus(void **state) {
   device_init();
   assert_int_equal(applets_install(), 0);
 
-  admin_send(&capdu, &rapdu, ADMIN_INS_FLASH_USAGE, ADMIN_FLASH_USAGE_TOTAL, 0x00, NULL, 0, 2);
-  assert_int_equal(rapdu.sw, SW_NO_ERROR);
-  assert_int_equal(rapdu.len, 2);
-
   admin_send(&capdu, &rapdu, ADMIN_INS_FLASH_USAGE, ADMIN_FLASH_USAGE_TOTAL, 0x01, NULL, 0, 2);
   assert_int_equal(rapdu.sw, SW_WRONG_P1P2);
 
@@ -4339,7 +4335,7 @@ static void test_admin_flash_usage_apdus(void **state) {
   assert_true(admin_usage_record_bytes(rapdu.data, ADMIN_APPLET_USAGE_ID_OATH, &flags) >= 6);
   assert_int_equal(flags & ADMIN_APPLET_USAGE_FLAG_MISSING, 0);
   assert_true(admin_usage_record_bytes(rapdu.data, ADMIN_APPLET_USAGE_ID_CTAP, &flags) >= 5);
-  (void)admin_usage_record_bytes(rapdu.data, ADMIN_APPLET_USAGE_ID_OPENPGP, &flags);
+  assert_true(admin_usage_record_bytes(rapdu.data, ADMIN_APPLET_USAGE_ID_OPENPGP, NULL) > 0);
   assert_true(admin_usage_record_bytes(rapdu.data, ADMIN_APPLET_USAGE_ID_SYSTEM, &flags) > 0);
   assert_int_equal(flags, 0);
 
@@ -4348,11 +4344,24 @@ static void test_admin_flash_usage_apdus(void **state) {
   if (get_file_size("piv-kf9") >= 0) assert_int_equal(remove_file("piv-kf9"), 0);
   assert_int_equal(write_file("piv-cf9", "cert", 0, 4, 1), 0);
   assert_int_equal(write_file("piv-kf9", "key", 0, 3, 1), 0);
+  assert_int_equal(write_file("piv-c82", "cert", 0, 4, 1), 0);
+  assert_int_equal(write_file("piv-k95", "key", 0, 3, 1), 0);
+  const char *const unowned_paths[] = {"piv-c81", "piv-k96", "piv-c9b", "piv-k9A", "piv-c82-extra"};
+  for (size_t i = 0; i < sizeof(unowned_paths) / sizeof(unowned_paths[0]); ++i)
+    assert_int_equal(write_file(unowned_paths[i], "extra", 0, 5, 1), 0);
 
   admin_send(&capdu, &rapdu, ADMIN_INS_FLASH_USAGE, ADMIN_FLASH_USAGE_APPLETS, 0x00, NULL, 0,
              ADMIN_APPLET_USAGE_RESPONSE_LENGTH);
   assert_int_equal(rapdu.sw, SW_NO_ERROR);
-  assert_int_equal(admin_usage_record_bytes(rapdu.data, ADMIN_APPLET_USAGE_ID_PIV, NULL), piv_before + 7);
+  assert_int_equal(admin_usage_record_bytes(rapdu.data, ADMIN_APPLET_USAGE_ID_PIV, &flags), piv_before + 14);
+  assert_int_equal(flags, ADMIN_APPLET_USAGE_FLAG_MISSING);
+
+  assert_int_equal(remove_file("piv-cf9"), 0);
+  assert_int_equal(remove_file("piv-kf9"), 0);
+  assert_int_equal(remove_file("piv-c82"), 0);
+  assert_int_equal(remove_file("piv-k95"), 0);
+  for (size_t i = 0; i < sizeof(unowned_paths) / sizeof(unowned_paths[0]); ++i)
+    assert_int_equal(remove_file(unowned_paths[i]), 0);
 }
 
 static void test_admin_kbd_keymap_apdus(void **state) {

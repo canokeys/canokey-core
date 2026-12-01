@@ -25,6 +25,12 @@ typedef struct {
   uint8_t id;
 } admin_applet_usage_def_t;
 
+typedef struct {
+  uint32_t bytes;
+  uint8_t found;
+  uint8_t flags;
+} admin_applet_usage_t;
+
 enum {
   ADMIN_ATTR_NONE,
   ADMIN_ATTR_KEY,
@@ -65,9 +71,29 @@ static const char *const usage_sources[] = {
     "pass",
 };
 
+enum {
+  PIV_USAGE_DO_META_INDEX = 8,
+  PIV_USAGE_PIN_INDEX,
+  PIV_USAGE_PUK_INDEX,
+};
+
 static const char *const piv_usage_fixed_sources[] = {
     "piv-chu", "piv-ccc", "piv-pi",  "piv-fig", "piv-face", "piv-sec",
-    "piv-kh",  "piv-iris", "piv-do", "piv-pin", "piv-puk",
+    "piv-kh", "piv-iris",
+    [PIV_USAGE_DO_META_INDEX] = "piv-do",
+    [PIV_USAGE_PIN_INDEX] = "piv-pin",
+    [PIV_USAGE_PUK_INDEX] = "piv-puk",
+};
+
+#define PIV_USAGE_RETIRED_FIRST 0x82
+#define PIV_USAGE_RETIRED_LAST 0x95
+#define PIV_USAGE_ADMIN_SLOT 0x9B
+static const uint8_t piv_usage_special_slots[] = {0x9A, 0x9C, 0x9D, 0x9E, 0xF9};
+
+enum {
+  PIV_USAGE_FIXED_COUNT = sizeof(piv_usage_fixed_sources) / sizeof(piv_usage_fixed_sources[0]),
+  PIV_USAGE_KEY_CERT_PAIRS = sizeof(piv_usage_special_slots) + PIV_USAGE_RETIRED_LAST - PIV_USAGE_RETIRED_FIRST + 1,
+  PIV_USAGE_SOURCE_COUNT = PIV_USAGE_FIXED_COUNT + 2 * PIV_USAGE_KEY_CERT_PAIRS + 1, // Plus the management key.
 };
 
 #define ADMIN_ATTR_PAIR(low, high) ((low) | ((high) << 4u))
@@ -88,9 +114,12 @@ _Static_assert(sizeof(usage_attr_kinds) * 2u >= sizeof(usage_sources) / sizeof(u
                "Every flash-usage source needs an attribute kind");
 
 static const admin_applet_usage_def_t applet_usage_defs[] = {
-    {0, 1, ADMIN_APPLET_USAGE_ID_ADMIN},       {1, 10, ADMIN_APPLET_USAGE_ID_OPENPGP},
-    {0, 0, ADMIN_APPLET_USAGE_ID_PIV},         {11, 1, ADMIN_APPLET_USAGE_ID_OATH},
-    {12, 6, ADMIN_APPLET_USAGE_ID_CTAP},       {18, 2, ADMIN_APPLET_USAGE_ID_NDEF},
+    {0, 1, ADMIN_APPLET_USAGE_ID_ADMIN},
+    {1, 10, ADMIN_APPLET_USAGE_ID_OPENPGP},
+    {0, PIV_USAGE_SOURCE_COUNT, ADMIN_APPLET_USAGE_ID_PIV},
+    {11, 1, ADMIN_APPLET_USAGE_ID_OATH},
+    {12, 6, ADMIN_APPLET_USAGE_ID_CTAP},
+    {18, 2, ADMIN_APPLET_USAGE_ID_NDEF},
     {20, 1, ADMIN_APPLET_USAGE_ID_PASS},
 };
 
@@ -330,83 +359,85 @@ static uint8_t admin_fs_usage_attr_kind(uint8_t source_index) {
   return (source_index & 1u) != 0 ? packed >> 4u : packed & 0x0Fu;
 }
 
-static int admin_sum_fs_usage(const char *path, uint8_t attr_kind, uint32_t *bytes, uint8_t *flags) {
-  int size = get_file_size(path);
-  if (size == LFS_ERR_NOENT) {
-    *flags |= ADMIN_APPLET_USAGE_FLAG_MISSING;
-  } else if (size < 0) {
-    return size;
-  } else {
-    *bytes += (uint32_t)size;
-  }
+static int admin_sum_fs_usage(const struct lfs_info *info, uint8_t attr_kind, admin_applet_usage_t *usage) {
+  if (info->type != LFS_TYPE_REG) return LFS_ERR_ISDIR;
+  ++usage->found;
+  usage->bytes += info->size;
 
   uint8_t attr_count;
   const uint8_t *attrs = admin_fs_usage_attrs(attr_kind, &attr_count);
   for (uint8_t i = 0; i < attr_count; ++i) {
-    size = get_attr_size(path, attrs[i]);
+    const int size = get_attr_size(info->name, attrs[i]);
     if (size == LFS_ERR_NOENT || size == LFS_ERR_NOATTR) {
-      *flags |= ADMIN_APPLET_USAGE_FLAG_MISSING;
+      usage->flags |= ADMIN_APPLET_USAGE_FLAG_MISSING;
       continue;
     }
     if (size < 0) return size;
-    *bytes += (uint32_t)size;
+    usage->bytes += (uint32_t)size;
   }
 
   return 0;
 }
 
-static char admin_hex_digit(uint8_t nibble) { return (char)(nibble < 10 ? '0' + nibble : 'a' + nibble - 10); }
-
-static int admin_sum_piv_slot_usage(char kind, uint8_t slot, uint8_t attr_kind, uint32_t *bytes, uint8_t *flags) {
-  char path[] = "piv-k00";
-  path[4] = kind;
-  path[5] = admin_hex_digit(slot >> 4u);
-  path[6] = admin_hex_digit(slot & 0x0Fu);
-  return admin_sum_fs_usage(path, attr_kind, bytes, flags);
+static int admin_parse_hex_digit(char c) {
+  if (c >= '0' && c <= '9') return c - '0';
+  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+  return -1;
 }
 
-static int admin_sum_piv_usage(uint32_t *bytes, uint8_t *flags) {
-  for (uint8_t i = 0; i < sizeof(piv_usage_fixed_sources) / sizeof(piv_usage_fixed_sources[0]); ++i) {
-    uint8_t attr_kind = ADMIN_ATTR_NONE;
-    if (i == 8)
-      attr_kind = ADMIN_ATTR_PIV_DO_META;
-    else if (i >= 9)
-      attr_kind = ADMIN_ATTR_PIV_PIN;
-    if (admin_sum_fs_usage(piv_usage_fixed_sources[i], attr_kind, bytes, flags) < 0) return -1;
+static int admin_piv_usage_attr_kind(const char *name) {
+  if (strncmp(name, "piv-", 4) != 0) return -1;
+  for (size_t i = 0; i < PIV_USAGE_FIXED_COUNT; ++i) {
+    if (strcmp(name, piv_usage_fixed_sources[i]) != 0) continue;
+    if (i == PIV_USAGE_DO_META_INDEX) return ADMIN_ATTR_PIV_DO_META;
+    if (i == PIV_USAGE_PIN_INDEX || i == PIV_USAGE_PUK_INDEX) return ADMIN_ATTR_PIV_PIN;
+    return ADMIN_ATTR_NONE;
   }
 
-  static const uint8_t special_slots[] = {0x9A, 0x9C, 0x9D, 0x9E, 0xF9};
-  for (uint8_t i = 0; i < sizeof(special_slots); ++i) {
-    if (admin_sum_piv_slot_usage('c', special_slots[i], ADMIN_ATTR_NONE, bytes, flags) < 0 ||
-        admin_sum_piv_slot_usage('k', special_slots[i], ADMIN_ATTR_NONE, bytes, flags) < 0)
-      return -1;
+  if (name[4] != 'c' && name[4] != 'k') return -1;
+  const int high = admin_parse_hex_digit(name[5]);
+  if (high < 0) return -1;
+  const int low = admin_parse_hex_digit(name[6]);
+  if (low < 0 || name[7] != '\0') return -1;
+
+  const int slot = (high << 4) | low;
+  if (slot == PIV_USAGE_ADMIN_SLOT && name[4] == 'k') return ADMIN_ATTR_PIV_ADMIN_KEY;
+  if (slot >= PIV_USAGE_RETIRED_FIRST && slot <= PIV_USAGE_RETIRED_LAST) return ADMIN_ATTR_NONE;
+  for (size_t i = 0; i < sizeof(piv_usage_special_slots); ++i)
+    if (slot == piv_usage_special_slots[i]) return ADMIN_ATTR_NONE;
+  return -1;
+}
+
+static int admin_scan_fs_usage(void *ctx, const struct lfs_info *info) {
+  admin_applet_usage_t *usage = ctx;
+  for (size_t i = 0; i < sizeof(applet_usage_defs) / sizeof(applet_usage_defs[0]); ++i) {
+    const admin_applet_usage_def_t *def = &applet_usage_defs[i];
+    if (def->id == ADMIN_APPLET_USAGE_ID_PIV) {
+      const int attr_kind = admin_piv_usage_attr_kind(info->name);
+      if (attr_kind >= 0) return admin_sum_fs_usage(info, (uint8_t)attr_kind, &usage[i]);
+      continue;
+    }
+    for (uint8_t j = 0; j < def->source_count; ++j) {
+      const uint8_t source_index = def->first_source + j;
+      if (strcmp(info->name, usage_sources[source_index]) == 0)
+        return admin_sum_fs_usage(info, admin_fs_usage_attr_kind(source_index), &usage[i]);
+    }
   }
-  for (uint8_t slot = 0x82; slot <= 0x95; ++slot) {
-    if (admin_sum_piv_slot_usage('c', slot, ADMIN_ATTR_NONE, bytes, flags) < 0 ||
-        admin_sum_piv_slot_usage('k', slot, ADMIN_ATTR_NONE, bytes, flags) < 0)
-      return -1;
-  }
-  return admin_sum_piv_slot_usage('k', 0x9B, ADMIN_ATTR_PIV_ADMIN_KEY, bytes, flags);
+  return 0;
 }
 
 static int admin_flash_usage_applets(const CAPDU *capdu, RAPDU *rapdu) {
   UNUSED(capdu);
   if (LE < ADMIN_APPLET_USAGE_RESPONSE_LENGTH) EXCEPT(SW_WRONG_LENGTH);
 
+  admin_applet_usage_t usage[sizeof(applet_usage_defs) / sizeof(applet_usage_defs[0])] = {0};
+  if (fs_scan_root(admin_scan_fs_usage, usage) < 0) return -1;
+
   size_t off = 0;
   uint32_t attributed_bytes = 0;
   for (size_t i = 0; i < sizeof(applet_usage_defs) / sizeof(applet_usage_defs[0]); ++i) {
-    uint32_t bytes = 0;
-    uint8_t flags = 0;
-    if (applet_usage_defs[i].id == ADMIN_APPLET_USAGE_ID_PIV) {
-      if (admin_sum_piv_usage(&bytes, &flags) < 0) return -1;
-    } else {
-      for (uint8_t j = 0; j < applet_usage_defs[i].source_count; ++j) {
-        const uint8_t source_index = applet_usage_defs[i].first_source + j;
-        const uint8_t attr_kind = admin_fs_usage_attr_kind(source_index);
-        if (admin_sum_fs_usage(usage_sources[source_index], attr_kind, &bytes, &flags) < 0) return -1;
-      }
-    }
+    const uint32_t bytes = usage[i].bytes;
+    if (usage[i].found != applet_usage_defs[i].source_count) usage[i].flags |= ADMIN_APPLET_USAGE_FLAG_MISSING;
     if (UINT32_MAX - attributed_bytes < bytes) {
       attributed_bytes = UINT32_MAX;
     } else {
@@ -414,7 +445,7 @@ static int admin_flash_usage_applets(const CAPDU *capdu, RAPDU *rapdu) {
     }
 
     RDATA[off++] = applet_usage_defs[i].id;
-    RDATA[off++] = flags;
+    RDATA[off++] = usage[i].flags;
     admin_put_u32_be(RDATA + off, bytes);
     off += 4;
   }
