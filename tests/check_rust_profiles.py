@@ -50,6 +50,7 @@ def main():
     check("restricted", ("static-backend", "ctap-restrict-algorithms"))
     # The keyboard pulls in the USB device runtime and arbitrates with HID only
     # when that transport exists; the storage fixture builds without applets.
+    check("usb/ccid", ("static-backend", "usb-ccid"))
     check("usb/keyboard", ("static-backend", "usb-keyboard"))
     check("usb/keyboard-ctap", ("static-backend", "usb-keyboard", "ctap"))
     check("storage-fixture", ("static-backend", "storage-fixture"))

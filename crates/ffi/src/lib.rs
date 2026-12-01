@@ -7,6 +7,8 @@ extern crate std;
     test,
     any(feature = "usb-ccid", feature = "usb-hid", feature = "usb-keyboard")
 ))]
+// Each user has its own narrower feature gate; some profiles have none.
+#[allow(dead_code)]
 static TRANSPORT_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 // Runtime entrypoints use the same serialized, lazy BSS initialization
 // pattern. Keeping it in one macro prevents the READY flag and constructor

@@ -105,7 +105,18 @@ enum Stop {
     Iteration,
 }
 // Tests call this Rust runner directly; no panic/unwind crosses the C entrypoint.
+// Only the full device profile exercises it (see tests.rs).
 #[cfg(test)]
+#[cfg_attr(
+    not(all(
+        feature = "storage",
+        feature = "nfc",
+        feature = "usb-hid",
+        feature = "usb-keyboard",
+        feature = "usb-webusb"
+    )),
+    allow(dead_code)
+)]
 unsafe fn run() -> Stop {
     // SAFETY: The device main loop owns the board startup and executes with its callbacks installed.
     unsafe { run_with::<crate::callback_provider::CallbackProvider>() }

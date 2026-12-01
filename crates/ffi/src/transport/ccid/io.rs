@@ -113,6 +113,8 @@ pub unsafe fn ck_ccid_io_disarm() {
         REPEATING = false;
     });
 }
+// Fed by the USB device glue and by the standalone CCID transport tests.
+#[cfg(any(test, feature = "usb-device"))]
 pub unsafe fn ck_ccid_packet_reset() {
     // SAFETY: The USB interrupt mask serializes the mailbox access inside this closure.
     usb_locked(|| unsafe {
@@ -124,6 +126,7 @@ pub unsafe fn ck_ccid_packet_reset() {
         REPEATING = false;
     });
 }
+#[cfg(any(test, feature = "usb-device"))]
 pub unsafe fn ck_ccid_packet_out(bytes: *const u8, length: u16) -> u8 {
     if length == 0 {
         return 1;
