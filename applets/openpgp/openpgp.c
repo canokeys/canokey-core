@@ -956,12 +956,16 @@ static int openpgp_sign_or_auth(const CAPDU *capdu, RAPDU *rapdu, bool is_sign) 
     }
   } else if (IS_SHORT_WEIERSTRASS(key.meta.type)) {
     const size_t digest_size = PRIVATE_KEY_LENGTH[key.meta.type];
-    if (LC > digest_size || digest_size > sizeof(padded_digest)) {
-      DBG_MSG("digest should has the same length as the private key\n");
+    const bool byte_aligned_order = key.meta.type == SECP256R1 || key.meta.type == SECP256K1 || key.meta.type == SECP384R1;
+    if ((LC > digest_size && !byte_aligned_order) || digest_size > sizeof(padded_digest)) {
+      DBG_MSG("Digest exceeds the supported length\n");
       EXCEPT(SW_WRONG_LENGTH);
     }
-    memzero(padded_digest, digest_size - LC);
-    if (LC > 0) memcpy(padded_digest + digest_size - LC, DATA, LC);
+    // FIPS 186-5 uses the leftmost order-width bits. These curves have
+    // byte-aligned orders. Short inputs still need left zero-padding.
+    const size_t used = MIN(LC, digest_size);
+    memzero(padded_digest, digest_size - used);
+    if (used > 0) memcpy(padded_digest + digest_size - used, DATA, used);
     input = padded_digest;
     input_size = digest_size;
   }

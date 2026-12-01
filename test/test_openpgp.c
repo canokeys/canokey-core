@@ -5,6 +5,7 @@
 #include <cmocka.h>
 
 #include "openpgp.h"
+#include <algo.h>
 #include <apdu.h>
 #include <bd/lfs_filebd.h>
 #include <crypto-util.h>
@@ -447,8 +448,51 @@ static void test_import_rsa_rejects_inconsistent_crt(void **state) {
   openpgp_process_apdu(&I, &R);
   assert_int_equal(R.sw, SW_WRONG_DATA);
 
+  // Repeat the valid import with the minimal encoding of e = 65537.
+  assert_int_equal(rsa.e[0], 0);
+  memcpy(blob + q_off, rsa.q, 128);
+  --blob[3];  // Outer TLV body length.
+  --blob[10]; // Exponent component length in 7F48.
+  --blob[30]; // 5F48 body length.
+  memmove(blob + 31, blob + 32, sizeof(blob) - 32);
+  --I.lc;
+  openpgp_process_apdu(&I, &R);
+  assert_int_equal(R.sw, SW_NO_ERROR);
+
   memzero(&rsa, sizeof(rsa));
   memzero(blob, sizeof(blob));
+}
+
+static void test_sign_with_long_ecdsa_digest(void **state) {
+  (void)state;
+
+  assert_int_equal(openpgp_install(1), 0);
+  uint8_t c_buf[256], r_buf[256];
+  CAPDU C = {.data = c_buf};
+  RAPDU R = {.data = r_buf};
+
+  build_capdu(&C, (uint8_t *)"\x00\x20\x00\x83\x08" "12345678", 13);
+  openpgp_process_apdu(&C, &R);
+  assert_int_equal(R.sw, SW_NO_ERROR);
+
+  // Select ECDSA P-256 for the signature key and generate one.
+  const uint8_t p256[] = {0x00, 0xDA, 0x00, 0xC1, 0x09, 0x13, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x03, 0x01, 0x07};
+  build_capdu(&C, (uint8_t *)p256, sizeof(p256));
+  openpgp_process_apdu(&C, &R);
+  assert_int_equal(R.sw, SW_NO_ERROR);
+  build_capdu(&C, (uint8_t *)"\x00\x47\x80\x00\x02\xB6\x00", 7);
+  openpgp_process_apdu(&C, &R);
+  assert_int_equal(R.sw, SW_NO_ERROR);
+
+  build_capdu(&C, (uint8_t *)"\x00\x20\x00\x81\x06" "123456", 11);
+  openpgp_process_apdu(&C, &R);
+  assert_int_equal(R.sw, SW_NO_ERROR);
+  C = (CAPDU){.data = c_buf, .ins = OPENPGP_INS_PSO, .p1 = 0x9E, .p2 = 0x9A, .lc = 64};
+  memset(c_buf, 0xA5, C.lc);
+  openpgp_process_apdu(&C, &R);
+  assert_int_equal(R.sw, SW_NO_ERROR);
+  assert_int_equal(R.len, SIGNATURE_LENGTH[SECP256R1]);
+  assert_int_equal(openpgp_install(1), 0);
 }
 
 static void test_generate_key(void **state) {
@@ -818,6 +862,7 @@ int main() {
       cmocka_unit_test(test_algorithm_information),
       cmocka_unit_test(test_import_key),
       cmocka_unit_test(test_import_rsa_rejects_inconsistent_crt),
+      cmocka_unit_test(test_sign_with_long_ecdsa_digest),
       cmocka_unit_test(test_generate_key),
       cmocka_unit_test(test_decipher_chaining),
       cmocka_unit_test(test_x25519_public_key_encoding),

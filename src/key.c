@@ -255,9 +255,14 @@ static int ck_openpgp_stream_template_len(ck_openpgp_stream_t *st, ck_key_t *key
 
   if (st->rsa) {
     const size_t pri_len = PRIVATE_KEY_LENGTH[key->meta.type];
-    const size_t expected_exact[] = {E_LENGTH, pri_len, pri_len, 0, 0, 0};
     if (st->comp_idx >= 6) return KEY_ERR_DATA;
-    if (expected_exact[st->comp_idx] > 0 ? len != expected_exact[st->comp_idx] : len > pri_len) return KEY_ERR_DATA;
+    if (st->comp_idx == 0) {
+      if (len == 0 || len > E_LENGTH) return KEY_ERR_DATA;
+    } else if (st->comp_idx <= 2) {
+      if (len != pri_len) return KEY_ERR_DATA;
+    } else if (len > pri_len) {
+      return KEY_ERR_DATA;
+    }
   } else {
     if (st->comp_idx == 0) {
       if (len > PRIVATE_KEY_LENGTH[key->meta.type]) return KEY_ERR_DATA;
@@ -303,8 +308,9 @@ static int ck_openpgp_stream_copy_data(ck_openpgp_stream_t *st, ck_key_t *key, u
     const size_t pri_len = PRIVATE_KEY_LENGTH[key->meta.type];
     uint8_t *dests[] = {key->rsa.e, key->rsa.p, key->rsa.q, key->rsa.qinv, key->rsa.dp, key->rsa.dq};
     if (st->comp_idx >= 6) return KEY_ERR_DATA;
-    const uint16_t off = st->comp_idx >= 3 ? pri_len - st->comp_len[st->comp_idx] + st->comp_off : st->comp_off;
     const uint16_t limit = st->comp_idx == 0 ? E_LENGTH : pri_len;
+    // The import workspace is zeroed. Right-align the exponent and CRT integers.
+    const uint16_t off = limit - st->comp_len[st->comp_idx] + st->comp_off;
     if (off >= limit) {
       DBG_MSG("OpenPGP stream OOB: type=%u idx=%u off=%u limit=%u comp_len=%u comp_off=%u processed=%u\n",
               key->meta.type, st->comp_idx, off, limit, st->comp_len[st->comp_idx], st->comp_off, st->processed);
