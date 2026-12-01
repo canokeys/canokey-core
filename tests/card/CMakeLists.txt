@@ -21,9 +21,9 @@ if(CANOKEY_APPLET_OPENPGP OR CANOKEY_APPLET_PIV OR CANOKEY_APPLET_CTAP)
   target_link_libraries(test-card-crypto-backend PUBLIC canokey-crypto)
   target_include_directories(test-card-crypto-backend PUBLIC "${CANOKEY_ROOT}/include" "${CANOKEY_ROOT}/crates/platform-api/include" "${CANOKEY_ROOT}/crates/crypto-backend/include")
   target_compile_definitions(test-card-crypto-backend PUBLIC
-    $<$<BOOL:${CANOKEY_APPLET_OPENPGP}>:RUST_CORE_OPENPGP>
-    $<$<BOOL:${CANOKEY_APPLET_CTAP}>:RUST_CORE_CTAP>
-    $<$<BOOL:${CANOKEY_APPLET_PIV}>:RUST_CORE_PIV>)
+    $<$<BOOL:${CANOKEY_APPLET_OPENPGP}>:CANOKEY_APPLET_OPENPGP>
+    $<$<BOOL:${CANOKEY_APPLET_CTAP}>:CANOKEY_APPLET_CTAP>
+    $<$<BOOL:${CANOKEY_APPLET_PIV}>:CANOKEY_APPLET_PIV>)
   if(CANOKEY_APPLET_PIV OR CANOKEY_APPLET_CTAP)
     target_sources(test-card-crypto-backend PRIVATE ${CANOKEY_ROOT}/crates/crypto-backend/c/piv_crypto.c)
   endif()

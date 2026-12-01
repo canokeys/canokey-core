@@ -83,7 +83,7 @@ static void check(uint8_t algorithm, size_t public_bytes, size_t signature_bytes
         assert(out[j] == GUARD);
       assert(fixture_stream_read(w.scratch, out, 0) == 0);
       read_prefix(&w, out, total - 1, steps[i]);
-#ifdef RUST_CORE_CTAP
+#ifdef CANOKEY_APPLET_CTAP
       assert(ck_test_rewind_public(w.scratch) == -1);
 #endif
       assert(fixture_stream_read(w.scratch, out + total - 1, 2) == -1);
@@ -93,7 +93,7 @@ static void check(uint8_t algorithm, size_t public_bytes, size_t signature_bytes
       assert(out[total] == GUARD);
       assert(fixture_stream_read(w.scratch, out + total, 1) == -1);
       assert(fixture_stream_read(w.scratch, out + total, 0) == 0);
-#ifdef RUST_CORE_CTAP
+#ifdef CANOKEY_APPLET_CTAP
       if (signing) {
         assert(ck_test_rewind_public(w.scratch) == -1);
       } else {

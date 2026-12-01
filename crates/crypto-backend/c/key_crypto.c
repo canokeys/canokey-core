@@ -23,7 +23,7 @@ _Static_assert(sizeof(rsa_key_t) == CK_KEY_METADATA_BYTES + CK_KEY_BYTES &&
                    offsetof(rsa_key_t, dq) == offsetof(rsa_key_t, dp) + CK_RSA_LIMB_BYTES &&
                    offsetof(rsa_key_t, qinv) == offsetof(rsa_key_t, dq) + CK_RSA_LIMB_BYTES,
                "Rust KeyMaterial ABI");
-#if defined(RUST_CORE_CTAP) || defined(RUST_CORE_PIV)
+#if defined(CANOKEY_APPLET_CTAP) || defined(CANOKEY_APPLET_PIV)
 // Keep the SM3 context out of the ordinary ECC signing call's stack frame.
 __attribute__((noinline)) int32_t ck_sm2_message_digest(ecc_key_t *key, const uint8_t *input, size_t length,
                                                         uint8_t *out) {
@@ -64,7 +64,7 @@ int32_t ck_key_ec_public(uint8_t alg, rsa_key_t *material, uint8_t *out) {
   ecc_key_t *key = ecc_view(material);
   if (ck_ecc_complete_key(alg, key) != 0) return -1;
   memcpy(out, key->pub, PUBLIC_KEY_LENGTH[alg]);
-#if defined(RUST_CORE_OPENPGP) || defined(RUST_CORE_PIV)
+#if defined(CANOKEY_APPLET_OPENPGP) || defined(CANOKEY_APPLET_PIV)
   if (alg == X25519) swap_big_number_endian(out);
 #endif
   return (int32_t)PUBLIC_KEY_LENGTH[alg];

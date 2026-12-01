@@ -12,7 +12,7 @@
 // The CTAP-only adapter must not keep X25519 through the generic, out-of-line
 // ECC public-key dispatcher. Keep the same primitive and validation semantics.
 static inline int ck_ecc_complete_key(key_type_t alg, ecc_key_t *key) {
-#if defined(RUST_CORE_CTAP) && !defined(RUST_CORE_OPENPGP) && !defined(RUST_CORE_PIV)
+#if defined(CANOKEY_APPLET_CTAP) && !defined(CANOKEY_APPLET_OPENPGP) && !defined(CANOKEY_APPLET_PIV)
   if (IS_SHORT_WEIERSTRASS(alg)) return K__short_weierstrass_complete_key(alg, key);
   if (alg != ED25519) return -1;
   K__ed25519_publickey(key->pri, key->pub);

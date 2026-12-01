@@ -22,7 +22,7 @@ enum {
 };
 // One active primitive occupies the union at the start of Rust's workspace.
 typedef union {
-#ifdef RUST_CORE_PIV
+#ifdef CANOKEY_APPLET_PIV
   struct {
     uint8_t seed[MLKEM768_KEYGEN_SEED_BYTES], ciphertext[MLKEM768_CIPHERTEXT_BYTES],
         public_key[MLKEM768_PUBLIC_KEY_BYTES];
@@ -56,7 +56,7 @@ _Static_assert(offsetof(stream_data_t, dsa.state.absorb.tail) >=
                "The prepared fragment survives initialization of phase and seed");
 _Static_assert(_Alignof(stream_data_t) <= CK_STREAM_DATA_ALIGN, "Rust CryptoScratch alignment");
 static int is_dsa(uint8_t alg) { return alg == MLDSA44 || alg == MLDSA65; }
-#ifdef RUST_CORE_PIV
+#ifdef CANOKEY_APPLET_PIV
 static int is_kem(uint8_t alg) { return alg == MLKEM512 || alg == MLKEM768; }
 #endif
 /* Portable providers expose the public key as a four-row chunk and an optional two-row tail. */
@@ -145,7 +145,7 @@ void ck_stream_abort(void *scratch, uint8_t alg, uint8_t signature) {
 const uint8_t *ck_stream_output(const void *scratch, uint8_t alg, uint8_t signature) {
   const stream_data_t *s = scratch;
   const uint8_t *source = s->public_key;
-#ifdef RUST_CORE_PIV
+#ifdef CANOKEY_APPLET_PIV
   if (is_kem(alg)) source = s->kem.public_key;
 #endif
   if (signature) source = alg == ED25519 ? s->ed.signature : alg == SM2 ? s->sm2.signature : s->dsa.stage;
@@ -158,7 +158,7 @@ int32_t ck_stream_refill(void *scratch, uint8_t alg, size_t remaining) {
 
 int32_t ck_stream_public_init(uint8_t alg, void *scratch, const uint8_t *input) {
   stream_data_t *s = scratch;
-#ifdef RUST_CORE_PIV
+#ifdef CANOKEY_APPLET_PIV
   if (is_kem(alg)) {
     memcpy(s->kem.seed, input, sizeof(s->kem.seed));
     return alg == MLKEM512 ? ml_kem_512_seed_to_public(s->kem.public_key, s->kem.seed)
@@ -236,7 +236,7 @@ int32_t ck_stream_sign_final(void *scratch, uint8_t alg, size_t total) {
   }
   return -1;
 }
-#ifdef RUST_CORE_PIV
+#ifdef CANOKEY_APPLET_PIV
 void ck_stream_decapsulate_init(void *scratch, const uint8_t *input) {
   stream_data_t *s = scratch;
   memcpy(s->kem.seed, input, sizeof(s->kem.seed));
