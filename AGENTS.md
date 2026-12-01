@@ -5,12 +5,11 @@
 CanoKey Core is a Rust workspace. See [README](README.md),
 [architecture](docs/architecture/README.md) and [testing](docs/testing/README.md).
 The eight product crates are `crates/protocol`, `crates/ctap`,
-`crates/transport`, `crates/platform-api`, `crates/native-crypto`,
+`crates/transport`, `crates/platform-api`, `crates/crypto-backend`,
 `crates/core`, `crates/ffi` and `crates/virtual-card`. The test card is in `tests/card`.
-Native import headers and C contract projections are in `crates/platform-api/include`; imported crypto ABI is in
-`crates/native-crypto/include`, C support headers in `native/support/include`,
-crypto facades in `crates/native-crypto/native`, and filesystem
-helpers in `native/storage`. Dependencies in `third_party/` are Git submodules;
+Platform callback headers and C contract projections are in `crates/platform-api/include`;
+the crypto facade ABI is in `crates/crypto-backend/include`, its C facades in
+`crates/crypto-backend/c`, and C support headers for platform code in `include`. Dependencies in `third_party/` are Git submodules;
 retain their gitlinks and pinned revisions when relocating them.
 
 ## Boundaries
@@ -25,13 +24,13 @@ retain their gitlinks and pinned revisions when relocating them.
   storage and response backing.
 - `platform-api/contracts` contains safe capability contracts; `binding.rs` selects
   outer static production or injectable test bindings; generic `Platform`
-  families carry capability types through core routing. `native-crypto` owns
+  families carry capability types through core routing. `crypto-backend` owns
   reusable C crypto imports; device/storage C calls belong to the outer platform or
-  `ffi/platform` native fixture projection. Presence policy stays portable.
+  the `ffi/callback_provider` fixture projection. Presence policy stays portable.
   Do not re-export native adapters through core. Keep safe default erasure
   available through the binding API for workspace cleanup.
-- `ffi/runtime`, `ffi/transport` and `ffi/platform` own lifecycle integration,
-  hardware-facing transport facades and native fixture bindings. Product C
+- `ffi/runtime`, `ffi/transport` and `ffi/callback_provider` own lifecycle integration,
+  hardware-facing transport facades and C-callback fixture bindings. Product C
   entrypoints belong to the platform; PC/SC exports belong to virtual-card.
   Validate raw pointer/length pairs and preserve alias-safe in-place APDUs.
 - Only serialized main-loop execution may enter the core. Interrupts queue

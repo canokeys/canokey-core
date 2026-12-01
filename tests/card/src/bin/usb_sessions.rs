@@ -2,7 +2,7 @@
 //! Real USB, CCID, HID, WebUSB and applets with direct Rust capability fakes.
 use canokey_ffi::{
     ck_hid_executing,
-    entry::{ccid, core, hid, usb, webusb},
+    entry::{ccid, engine, hid, usb, webusb},
 };
 #[cfg(feature = "piv")]
 use canokey_platform_api::{Storage, canokey::Record};
@@ -521,7 +521,7 @@ fn main() {
         return;
     }
     transport::device_hooks(now, progress);
-    assert_eq!(unsafe { core::install::<Fake>() }, 0);
+    assert_eq!(unsafe { engine::install::<Fake>() }, 0);
     configure();
     loops();
     if std::env::args().nth(1).as_deref() == Some("--ccid-wire") {

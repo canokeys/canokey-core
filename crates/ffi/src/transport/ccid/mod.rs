@@ -5,7 +5,7 @@ use crate::transport::hid::link::ck_hid_busy;
 use canokey_core::runtime::ccid::{Backend, Transport};
 use canokey_protocol::ccid::HEADER;
 
-use crate::entry::{Provider, core as core_ops};
+use crate::entry::{Provider, engine};
 use canokey_core::runtime::owners::OWNER_CCID;
 
 crate::lazy_state!(
@@ -75,7 +75,7 @@ impl<P: Provider> Backend for Platform<P> {
     }
     fn reset(&mut self) {
         // SAFETY: The serialized main loop owns Core, and this call uses the installed Provider.
-        unsafe { core_ops::reset::<P>() }
+        unsafe { engine::reset::<P>() }
     }
     fn slot_power(&mut self) -> bool {
         // SAFETY: The serialized CCID loop owns the engine and uses the installed Provider for applet calls.
@@ -88,7 +88,7 @@ impl<P: Provider> Backend for Platform<P> {
             {
                 return false;
             }
-            core_ops::slot_power::<P>();
+            engine::slot_power::<P>();
             true
         }
     }
@@ -96,7 +96,7 @@ impl<P: Provider> Backend for Platform<P> {
         let input = request;
         // SAFETY: The serialized CCID loop owns the engine and uses the installed Provider for applet calls.
         let n = unsafe {
-            core_ops::exchange::<P>(
+            engine::exchange::<P>(
                 OWNER_CCID,
                 input.as_ptr(),
                 input.len(),
@@ -142,7 +142,7 @@ pub unsafe extern "C" fn ck_ccid_idle() -> u8 {
                 && ck_ccid_io_pending() == 0
                 && ck_ccid_io_idle() != 0
                 && ccid().completed_transaction()
-                && core_ops::can_preempt(),
+                && engine::can_preempt(),
         )
     }
 }

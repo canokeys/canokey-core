@@ -15,11 +15,11 @@ pub(crate) struct Scratch;
 const MAX_STAGE_PARTS: usize = 8;
 impl Provider for HostProvider {
     type Backends =
-        BackendTypes<Records, canokey_native_crypto::CryptoBackend, Clock, MemoryBackend>;
+        BackendTypes<Records, canokey_crypto_backend::CryptoBackend, Clock, MemoryBackend>;
     type Staging = Scratch;
     fn with_platform<T>(run: impl FnOnce(&mut Platform<'_, Self::Backends>) -> T) -> T {
         // SAFETY: The host composition links the native crypto primitives and calls them on its serialized loop.
-        let mut crypto = unsafe { canokey_native_crypto::CryptoBackend::new() };
+        let mut crypto = unsafe { canokey_crypto_backend::CryptoBackend::new() };
         run(&mut Platform::new(
             &mut Records,
             &mut crypto,

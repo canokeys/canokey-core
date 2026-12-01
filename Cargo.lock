@@ -31,6 +31,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "canokey-crypto-backend"
+version = "0.1.0"
+dependencies = [
+ "canokey-platform-api",
+]
+
+[[package]]
 name = "canokey-ctap"
 version = "0.1.0"
 dependencies = [
@@ -44,17 +51,10 @@ name = "canokey-ffi"
 version = "0.1.0"
 dependencies = [
  "canokey-core",
- "canokey-native-crypto",
+ "canokey-crypto-backend",
  "canokey-platform-api",
  "canokey-protocol",
  "canokey-transport",
-]
-
-[[package]]
-name = "canokey-native-crypto"
-version = "0.1.0"
-dependencies = [
- "canokey-platform-api",
 ]
 
 [[package]]
@@ -73,8 +73,8 @@ name = "canokey-test-card"
 version = "0.1.0"
 dependencies = [
  "canokey-core",
+ "canokey-crypto-backend",
  "canokey-ffi",
- "canokey-native-crypto",
  "canokey-platform-api",
  "canokey-protocol",
  "libc",
@@ -93,8 +93,8 @@ name = "canokey-virtual-card"
 version = "0.1.0"
 dependencies = [
  "canokey-core",
+ "canokey-crypto-backend",
  "canokey-ffi",
- "canokey-native-crypto",
  "canokey-platform-api",
  "canokey-protocol",
  "libc",

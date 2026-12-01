@@ -183,7 +183,7 @@ pub(crate) mod hal {
     }
 }
 pub(crate) mod abi {
-    pub(crate) mod core {
+    pub(crate) mod engine {
         use super::super::*;
         pub(crate) fn boot_flags<P>() -> Result<u32, canokey_platform_api::StorageError> {
             let b = board();

@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
-//! C platform adapters split by capability. The safe core sees only typed ports.
+//! C platform adapters split by capability. The safe core sees only the typed platform API.
 
 #[cfg(all(feature = "static-backend", not(feature = "dynamic-backend")))]
 use canokey_platform_api::BackendTypes;
 mod device;
 mod storage;
 use canokey_core::platform_api::Platform;
-use canokey_native_crypto::CryptoBackend;
+use canokey_crypto_backend::CryptoBackend;
 use canokey_platform_api::MemoryBackend;
 use device::{DeviceBackend, DeviceRuntime};
 use storage::StorageBackend;
@@ -19,9 +19,9 @@ pub(crate) type BoundPlatform<'a> = Platform<
 #[cfg(not(all(feature = "static-backend", not(feature = "dynamic-backend"))))]
 pub(crate) type BoundPlatform<'a> = Platform<'a, canokey_platform_api::DynamicBackends<'static>>;
 
-pub struct Native;
-#[cfg(all(feature = "ctap", feature = "native-platform"))]
-impl Native {
+pub struct CallbackProvider;
+#[cfg(all(feature = "ctap", feature = "callback-provider"))]
+impl CallbackProvider {
     /// # Safety
     /// Sample only on the serialized main loop, outside active Core calls.
     pub unsafe fn sample_presence() {
@@ -29,7 +29,7 @@ impl Native {
         unsafe { device::presence_sample::<Runtime>() }
     }
 }
-impl crate::entry::Provider for Native {
+impl crate::entry::Provider for CallbackProvider {
     #[cfg(feature = "ctap")]
     type Staging = Scratch;
     #[cfg(all(feature = "static-backend", not(feature = "dynamic-backend")))]
@@ -87,12 +87,12 @@ impl DeviceRuntime for Runtime {
     #[cfg(all(feature = "device-runtime", feature = "platform-device"))]
     fn progress() -> bool {
         // SAFETY: The device adapter is used by the serialized board loop with its callbacks installed.
-        unsafe { crate::runtime::device::progress::<Native>() != 0 }
+        unsafe { crate::runtime::device::progress::<CallbackProvider>() != 0 }
     }
     #[cfg(all(feature = "device-runtime", feature = "platform-serial"))]
     fn serial(out: &mut [u8; 4]) {
         // SAFETY: The synchronous native callback receives the live slice pointer and its matching length.
-        unsafe { crate::runtime::device::serial::<Native>(out.as_mut_ptr()) };
+        unsafe { crate::runtime::device::serial::<CallbackProvider>(out.as_mut_ptr()) };
     }
     #[cfg(feature = "ctap")]
     fn keepalive(waiting: bool) {
@@ -115,7 +115,7 @@ fn storage_status(
 }
 
 #[cfg(feature = "device-runtime")]
-impl crate::entry::FirmwareProvider for Native {
+impl crate::entry::FirmwareProvider for CallbackProvider {
     unsafe fn storage_mount() -> Result<(), canokey_platform_api::StorageError> {
         #[cfg(all(feature = "storage", not(test)))]
         // SAFETY: The device adapter is used by the serialized board loop with its callbacks installed.

@@ -163,15 +163,15 @@ fn configure() {
     hardware_reset();
     controller().configured = true;
     // SAFETY: The transport fixture serializes this call and owns the fake controller state.
-    unsafe { crate::transport::ccid::poll::<crate::platform::Native>() };
+    unsafe { crate::transport::ccid::poll::<crate::callback_provider::CallbackProvider>() };
 }
 fn normal_exchange() {
     packet(&POWER[..3]);
     // SAFETY: The transport fixture serializes this call and owns the fake controller state.
-    unsafe { crate::transport::ccid::poll::<crate::platform::Native>() };
+    unsafe { crate::transport::ccid::poll::<crate::callback_provider::CallbackProvider>() };
     packet(&POWER[3..]);
     // SAFETY: The transport fixture serializes this call and owns the fake controller state.
-    unsafe { crate::transport::ccid::poll::<crate::platform::Native>() };
+    unsafe { crate::transport::ccid::poll::<crate::callback_provider::CallbackProvider>() };
     {
         let c = controller();
         assert_eq!(c.length, 27);
@@ -179,12 +179,12 @@ fn normal_exchange() {
     }
     packet(&SELECT);
     // SAFETY: The transport fixture serializes this call and owns the fake controller state.
-    unsafe { crate::transport::ccid::poll::<crate::platform::Native>() };
+    unsafe { crate::transport::ccid::poll::<crate::callback_provider::CallbackProvider>() };
     // SAFETY: The transport fixture serializes this call and owns the fake controller state.
     assert_ne!(unsafe { ck_ccid_io_pending() }, 0);
     complete();
     // SAFETY: The transport fixture serializes this call and owns the fake controller state.
-    unsafe { crate::transport::ccid::poll::<crate::platform::Native>() };
+    unsafe { crate::transport::ccid::poll::<crate::callback_provider::CallbackProvider>() };
     // SAFETY: The transport fixture serializes this call and owns the fake controller state.
     assert_eq!(unsafe { ck_ccid_io_pending() }, 0);
     {
@@ -195,7 +195,7 @@ fn normal_exchange() {
     }
     complete();
     // SAFETY: The transport fixture serializes this call and owns the fake controller state.
-    unsafe { crate::transport::ccid::poll::<crate::platform::Native>() };
+    unsafe { crate::transport::ccid::poll::<crate::callback_provider::CallbackProvider>() };
 }
 
 fn receive_deadlines() {
@@ -203,10 +203,10 @@ fn receive_deadlines() {
     // Expire a header without invoking power/reset or publishing a reply.
     packet(&POWER[..3]);
     // SAFETY: The transport fixture serializes this call and owns the fake controller state.
-    unsafe { crate::transport::ccid::poll::<crate::platform::Native>() };
+    unsafe { crate::transport::ccid::poll::<crate::callback_provider::CallbackProvider>() };
     controller().now = controller().now.wrapping_add(2000);
     // SAFETY: The transport fixture serializes this call and owns the fake controller state.
-    unsafe { crate::transport::ccid::poll::<crate::platform::Native>() };
+    unsafe { crate::transport::ccid::poll::<crate::callback_provider::CallbackProvider>() };
     assert_eq!(controller().length, 0);
     normal_exchange();
 
@@ -214,34 +214,34 @@ fn receive_deadlines() {
     // runs later: admission must use arrival time before servicing loop time.
     packet(&SELECT[..12]);
     // SAFETY: The transport fixture serializes this call and owns the fake controller state.
-    unsafe { crate::transport::ccid::poll::<crate::platform::Native>() };
+    unsafe { crate::transport::ccid::poll::<crate::callback_provider::CallbackProvider>() };
     controller().now = controller().now.wrapping_add(1999);
     packet(&SELECT[12..]);
     controller().now = controller().now.wrapping_add(2);
     // SAFETY: The transport fixture serializes this call and owns the fake controller state.
-    unsafe { crate::transport::ccid::poll::<crate::platform::Native>() };
+    unsafe { crate::transport::ccid::poll::<crate::callback_provider::CallbackProvider>() };
     assert_eq!(controller().length, 12);
     assert_eq!(controller().saved[8], canokey_protocol::ccid::SUCCESS_ERROR);
     complete();
     // SAFETY: The transport fixture serializes this call and owns the fake controller state.
-    unsafe { crate::transport::ccid::poll::<crate::platform::Native>() };
+    unsafe { crate::transport::ccid::poll::<crate::callback_provider::CallbackProvider>() };
 
     // The deadline aborts execution; the error waits for the declared drain.
     packet(&SELECT[..12]);
     // SAFETY: The transport fixture serializes this call and owns the fake controller state.
-    unsafe { crate::transport::ccid::poll::<crate::platform::Native>() };
+    unsafe { crate::transport::ccid::poll::<crate::callback_provider::CallbackProvider>() };
     controller().now = controller().now.wrapping_add(2000);
     // SAFETY: The transport fixture serializes this call and owns the fake controller state.
-    unsafe { crate::transport::ccid::poll::<crate::platform::Native>() };
+    unsafe { crate::transport::ccid::poll::<crate::callback_provider::CallbackProvider>() };
     assert_eq!(controller().length, 0);
     packet(&SELECT[12..]);
     // SAFETY: The transport fixture serializes this call and owns the fake controller state.
-    unsafe { crate::transport::ccid::poll::<crate::platform::Native>() };
+    unsafe { crate::transport::ccid::poll::<crate::callback_provider::CallbackProvider>() };
     assert_eq!(controller().length, HEADER);
     assert_eq!(&controller().saved[7..9], &[COMMAND_FAILED, BAD_LENGTH]);
     complete();
     // SAFETY: The transport fixture serializes this call and owns the fake controller state.
-    unsafe { crate::transport::ccid::poll::<crate::platform::Native>() };
+    unsafe { crate::transport::ccid::poll::<crate::callback_provider::CallbackProvider>() };
     normal_exchange();
 }
 
@@ -263,7 +263,7 @@ fn ccid_controller_leases_timer_reset_and_fragmentation() {
         normal_exchange();
         receive_deadlines();
         packet(&[]);
-        crate::transport::ccid::poll::<crate::platform::Native>();
+        crate::transport::ccid::poll::<crate::callback_provider::CallbackProvider>();
         assert_ne!(ck_ccid_io_idle(), 0);
         let epoch = ck_ccid_io_generation();
         ck_ccid_io_arm(
@@ -323,19 +323,19 @@ fn ccid_controller_leases_timer_reset_and_fragmentation() {
         hardware_reset();
         controller().configured = true;
         packet(&POWER);
-        crate::transport::ccid::poll::<crate::platform::Native>();
+        crate::transport::ccid::poll::<crate::callback_provider::CallbackProvider>();
         assert_ne!(ck_ccid_io_pending(), 0);
-        crate::transport::ccid::poll::<crate::platform::Native>();
+        crate::transport::ccid::poll::<crate::callback_provider::CallbackProvider>();
         assert_eq!(controller().length, 27);
         complete();
-        crate::transport::ccid::poll::<crate::platform::Native>();
+        crate::transport::ccid::poll::<crate::callback_provider::CallbackProvider>();
         packet(&POWER);
-        crate::transport::ccid::poll::<crate::platform::Native>();
+        crate::transport::ccid::poll::<crate::callback_provider::CallbackProvider>();
         controller().now += 2000;
-        crate::transport::ccid::poll::<crate::platform::Native>();
+        crate::transport::ccid::poll::<crate::callback_provider::CallbackProvider>();
         assert_eq!(ck_ccid_io_idle(), 0);
         complete();
-        crate::transport::ccid::poll::<crate::platform::Native>();
+        crate::transport::ccid::poll::<crate::callback_provider::CallbackProvider>();
         let epoch = ck_ccid_io_generation();
         configure();
         packet(&POWER);
@@ -343,8 +343,8 @@ fn ccid_controller_leases_timer_reset_and_fragmentation() {
         let mut tick = 0;
         assert_eq!(ck_ccid_io_take(epoch, out.as_mut_ptr(), &mut tick), -1);
         assert_ne!(ck_ccid_io_pending(), 0);
-        crate::transport::ccid::poll::<crate::platform::Native>();
+        crate::transport::ccid::poll::<crate::callback_provider::CallbackProvider>();
         complete();
-        crate::transport::ccid::poll::<crate::platform::Native>();
+        crate::transport::ccid::poll::<crate::callback_provider::CallbackProvider>();
     }
 }

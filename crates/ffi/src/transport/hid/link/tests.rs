@@ -149,7 +149,7 @@ fn packet(bytes: &[u8; DATA_PACKET_BYTES]) {
 }
 fn poll() {
     // SAFETY: The transport fixture serializes this call and owns the fake controller state.
-    unsafe { super::poll::<crate::platform::Native>() };
+    unsafe { super::poll::<crate::callback_provider::CallbackProvider>() };
 }
 fn empty_mailbox() -> bool {
     // SAFETY: The transport fixture serializes this call and owns the fake controller state.

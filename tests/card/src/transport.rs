@@ -77,11 +77,11 @@ impl Device for Clock {
 pub struct Fake;
 impl Provider for Fake {
     type Backends =
-        BackendTypes<Records, canokey_native_crypto::CryptoBackend, Clock, MemoryBackend>;
+        BackendTypes<Records, canokey_crypto_backend::CryptoBackend, Clock, MemoryBackend>;
     type Staging = Scratch;
     fn with_platform<T>(run: impl FnOnce(&mut Platform<'_, Self::Backends>) -> T) -> T {
         records(|storage| {
-            let mut crypto = unsafe { canokey_native_crypto::CryptoBackend::new() };
+            let mut crypto = unsafe { canokey_crypto_backend::CryptoBackend::new() };
             run(&mut Platform::new(
                 storage,
                 &mut crypto,

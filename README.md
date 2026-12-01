@@ -13,10 +13,10 @@ machines. Platform repositories supply hardware drivers and firmware startup.
 | `crates/ctap` | Product-independent CTAP request parsing, schemas, streaming and sessions |
 | `crates/transport` | Transport engine and CCID, CTAPHID, NFC and USB state machines |
 | `crates/platform-api` | Safe capability contracts, static and dynamic binding, and C contract headers in `crates/platform-api/include` |
-| `crates/native-crypto` | Native crypto imports, their C facades in `crates/native-crypto/native` and C ABI headers in `crates/native-crypto/include` |
+| `crates/crypto-backend` | `Crypto` backend over canokey-crypto: Rust imports, their C facades in `crates/crypto-backend/c` and C ABI headers in `crates/crypto-backend/include` |
 | `crates/ffi` | C ABI, serialized runtime access and hardware-facing transport integration |
-| `crates/virtual-card` | Host storage and virtual-card integration; private C glue in `native/` |
-| `native/` | LittleFS helpers in `native/storage` and C support headers in `native/support/include` |
+| `crates/virtual-card` | Host storage and virtual-card integration; private C glue in `c/` |
+| `include` | C support headers for platform code |
 | `tests/card` | Rust test card and regression harnesses |
 | `tests` | Native, cross-language, PC/SC and hardware tests |
 | `cmake` | Cargo integration, host profiles and build helpers |

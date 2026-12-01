@@ -699,7 +699,7 @@ pub(crate) unsafe fn web_admission(accepted: bool, complete: bool) {
 #[cfg(test)]
 pub unsafe extern "C" fn ck_transport_progress() -> u8 {
     // SAFETY: The serialized main loop services transport progress without borrowing Core.
-    unsafe { progress::<crate::platform::Native>() }
+    unsafe { progress::<crate::callback_provider::CallbackProvider>() }
 }
 
 ///

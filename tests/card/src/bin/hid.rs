@@ -2,7 +2,7 @@
 //! Full HID framing and applet execution with direct Rust capability fakes.
 use canokey_ffi::{
     ck_hid_executing, ck_hid_packet_reset, ck_hid_progress,
-    entry::{core, hid},
+    entry::{engine, hid},
     out_event, rx_can_accept,
 };
 use canokey_platform_api::{Storage, canokey::Record};
@@ -240,7 +240,7 @@ const MSG_INFO: &[u8] = &[0x80, 0x10, 0, 0, 0, 0, 1, 4, 0, 0];
 const MORE: &[u8] = &[0, 0xc0, 0, 0, 0, 0, 0, 0, 0];
 fn main() {
     transport::device_hooks(|| ck_platform_now(), progress);
-    assert_eq!(unsafe { core::install::<Fake>() }, 0);
+    assert_eq!(unsafe { engine::install::<Fake>() }, 0);
     reset();
     let nonce = [1, 2, 3, 4, 5, 6, 7, 8];
     command(wire::BROADCAST, wire::INIT, &nonce);

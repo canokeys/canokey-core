@@ -167,7 +167,7 @@ pub fn keyboard_usage<P: Provider>(ch: u8) -> i32 {
 ///
 /// Safe callers cannot enter the global mutable runtime:
 /// ```compile_fail,E0133
-/// use canokey_ffi::entry::{Provider, core::with_core};
+/// use canokey_ffi::entry::{Provider, engine::with_core};
 /// fn unguarded<P: Provider>() {
 ///     with_core::<P, _>(|_, _| ());
 /// }

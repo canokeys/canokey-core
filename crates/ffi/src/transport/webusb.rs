@@ -8,7 +8,7 @@
 //! SETUP admission but before the main loop accepts the command.
 use crate::entry::Provider;
 #[cfg(not(test))]
-use crate::entry::core::{can_preempt, reset as ck_core_reset};
+use crate::entry::engine::{can_preempt, reset as ck_core_reset};
 use crate::sys::ck_platform_now;
 #[cfg(not(test))]
 use crate::transport::ccid::ck_ccid_idle;
@@ -376,7 +376,7 @@ unsafe fn begin_frame<P: Provider>(
 ) -> Result<(), canokey_protocol::response::StatusWord> {
     // SAFETY: The serialized main loop owns the WebUSB session; each mailbox access keeps its USB mask.
     unsafe {
-        crate::entry::core::with_core::<P, _>(|core, p| core.begin_frame(OWNER_WEBUSB, length, p))
+        crate::entry::engine::with_core::<P, _>(|core, p| core.begin_frame(OWNER_WEBUSB, length, p))
     }
 }
 #[cfg(not(test))]
@@ -384,7 +384,7 @@ unsafe fn feed_frame<P: Provider>(
     bytes: &[u8],
 ) -> Result<(), canokey_protocol::response::StatusWord> {
     // SAFETY: The serialized main loop owns the WebUSB session; each mailbox access keeps its USB mask.
-    unsafe { crate::entry::core::with_core::<P, _>(|core, p| core.feed_frame(bytes, p)) }
+    unsafe { crate::entry::engine::with_core::<P, _>(|core, p| core.feed_frame(bytes, p)) }
 }
 #[cfg(not(test))]
 unsafe fn finish_frame<P: Provider>(
@@ -394,7 +394,7 @@ unsafe fn finish_frame<P: Provider>(
 ) -> i32 {
     // SAFETY: The serialized main loop owns the WebUSB session; each mailbox access keeps its USB mask.
     unsafe {
-        crate::entry::core::with_core::<P, _>(|core, p| {
+        crate::entry::engine::with_core::<P, _>(|core, p| {
             let reply = if let Some(sw) = error {
                 core.abort_request(OWNER_WEBUSB, p);
                 canokey_core::runtime::engine::Reply::Status(sw)

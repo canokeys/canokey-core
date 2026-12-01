@@ -7,7 +7,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "port_abi.h"
+#include "platform_abi.h"
 
 #ifndef PLATFORM_HAS_PKE_BUFFER
 #define PLATFORM_HAS_PKE_BUFFER 0

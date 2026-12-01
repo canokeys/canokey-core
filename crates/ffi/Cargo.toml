@@ -7,13 +7,13 @@ license = "Apache-2.0"
 publish = false
 [dependencies]
 canokey-transport = { path = "../transport" }
-canokey-native-crypto = { path = "../native-crypto", optional = true }
+canokey-crypto-backend = { path = "../crypto-backend", optional = true }
 canokey-platform-api = { path = "../platform-api" }
 canokey-protocol = { path = "../protocol" }
 canokey-core = { path = "../core" }
 [features]
 # Target-aware CIU model hooks supplied by the native test card.
-storage-fixture = ["native-platform"]
+storage-fixture = ["callback-provider"]
 ctap-restrict-algorithms = ["ctap", "canokey-core/ctap-restrict-algorithms"]
 device-runtime = ["usb-device", "canokey-platform-api/device-runtime"]
 nfc = ["canokey-core/ctap-nfc", "ndef", "usb-device", "canokey-platform-api/nfc"]
@@ -31,26 +31,26 @@ storage = ["canokey-platform-api/storage"]
 platform-device = ["canokey-platform-api/platform-device"]
 platform-serial = ["canokey-platform-api/platform-serial"]
 # Fixed 20-byte HMAC-SHA1 keys are used by PASS only.
-platform-hmac = ["canokey-platform-api/platform-hmac", "canokey-native-crypto?/platform-hmac"]
-platform-key = ["canokey-platform-api/platform-key", "canokey-native-crypto?/platform-key"]
+platform-hmac = ["canokey-platform-api/platform-hmac", "canokey-crypto-backend?/platform-hmac"]
+platform-key = ["canokey-platform-api/platform-key", "canokey-crypto-backend?/platform-key"]
 # Randomness must not retain the MAC vtable implementation in PIV/OpenPGP.
-platform-random = ["canokey-platform-api/platform-random", "canokey-native-crypto?/platform-random"]
-platform-mac = ["platform-random", "canokey-platform-api/platform-mac", "canokey-native-crypto?/platform-mac"]
-platform-stream = ["canokey-platform-api/platform-stream", "canokey-native-crypto?/platform-stream"]
+platform-random = ["canokey-platform-api/platform-random", "canokey-crypto-backend?/platform-random"]
+platform-mac = ["platform-random", "canokey-platform-api/platform-mac", "canokey-crypto-backend?/platform-mac"]
+platform-stream = ["canokey-platform-api/platform-stream", "canokey-crypto-backend?/platform-stream"]
 platform-stage = ["canokey-platform-api/platform-stage"]
 admin = ["canokey-core/admin", "storage", "platform-device", "canokey-platform-api/admin"]
-ctap = ["canokey-core/ctap", "storage", "platform-device", "platform-serial", "platform-mac", "platform-stream", "platform-key", "platform-stage", "canokey-platform-api/ctap", "canokey-native-crypto?/ctap"]
-openpgp = ["canokey-core/openpgp", "storage", "platform-device", "platform-serial", "platform-random", "platform-key", "canokey-platform-api/openpgp", "canokey-native-crypto?/platform-rsa", "canokey-native-crypto?/platform-x25519"]
-piv = ["canokey-core/piv", "storage", "platform-device", "platform-serial", "platform-random", "platform-stream", "platform-key", "platform-stage", "canokey-platform-api/piv", "canokey-native-crypto?/piv"]
+ctap = ["canokey-core/ctap", "storage", "platform-device", "platform-serial", "platform-mac", "platform-stream", "platform-key", "platform-stage", "canokey-platform-api/ctap", "canokey-crypto-backend?/ctap"]
+openpgp = ["canokey-core/openpgp", "storage", "platform-device", "platform-serial", "platform-random", "platform-key", "canokey-platform-api/openpgp", "canokey-crypto-backend?/platform-rsa", "canokey-crypto-backend?/platform-x25519"]
+piv = ["canokey-core/piv", "storage", "platform-device", "platform-serial", "platform-random", "platform-stream", "platform-key", "platform-stage", "canokey-platform-api/piv", "canokey-crypto-backend?/piv"]
 
-# Native callback Provider for the explicit platform storage fixture.
-native-platform = ["dep:canokey-native-crypto"]
+# C-callback Provider for the explicit platform storage fixture.
+callback-provider = ["dep:canokey-crypto-backend"]
 default = []
 pass = ["canokey-core/pass", "storage", "platform-device", "platform-hmac", "canokey-platform-api/pass"]
 oath = ["canokey-core/oath", "storage", "platform-device", "platform-serial", "platform-mac", "canokey-platform-api/oath"]
 
 [dev-dependencies]
-canokey-native-crypto = { path = "../native-crypto" }
+canokey-crypto-backend = { path = "../crypto-backend" }
 
 [lints]
 workspace = true

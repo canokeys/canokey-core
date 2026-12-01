@@ -17,7 +17,7 @@ jobs:
         python3 -m venv "$RUNNER_TEMP/format"
         "$RUNNER_TEMP/format/bin/pip" install clang-format==23.1.5
         git ls-files -z 'crates/*.c' 'crates/*.h' 'native/*.c' 'native/*.h' \
-          'tests/*.c' 'tests/*.h' ':!crates/platform-api/include/port_abi.h' \
+          'tests/*.c' 'tests/*.h' ':!crates/platform-api/include/platform_abi.h' \
           | xargs -0 "$RUNNER_TEMP/format/bin/clang-format" --dry-run --Werror
     - name: Lint workspace style, complexity and safety
       shell: bash

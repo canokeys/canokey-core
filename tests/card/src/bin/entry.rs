@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Real shared runtime using Rust fake capabilities, without platform C hooks.
-use canokey_ffi::entry::{Provider, core};
+use canokey_ffi::entry::{Provider, engine};
 use canokey_platform_api::Platform;
 use canokey_test_card::{Backend, Card};
 use std::cell::RefCell;
@@ -52,7 +52,7 @@ fn exchange(bytes: &[u8], expected: u16) {
     let mut buffer = [0; RESPONSE_BYTES];
     buffer[..bytes.len()].copy_from_slice(bytes);
     let count = unsafe {
-        core::exchange::<Fake>(
+        engine::exchange::<Fake>(
             OWNER_CCID,
             buffer.as_ptr(),
             bytes.len(),
@@ -67,11 +67,11 @@ fn exchange(bytes: &[u8], expected: u16) {
     );
 }
 fn main() {
-    assert_eq!(unsafe { core::install::<Fake>() }, 0);
+    assert_eq!(unsafe { engine::install::<Fake>() }, 0);
     pointer_guards();
     #[cfg(feature = "openpgp")]
     aliased_response_regressions();
-    unsafe { core::reset::<Fake>() };
+    unsafe { engine::reset::<Fake>() };
     exchange(
         SELECT_ADMIN,
         if cfg!(feature = "admin") {
@@ -85,24 +85,24 @@ fn main() {
         exchange(QUERY_PIN, 0x63c3);
         exchange(VERIFY_PIN, 0x9000);
         exchange(QUERY_PIN, 0x9000);
-        unsafe { core::reset::<Fake>() };
+        unsafe { engine::reset::<Fake>() };
         exchange(SELECT_ADMIN, 0x9000);
         exchange(QUERY_PIN, 0x63c3);
         exchange(VERIFY_PIN, 0x9000);
-        unsafe { core::slot_power::<Fake>() };
+        unsafe { engine::slot_power::<Fake>() };
         exchange(SELECT_ADMIN, 0x9000);
         exchange(QUERY_PIN, 0x63c3);
     }
     let mut out = [0; RESPONSE_BYTES];
     assert_eq!(
         unsafe {
-            core::exchange::<Fake>(OWNER_CCID, std::ptr::null(), 0, out.as_mut_ptr(), out.len())
+            engine::exchange::<Fake>(OWNER_CCID, std::ptr::null(), 0, out.as_mut_ptr(), out.len())
         },
         -1
     );
     assert_eq!(
         unsafe {
-            core::exchange::<Fake>(
+            engine::exchange::<Fake>(
                 OWNER_CCID,
                 SELECT_ADMIN.as_ptr(),
                 SELECT_ADMIN.len(),
@@ -138,7 +138,7 @@ fn pointer_guards() {
         (REQUEST.as_ptr(), REQUEST.len(), out.as_mut_ptr(), 1),
     ] {
         assert_eq!(
-            unsafe { core::exchange::<Fake>(OWNER_CCID, input, len, output, capacity) },
+            unsafe { engine::exchange::<Fake>(OWNER_CCID, input, len, output, capacity) },
             -1
         );
     }
@@ -162,7 +162,7 @@ fn aliased_response_regressions() {
             .unwrap()
     });
     for (variant, first_capacity) in [250, 249, 3, 2].into_iter().enumerate() {
-        unsafe { core::reset::<Fake>() };
+        unsafe { engine::reset::<Fake>() };
         exchange(SELECT, 0x9000);
         let mut offset = 0;
         for round in 0..10 {
@@ -180,7 +180,7 @@ fn aliased_response_regressions() {
                 RESPONSE_BYTES
             };
             let n = unsafe {
-                core::exchange::<Fake>(
+                engine::exchange::<Fake>(
                     OWNER_CCID,
                     arena.as_ptr().add(1),
                     READ.len(),

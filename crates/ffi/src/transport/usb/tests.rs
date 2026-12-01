@@ -218,7 +218,7 @@ fn configure() {
     #[cfg(feature = "usb-webusb")]
     // SAFETY: The transport fixture serializes this call and owns the fake controller state.
     unsafe {
-        crate::transport::webusb::service_reset::<crate::platform::Native>();
+        crate::transport::webusb::service_reset::<crate::callback_provider::CallbackProvider>();
     }
     assert!(service_complete(service_generation()));
     assert!(controller().ready);

@@ -24,7 +24,7 @@ pub struct InterruptibleMemory;
 impl Provider for Fake {
     type Backends = BackendTypes<
         canokey_test_card::storage::Records,
-        canokey_native_crypto::CryptoBackend,
+        canokey_crypto_backend::CryptoBackend,
         transport::Clock,
         InterruptibleMemory,
     >;

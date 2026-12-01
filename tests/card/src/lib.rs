@@ -60,7 +60,7 @@ impl Device for Clock {
 }
 pub type Backend = canokey_platform_api::BackendTypes<
     storage::Records,
-    canokey_native_crypto::CryptoBackend,
+    canokey_crypto_backend::CryptoBackend,
     Clock,
     MemoryBackend,
 >;
@@ -68,7 +68,7 @@ pub struct Card {
     core: Core,
     pub records: storage::Records,
     pub clock: Clock,
-    crypto: canokey_native_crypto::CryptoBackend,
+    crypto: canokey_crypto_backend::CryptoBackend,
     memory: MemoryBackend,
 }
 impl Card {
@@ -83,7 +83,7 @@ impl Card {
                 #[cfg(feature = "ctap")]
                 polling: canokey_platform_api::Polling::new(),
             },
-            crypto: unsafe { canokey_native_crypto::CryptoBackend::new() },
+            crypto: unsafe { canokey_crypto_backend::CryptoBackend::new() },
             memory: MemoryBackend,
         }
     }

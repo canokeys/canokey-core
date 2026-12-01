@@ -3,7 +3,7 @@
 This crate owns the storage, crypto, device and erasure contracts. Core
 reexports them as `core::platform_api` and retains `forbid(unsafe_code)`.
 The crate has no native imports. CIU and virtual-card own storage/device backends;
-`canokey-native-crypto` owns reusable native crypto imports. Portable erasure
+`canokey-crypto-backend` owns reusable native crypto imports. Portable erasure
 operates on its caller-owned slice.
 
 `Platform<B>` lends four disjoint capabilities from a backend family. CIU and

@@ -35,7 +35,7 @@ struct Stage {
 }
 impl Backend for Stage {
     fn prepare(&mut self, prefix: &[u8; 7]) -> Result<(), Rejection> {
-        let limit = unsafe { core::with_core::<Fake, _>(|core, p| core.prepare_nfc(prefix, p)) }
+        let limit = unsafe { engine::with_core::<Fake, _>(|core, p| core.prepare_nfc(prefix, p)) }
             .map_err(Rejection::Status)?;
         assert!(self.fido, "non-FIDO request admitted to PKE");
         let length = usize::from(u16::from_be_bytes([prefix[5], prefix[6]]));
@@ -96,7 +96,7 @@ fn nfc_receive(bytes: &[u8], fido: bool) -> Vec<u8> {
     let result = request.finish(&inline, &mut stage);
     let malformed = request.is_malformed();
     let reply = unsafe {
-        core::with_core::<Fake, _>(|core, p| {
+        engine::with_core::<Fake, _>(|core, p| {
             let mut error = match result {
                 Ok(()) => core.begin_frame(4, request.len(), p).err(),
                 Err(Rejection::Status(sw)) => Some(sw),
@@ -164,7 +164,7 @@ pub(super) fn capacity(cid: u32) {
     }
     const RETRIES: &[u8] = &[0, 0xa1, 3, 8];
     const SIZES: [usize; 6] = [1023, 1024, 1025, 1295, 1296, 1297];
-    unsafe { core::reset::<Fake>() };
+    unsafe { engine::reset::<Fake>() };
     for length in SIZES {
         let body = request(length);
         if length <= canokey_core::config::CTAP_MAX_REQUEST {
@@ -183,7 +183,7 @@ pub(super) fn capacity(cid: u32) {
     assert_eq!(hid_read(cid, hid_wire::CBOR), RETRIES);
 
     for webusb in [false, true] {
-        unsafe { core::reset::<Fake>() };
+        unsafe { engine::reset::<Fake>() };
         let exchange = |bytes: &[u8]| {
             if webusb {
                 web(bytes)
@@ -216,7 +216,7 @@ pub(super) fn capacity(cid: u32) {
             clean_scratch();
         }
     }
-    unsafe { core::reset::<Fake>() };
+    unsafe { engine::reset::<Fake>() };
     sw(
         &nfc(b"\x00\xa4\x04\x00\x08\xa0\x00\x00\x06\x47\x2f\x00\x01"),
         0x9000,
@@ -250,7 +250,7 @@ pub(super) fn capacity(cid: u32) {
 pub(super) fn run() {
     #[cfg(feature = "openpgp")]
     {
-        unsafe { core::reset::<Fake>() };
+        unsafe { engine::reset::<Fake>() };
         sw(&nfc(SELECT_OPENPGP), 0x9000);
         sw(&nfc(VERIFY_PW3), 0x9000);
         // Retain the old extended OpenPGP key vectors on an admitted transport.
@@ -289,7 +289,7 @@ pub(super) fn run() {
             command.extend_from_slice(&le.to_be_bytes());
             assert_eq!(collect(nfc(&command), nfc), vec![279u16 as u8; 279]);
         }
-        unsafe { core::reset::<Fake>() };
+        unsafe { engine::reset::<Fake>() };
         sw(&web(SELECT_OPENPGP), 0x9000);
         sw(&web(VERIFY_PW3), 0x9000);
         for (length, le) in [(280, None), (281, None), (279, Some(0))] {
@@ -309,7 +309,7 @@ pub(super) fn run() {
     }
     #[cfg(feature = "ctap")]
     {
-        unsafe { core::reset::<Fake>() };
+        unsafe { engine::reset::<Fake>() };
         sw(
             &nfc(b"\x00\xa4\x04\x00\x08\xa0\x00\x00\x06\x47\x2f\x00\x01"),
             0x9000,
@@ -324,7 +324,7 @@ pub(super) fn run() {
     }
     #[cfg(feature = "piv")]
     {
-        unsafe { core::reset::<Fake>() };
+        unsafe { engine::reset::<Fake>() };
         const SELECT_PIV: &[u8] = b"\x00\xa4\x04\x00\x09\xa0\x00\x00\x03\x08\x00\x00\x10\x00";
         sw(&nfc(SELECT_PIV), 0x9000);
         for length in [1, 254, 255, 279] {
@@ -348,7 +348,7 @@ pub(super) fn run() {
     }
     #[cfg(feature = "ndef")]
     {
-        unsafe { core::reset::<Fake>() };
+        unsafe { engine::reset::<Fake>() };
         const SELECT_NDEF: &[u8] = b"\x00\xa4\x04\x00\x07\xd2\x76\x00\x00\x85\x01\x01";
         const SELECT_FILE: &[u8] = &[0, 0xa4, 0, 12, 2, 0, 1];
         fn read(length: u16) -> Vec<u8> {
@@ -377,12 +377,12 @@ pub(super) fn run() {
         assert_eq!(collect(nfc(&read(1)), nfc), [279u16 as u8]);
         assert_eq!(collect(nfc(&read(256)), nfc), vec![279u16 as u8; 256]);
         sw(&nfc(&read(0)), 0x6700); // Le65536 exceeds the1024-byte NDEF file.
-        unsafe { core::reset::<Fake>() };
+        unsafe { engine::reset::<Fake>() };
         sw(&web(SELECT_NDEF), 0x9000);
         sw(&web(SELECT_FILE), 0x9000);
         let body = vec![0x5a; 281];
         sw(&web(&extended([0, 0xd6, 0, 0], &body, None)), 0x9000);
         assert_eq!(collect(web(&read(281)), web), body);
     }
-    unsafe { core::reset::<Fake>() };
+    unsafe { engine::reset::<Fake>() };
 }

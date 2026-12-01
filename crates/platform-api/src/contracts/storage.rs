@@ -2,7 +2,7 @@
 #![forbid(unsafe_code)]
 use crate::canokey::Record;
 
-/// Staged-record operation codes, also projected into native_platform.h.
+/// Staged-record operation codes, also projected into platform_callbacks.h.
 pub mod stage_operation {
     pub const BEGIN: u8 = 0x00;
     pub const APPEND: u8 = 0x01;

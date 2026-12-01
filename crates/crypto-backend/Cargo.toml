@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 [package]
-name = "canokey-native-crypto"
+name = "canokey-crypto-backend"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"

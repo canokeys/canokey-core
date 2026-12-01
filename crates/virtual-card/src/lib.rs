@@ -6,7 +6,7 @@
 compile_error!("the virtual-card host must never be linked into firmware");
 use canokey_ffi::{
     ck_hid_executing, ck_hid_packet_reset, ck_hid_progress,
-    entry::{core, hid},
+    entry::{engine, hid},
     out_event, rx_can_accept,
 };
 use std::{
@@ -289,7 +289,7 @@ fn exchange(command: &[u8]) -> Vec<u8> {
     let mut out = [0; apdu_wire::SHORT_REPLY_BYTES];
     // SAFETY: The single-threaded host uses its installed Provider without reentering Core.
     let n = unsafe {
-        core::exchange::<HostProvider>(
+        engine::exchange::<HostProvider>(
             if host(|h| h.nfc) { 4 } else { 1 },
             command.as_ptr(),
             command.len(),
@@ -340,7 +340,7 @@ fn provision() {
         [0x90, 0]
     );
     // SAFETY: The single-threaded host uses its installed Provider without reentering Core.
-    unsafe { core::reset::<HostProvider>() };
+    unsafe { engine::reset::<HostProvider>() };
 }
 fn flag(name: &str, default: bool) -> bool {
     std::env::var(name)
@@ -389,7 +389,7 @@ fn initialize_storage(
         std::fs::write("/tmp/canokey-test-up", "0\n")?;
     }
     // SAFETY: The single-threaded host uses its installed Provider without reentering Core.
-    if unsafe { core::install::<HostProvider>() } != 0 {
+    if unsafe { engine::install::<HostProvider>() } != 0 {
         return Err(io::Error::other("core installation failed"));
     }
     if fresh {
@@ -428,7 +428,7 @@ fn run() -> io::Result<()> {
             // SAFETY: The single-threaded host uses its installed Provider without reentering Core.
             unsafe {
                 hid::poll::<HostProvider>();
-                assert_eq!(core::install::<HostProvider>(), 0);
+                assert_eq!(engine::install::<HostProvider>(), 0);
             }
             println!("MAGIC REBOOT command received!");
         }
@@ -480,7 +480,7 @@ pub fn run_regression_driver() {
                 let mut bytes = [0xa5; 41];
                 // SAFETY: The single-threaded host uses its installed Provider without reentering Core.
                 let n = unsafe {
-                    core::touch::<HostProvider>(
+                    engine::touch::<HostProvider>(
                         words.next().unwrap().parse().unwrap(),
                         bytes.as_mut_ptr(),
                         33,
@@ -496,13 +496,13 @@ pub fn run_regression_driver() {
             "INSTALL" => {
                 let _entry = ENTRY.lock().unwrap();
                 // SAFETY: The single-threaded host uses its installed Provider without reentering Core.
-                assert_eq!(unsafe { core::install::<HostProvider>() }, 0);
+                assert_eq!(unsafe { engine::install::<HostProvider>() }, 0);
                 "9000".to_owned()
             }
             "SLOT_POWER" => {
                 let _entry = ENTRY.lock().unwrap();
                 // SAFETY: The single-threaded host uses its installed Provider without reentering Core.
-                unsafe { core::slot_power::<HostProvider>() };
+                unsafe { engine::slot_power::<HostProvider>() };
                 "9000".to_owned()
             }
             _ => {

@@ -37,7 +37,7 @@ required-features = ["transport-usb"]
 canokey-core = { path = "../../crates/core" }
 canokey-protocol = { path = "../../crates/protocol" }
 canokey-platform-api = { path = "../../crates/platform-api", default-features = false }
-canokey-native-crypto = { path = "../../crates/native-crypto" }
+canokey-crypto-backend = { path = "../../crates/crypto-backend" }
 canokey-ffi = { path = "../../crates/ffi", optional = true, default-features = false }
 libc = { version = "=0.2.189", optional = true }
 libfuzzer-sys = { version = "=0.4.13", optional = true }
@@ -52,11 +52,11 @@ transport-nfc = ["transport-usb", "canokey-ffi/nfc"]
 replay = ["dep:libc"]
 fuzz = ["dep:libfuzzer-sys", "dep:libc"]
 admin = ["canokey-core/admin", "canokey-ffi?/admin"]
-pass = ["canokey-core/pass", "canokey-ffi?/pass", "canokey-native-crypto/platform-hmac"]
-oath = ["canokey-core/oath", "canokey-ffi?/oath", "canokey-native-crypto/platform-mac"]
-openpgp = ["canokey-core/openpgp", "canokey-ffi?/openpgp", "canokey-native-crypto/platform-rsa", "canokey-native-crypto/platform-x25519", "canokey-native-crypto/platform-random"]
-piv = ["canokey-core/piv", "canokey-ffi?/piv", "canokey-native-crypto/piv"]
-ctap = ["canokey-core/ctap", "canokey-ffi?/ctap", "canokey-native-crypto/ctap"]
+pass = ["canokey-core/pass", "canokey-ffi?/pass", "canokey-crypto-backend/platform-hmac"]
+oath = ["canokey-core/oath", "canokey-ffi?/oath", "canokey-crypto-backend/platform-mac"]
+openpgp = ["canokey-core/openpgp", "canokey-ffi?/openpgp", "canokey-crypto-backend/platform-rsa", "canokey-crypto-backend/platform-x25519", "canokey-crypto-backend/platform-random"]
+piv = ["canokey-core/piv", "canokey-ffi?/piv", "canokey-crypto-backend/piv"]
+ctap = ["canokey-core/ctap", "canokey-ffi?/ctap", "canokey-crypto-backend/ctap"]
 ndef = ["canokey-core/ndef", "canokey-ffi?/ndef"]
 ctap-restrict-algorithms = ["ctap", "canokey-core/ctap-restrict-algorithms"]
 [lints]

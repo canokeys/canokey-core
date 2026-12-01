@@ -38,14 +38,14 @@ macro_rules! lazy_state {
         }
     };
 }
-pub mod entry;
 #[cfg(any(
-    feature = "native-platform",
+    feature = "callback-provider",
     all(test, any(feature = "usb-ccid", feature = "usb-hid"))
 ))]
-mod platform;
-#[cfg(feature = "native-platform")]
-pub use platform::Native;
+mod callback_provider;
+pub mod entry;
+#[cfg(feature = "callback-provider")]
+pub use callback_provider::CallbackProvider;
 mod runtime;
 mod sys;
 mod transport;

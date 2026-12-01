@@ -6,7 +6,7 @@
 pub(crate) mod tests;
 use crate::entry::Provider;
 #[cfg(not(test))]
-use crate::entry::core::{exchange as ck_core_exchange, reset as ck_core_reset};
+use crate::entry::engine::{exchange as ck_core_exchange, reset as ck_core_reset};
 use crate::sys::ck_nfc_io_delay;
 use crate::sys::ck_nfc_io_lock;
 use crate::sys::ck_nfc_io_now;
@@ -142,7 +142,7 @@ impl<P: Provider> ReceiveBackend for Stager<P> {
         {
             // SAFETY: The NFC main loop owns the APDU buffer and link; chip access is serialized by the NFC I/O lock.
             let limit = unsafe {
-                crate::entry::core::with_core::<P, _>(|core, p| core.prepare_nfc(prefix, p))
+                crate::entry::engine::with_core::<P, _>(|core, p| core.prepare_nfc(prefix, p))
             }
             .map_err(Rejection::Status)?;
             let body = usize::from(u16::from_be_bytes([prefix[5], prefix[6]]));
@@ -237,7 +237,7 @@ unsafe fn dispatch<P: Provider>(request: &mut Request, buffer: *mut u8) -> Outco
     }
     // SAFETY: The NFC main loop owns the APDU buffer and link; chip access is serialized by the NFC I/O lock.
     unsafe {
-        crate::entry::core::with_core::<P, _>(|core, p| {
+        crate::entry::engine::with_core::<P, _>(|core, p| {
             let result = request.finish(
                 core::slice::from_raw_parts(buffer, apdu::SHORT_FRAME_BYTES),
                 &mut Stager::<P>(core::marker::PhantomData),

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Real applets with the native LittleFS fault-injection fixture.
-use canokey_ffi::{Native, entry::core};
+use canokey_ffi::{CallbackProvider, entry::engine};
 use canokey_platform_api::canokey::Record;
 use std::ffi::{CString, c_char};
 use std::io::{self, BufRead, Write};
@@ -30,8 +30,8 @@ unsafe extern "C" {
 }
 // The C flash model invokes these only in its serialized parent/child process.
 unsafe extern "C" fn reset() {
-    unsafe { core::reset::<Native>() };
-    assert_eq!(unsafe { core::install::<Native>() }, 0);
+    unsafe { engine::reset::<CallbackProvider>() };
+    assert_eq!(unsafe { engine::install::<CallbackProvider>() }, 0);
 }
 unsafe extern "C" fn exchange(
     owner: u8,
@@ -40,7 +40,7 @@ unsafe extern "C" fn exchange(
     out: *mut u8,
     capacity: usize,
 ) -> i32 {
-    unsafe { core::exchange::<Native>(owner, input, len, out, capacity) }
+    unsafe { engine::exchange::<CallbackProvider>(owner, input, len, out, capacity) }
 }
 fn record(text: &str) -> u8 {
     Record::from_id(text.parse().unwrap()).unwrap().id()
@@ -62,7 +62,7 @@ fn encode(bytes: &[u8]) -> String {
 }
 fn main() {
     unsafe { ck_test_flash_init(reset, exchange) };
-    assert_eq!(unsafe { core::install::<Native>() }, 0);
+    assert_eq!(unsafe { engine::install::<CallbackProvider>() }, 0);
     let mut output = io::BufWriter::new(io::stdout().lock());
     for line in io::stdin().lock().lines() {
         let line = line.unwrap();
@@ -79,7 +79,7 @@ fn main() {
                 for _ in 0..fields.next().unwrap().parse::<u32>().unwrap() {
                     unsafe {
                         ck_platform_progress();
-                        Native::sample_presence();
+                        CallbackProvider::sample_presence();
                     }
                 }
                 "9000".into()
@@ -129,8 +129,8 @@ fn main() {
                 unsafe { ck_platform_size(record(fields.next().unwrap())) } as u32
             ),
             "RESET" | "TRY_RESET" => {
-                unsafe { core::reset::<Native>() };
-                let status = unsafe { core::install::<Native>() };
+                unsafe { engine::reset::<CallbackProvider>() };
+                let status = unsafe { engine::install::<CallbackProvider>() };
                 if command == "RESET" {
                     assert_eq!(status, 0);
                     "9000".into()
@@ -140,7 +140,7 @@ fn main() {
             }
             "TOUCH" => {
                 let n = unsafe {
-                    core::touch::<Native>(
+                    engine::touch::<CallbackProvider>(
                         fields.next().unwrap().parse().unwrap(),
                         buffer.as_mut_ptr(),
                         buffer.len(),

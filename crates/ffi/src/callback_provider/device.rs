@@ -69,7 +69,7 @@ unsafe extern "C" {
 static mut PRESENCE: canokey_platform_api::Polling = canokey_platform_api::Polling::new();
 
 // Main loop only, including while neither transport owns a core session.
-#[cfg(all(feature = "ctap", feature = "native-platform"))]
+#[cfg(all(feature = "ctap", feature = "callback-provider"))]
 pub unsafe fn presence_sample<R: DeviceRuntime>() {
     #[cfg(feature = "nfc")]
     // SAFETY: The device adapter is used by the serialized board loop with its callbacks installed.

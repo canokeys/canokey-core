@@ -1,12 +1,13 @@
 /* SPDX-License-Identifier: Apache-2.0 */
-/* Native callback imports for explicit platform fixtures; no Core entrypoints.
+/* Platform callback imports; no Core entrypoints. Storage/device callbacks serve
+ * the explicit C-callback fixture; crypto callbacks serve every product.
  * Every ck_platform_* symbol is supplied by the product. Core-owned C crypto
- * facades are declared in crates/native-crypto/include/crypto_ops.h. */
-#ifndef CANOKEY_NATIVE_PLATFORM_H
-#define CANOKEY_NATIVE_PLATFORM_H
+ * facades are declared in crates/crypto-backend/include/crypto_ops.h. */
+#ifndef CANOKEY_PLATFORM_CALLBACKS_H
+#define CANOKEY_PLATFORM_CALLBACKS_H
 #include <stddef.h>
 #include <stdint.h>
-#include "port_abi.h"
+#include "platform_abi.h"
 /* Root-level two-digit lower-case hexadecimal filenames, IDs 0x00..0x6E.
  * Record assignments are defined in crates/platform-api/src/contracts/storage.rs.
  * File 0 = versioned slots, file 1 = versioned PIN,

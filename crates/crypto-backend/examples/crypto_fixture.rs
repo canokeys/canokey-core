@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Test bridge for the C fixtures' native key and stream buffers.
-use canokey_native_crypto::CryptoBackend;
+use canokey_crypto_backend::CryptoBackend;
 use canokey_platform_api::{Crypto, KeyMaterial, KeyOperation};
 
 /// # Safety

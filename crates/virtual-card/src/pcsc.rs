@@ -80,7 +80,7 @@ pub(super) fn ck_pcsc_close(lun: u64) -> i32 {
     }
     // SAFETY: The single-threaded host uses its installed Provider without reentering Core.
     unsafe {
-        core::reset::<HostProvider>();
+        engine::reset::<HostProvider>();
     }
     HOST.lock().unwrap().take();
     OK
@@ -159,7 +159,7 @@ pub(super) unsafe fn ck_pcsc_power(
     // transient sessions. Device time and durable records survive slot cycles.
     // SAFETY: The single-threaded host uses its installed Provider without reentering Core.
     unsafe {
-        core::slot_power::<HostProvider>();
+        engine::slot_power::<HostProvider>();
     }
     let was_powered = host(|h| {
         h.led = false;
@@ -175,7 +175,7 @@ pub(super) unsafe fn ck_pcsc_power(
         Err(_) => {
             // SAFETY: The single-threaded host uses its installed Provider without reentering Core.
             unsafe {
-                core::reset::<HostProvider>();
+                engine::reset::<HostProvider>();
             }
             return COMM;
         }
@@ -210,7 +210,7 @@ fn aggregate(request: &[u8]) -> bool {
 fn reboot() -> Result<(), ()> {
     // SAFETY: The single-threaded host uses its installed Provider without reentering Core.
     unsafe {
-        core::reset::<HostProvider>();
+        engine::reset::<HostProvider>();
     }
     let storage = host(|h| h.storage.reopen()).map_err(|_| ())?;
     host(|h| {
@@ -220,7 +220,7 @@ fn reboot() -> Result<(), ()> {
         h.gesture = Gesture::Idle;
     });
     // SAFETY: The single-threaded host uses its installed Provider without reentering Core.
-    if unsafe { core::install::<HostProvider>() } == 0 {
+    if unsafe { engine::install::<HostProvider>() } == 0 {
         Ok(())
     } else {
         Err(())
@@ -280,7 +280,7 @@ pub(super) unsafe fn ck_pcsc_transmit(
     if host(|h| h.nfc) != nfc {
         // Switching the simulated reader transport is a new activation.
         // SAFETY: The single-threaded host uses its installed Provider without reentering Core.
-        unsafe { core::reset::<HostProvider>() };
+        unsafe { engine::reset::<HostProvider>() };
         host(|h| {
             h.nfc = nfc;
             h.nfc_up_since = nfc.then(Instant::now);
@@ -315,7 +315,7 @@ pub(super) unsafe fn ck_pcsc_transmit(
             // No partial success and no response tail leaking into a later call.
             // SAFETY: The single-threaded host uses its installed Provider without reentering Core.
             unsafe {
-                core::reset::<HostProvider>();
+                engine::reset::<HostProvider>();
             }
             return SMALL;
         }
@@ -333,7 +333,7 @@ pub(super) unsafe fn ck_pcsc_transmit(
     }
     // SAFETY: The single-threaded host uses its installed Provider without reentering Core.
     unsafe {
-        core::reset::<HostProvider>();
+        engine::reset::<HostProvider>();
     }
     COMM
 }

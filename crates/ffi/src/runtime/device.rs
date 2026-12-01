@@ -8,16 +8,16 @@ pub(crate) mod tests;
 use crate::entry::usb::service as service_usb;
 use crate::entry::{FirmwareProvider, Provider};
 #[cfg(not(test))]
-use crate::{entry::core as core_ops, sys as hal, transport};
+use crate::{entry::engine, sys as hal, transport};
 #[cfg(test)]
 use tests::transport::usb::service as service_usb;
 #[cfg(test)]
-use tests::{abi::core as core_ops, hal, transport};
-// Stable u8 board ABI; keep values aligned with platform/rust-core/board.h.
+use tests::{abi::engine, hal, transport};
+// Stable u8 board ABI; keep values aligned with the CIU platform/board/board.h.
 const CLOCK_USB_STARTUP: u8 = 0;
 const CLOCK_CONTACTLESS: u8 = 1;
 const CLOCK_USB_OPERATING: u8 = 2;
-// ck_board_crypto_check ABI in platform/rust-core/board.h: RNG=0, SM4=1, PKE=2.
+// ck_board_crypto_check ABI in the CIU platform/board/board.h: RNG=0, SM4=1, PKE=2.
 // Keep the count aligned with CK_BOARD_CRYPTO_CHECK_COUNT when adding a check.
 const CRYPTO_CHECK_COUNT: u8 = 3;
 use hal::ck_board_clock;
@@ -108,7 +108,7 @@ enum Stop {
 #[cfg(test)]
 unsafe fn run() -> Stop {
     // SAFETY: The device main loop owns the board startup and executes with its callbacks installed.
-    unsafe { run_with::<crate::platform::Native>() }
+    unsafe { run_with::<crate::callback_provider::CallbackProvider>() }
 }
 #[cfg(feature = "nfc")]
 unsafe fn detect_nfc() -> bool {
@@ -124,7 +124,7 @@ unsafe fn run_with<P: FirmwareProvider>() -> Stop {
     // SAFETY: The device main loop owns the board startup and executes with its callbacks installed.
     unsafe {
         ck_board_prepare();
-        let stored_flags = core_ops::boot_flags::<P>();
+        let stored_flags = engine::boot_flags::<P>();
         let readable = stored_flags.is_ok();
         #[cfg(any(feature = "storage", feature = "nfc"))]
         let flags = stored_flags.unwrap_or(config::DEFAULT_FLAGS | config::INITIALIZED);
@@ -153,7 +153,7 @@ unsafe fn run_with<P: FirmwareProvider>() -> Stop {
                 return Stop::Blink(10, 1000);
             }
         }
-        if core_ops::install::<P>() != 0 {
+        if engine::install::<P>() != 0 {
             return Stop::Blink(10, 1000);
         }
         #[cfg(feature = "nfc")]
@@ -168,7 +168,7 @@ unsafe fn run_with<P: FirmwareProvider>() -> Stop {
         }
         #[cfg(feature = "storage")]
         if flags & config::INITIALIZED == 0 {
-            if core_ops::mark_initialized::<P>().is_err() {
+            if engine::mark_initialized::<P>().is_err() {
                 return Stop::Blink(10, 1000);
             }
             // Match product first-boot acknowledgement. Power-cycle reloads

@@ -20,18 +20,18 @@ if(CANOKEY_VIRTUAL_CARD)
     list(APPEND HOST_FEATURE_ARGS --features ctap-restrict-algorithms)
   endif()
   # Same native crypto facade as firmware; no C applet, dispatcher or USB stack.
-  add_library(virtual-key-services STATIC
-    ${CANOKEY_ROOT}/crates/native-crypto/native/key_crypto.c
-    ${CANOKEY_ROOT}/crates/native-crypto/native/digest_crypto.c
-    ${CANOKEY_ROOT}/crates/native-crypto/native/piv_crypto.c)
-  target_compile_definitions(virtual-key-services PRIVATE RUST_CORE_OPENPGP RUST_CORE_PIV RUST_CORE_CTAP)
-  target_link_libraries(virtual-key-services PUBLIC canokey-crypto)
-  target_include_directories(virtual-key-services PUBLIC "${CANOKEY_ROOT}/native/support/include" "${CANOKEY_ROOT}/crates/platform-api/include" "${CANOKEY_ROOT}/crates/native-crypto/include")
-  add_library(host-native-crypto STATIC native/crypto.c)
-  target_link_libraries(host-native-crypto PRIVATE OpenSSL::Crypto virtual-key-services)
-  target_include_directories(host-native-crypto PRIVATE ${CANOKEY_ROOT}/native/support/include ${CANOKEY_ROOT}/crates/platform-api/include ${CANOKEY_ROOT}/crates/native-crypto/include)
-  target_compile_options(host-native-crypto PRIVATE -Wall -Wextra -Werror -UNDEBUG)
-  set(HOST_UDP_LIBRARIES "$<TARGET_FILE:host-native-crypto>|$<TARGET_FILE:virtual-key-services>|$<TARGET_FILE:OpenSSL::Crypto>|$<TARGET_FILE:canokey-crypto>|$<TARGET_FILE:tfpsacrypto>")
+  add_library(virtual-card-crypto-backend STATIC
+    ${CANOKEY_ROOT}/crates/crypto-backend/c/key_crypto.c
+    ${CANOKEY_ROOT}/crates/crypto-backend/c/digest_crypto.c
+    ${CANOKEY_ROOT}/crates/crypto-backend/c/piv_crypto.c)
+  target_compile_definitions(virtual-card-crypto-backend PRIVATE RUST_CORE_OPENPGP RUST_CORE_PIV RUST_CORE_CTAP)
+  target_link_libraries(virtual-card-crypto-backend PUBLIC canokey-crypto)
+  target_include_directories(virtual-card-crypto-backend PUBLIC "${CANOKEY_ROOT}/include" "${CANOKEY_ROOT}/crates/platform-api/include" "${CANOKEY_ROOT}/crates/crypto-backend/include")
+  add_library(virtual-card-crypto-callbacks STATIC c/crypto.c)
+  target_link_libraries(virtual-card-crypto-callbacks PRIVATE OpenSSL::Crypto virtual-card-crypto-backend)
+  target_include_directories(virtual-card-crypto-callbacks PRIVATE ${CANOKEY_ROOT}/include ${CANOKEY_ROOT}/crates/platform-api/include ${CANOKEY_ROOT}/crates/crypto-backend/include)
+  target_compile_options(virtual-card-crypto-callbacks PRIVATE -Wall -Wextra -Werror -UNDEBUG)
+  set(HOST_UDP_LIBRARIES "$<TARGET_FILE:virtual-card-crypto-callbacks>|$<TARGET_FILE:virtual-card-crypto-backend>|$<TARGET_FILE:OpenSSL::Crypto>|$<TARGET_FILE:canokey-crypto>|$<TARGET_FILE:tfpsacrypto>")
   separate_arguments(HOST_UDP_OPTIONS NATIVE_COMMAND "${CMAKE_EXE_LINKER_FLAGS}")
   get_directory_property(HOST_DIRECTORY_LINK_OPTIONS LINK_OPTIONS)
   list(APPEND HOST_UDP_OPTIONS ${HOST_DIRECTORY_LINK_OPTIONS})
@@ -53,12 +53,12 @@ if(CANOKEY_VIRTUAL_CARD)
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different
       "${CMAKE_CURRENT_BINARY_DIR}/cargo-udp/host-test/fido-hid-over-udp" "${HOST_UDP_IMAGE}"
     BYPRODUCTS "${HOST_UDP_IMAGE}"
-    DEPENDS host-native-crypto virtual-key-services canokey-crypto tfpsacrypto VERBATIM)
+    DEPENDS virtual-card-crypto-callbacks virtual-card-crypto-backend canokey-crypto tfpsacrypto VERBATIM)
   find_path(PCSC_INCLUDE_DIR ifdhandler.h PATH_SUFFIXES PCSC REQUIRED)
-  add_library(host-pcsc-poll STATIC native/pcsc_poll.c)
-  target_include_directories(host-pcsc-poll PRIVATE "${PCSC_INCLUDE_DIR}")
-  set_property(TARGET host-pcsc-poll PROPERTY POSITION_INDEPENDENT_CODE ON)
-  set(HOST_PCSC_LIBRARIES "$<TARGET_FILE:host-pcsc-poll>|${HOST_UDP_LIBRARIES}")
+  add_library(virtual-card-pcsc-poll STATIC c/pcsc_poll.c)
+  target_include_directories(virtual-card-pcsc-poll PRIVATE "${PCSC_INCLUDE_DIR}")
+  set_property(TARGET virtual-card-pcsc-poll PROPERTY POSITION_INDEPENDENT_CODE ON)
+  set(HOST_PCSC_LIBRARIES "$<TARGET_FILE:virtual-card-pcsc-poll>|${HOST_UDP_LIBRARIES}")
   set(HOST_PCSC_IMAGE "${CMAKE_BINARY_DIR}/${CMAKE_SHARED_LIBRARY_PREFIX}u2f-virt-card${CMAKE_SHARED_LIBRARY_SUFFIX}")
   set(HOST_PCSC_OPTIONS "${HOST_UDP_OPTIONS}")
   if(APPLE)
@@ -78,7 +78,7 @@ if(CANOKEY_VIRTUAL_CARD)
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different
       "${CMAKE_CURRENT_BINARY_DIR}/cargo-pcsc/host-test/${CMAKE_SHARED_LIBRARY_PREFIX}canokey_virtual_card${CMAKE_SHARED_LIBRARY_SUFFIX}" "${HOST_PCSC_IMAGE}"
     BYPRODUCTS "${HOST_PCSC_IMAGE}"
-    DEPENDS host-pcsc-poll host-native-crypto virtual-key-services canokey-crypto tfpsacrypto VERBATIM)
+    DEPENDS virtual-card-pcsc-poll virtual-card-crypto-callbacks virtual-card-crypto-backend canokey-crypto tfpsacrypto VERBATIM)
   add_library(u2f-virt-card-image SHARED IMPORTED GLOBAL)
   set_target_properties(u2f-virt-card-image PROPERTIES IMPORTED_LOCATION "${HOST_PCSC_IMAGE}")
   add_dependencies(u2f-virt-card-image u2f-virt-card)
@@ -96,7 +96,7 @@ if(CANOKEY_VIRTUAL_CARD)
       COMMAND "${CMAKE_COMMAND}" -E copy_if_different
         "${CMAKE_CURRENT_BINARY_DIR}/cargo-regressions/host-test/host-regressions" "${HOST_REGRESSION_IMAGE}"
       BYPRODUCTS "${HOST_REGRESSION_IMAGE}"
-      DEPENDS host-pcsc-poll host-native-crypto virtual-key-services canokey-crypto tfpsacrypto VERBATIM)
+      DEPENDS virtual-card-pcsc-poll virtual-card-crypto-callbacks virtual-card-crypto-backend canokey-crypto tfpsacrypto VERBATIM)
   endif()
   if(BUILD_TESTING OR ENABLE_TESTS)
     find_package(Python3 REQUIRED COMPONENTS Interpreter)

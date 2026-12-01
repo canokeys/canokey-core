@@ -69,8 +69,8 @@ Core CTest never discovers platform fixtures in a parent checkout. CIU owns
 those tests through its standalone `tests/host` CMake entrypoint. Core owns the
 generic device runner and transport tests, executed by its `rust-transports`
 CTest across USB combinations, CCID, HID, NFC and device lifecycle profiles.
-Each runs with and without `native-platform`. CIU selects its own production
-Provider in `platform/rust-core` and disables the native fixture projection.
+Each runs with and without `callback-provider`. CIU selects its own production
+Provider in `platform/ciu-platform` and disables the C-callback fixture projection.
 Rust CI checks formatting, workspace Clippy style and complexity, and supported
 applet and transport profiles. FFI and host also enforce unsafe-block comments
 and public unsafe API contracts. Protocol, transport and FFI run a
@@ -82,7 +82,7 @@ an intentional contract change, regenerate the header from the core root:
 
 ```sh
 rustc --edition=2024 crates/platform-api/codegen/abi.rs -o /tmp/canokey-port-abi
-/tmp/canokey-port-abi --output crates/platform-api/include/port_abi.h
+/tmp/canokey-port-abi --output crates/platform-api/include/platform_abi.h
 ```
 
 ## Transport and CTAP regressions

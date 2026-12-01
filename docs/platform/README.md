@@ -6,7 +6,7 @@ contracts are documented in [device runtime](device.md), [NFC](nfc.md) and
 [architecture](../architecture/README.md). Platforms own their production C
 entrypoints and implement Rust capability traits. Optional compatibility
 declarations live in `crates/platform-api/include/`; native crypto imports have their
-own declarations in `crates/native-crypto/include/`.
+own declarations in `crates/crypto-backend/include/`.
 Use the CIU integration as the platform reference.
 
 ## Release version configuration

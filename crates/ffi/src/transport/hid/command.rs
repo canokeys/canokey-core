@@ -2,7 +2,7 @@
 //! Serialized main-loop boundary; USB interrupts never access HID or CORE.
 #[cfg(feature = "usb-hid")]
 use super::link::{ck_hid_execution_begin, ck_hid_execution_end};
-use crate::entry::{Provider, core as core_ops};
+use crate::entry::{Provider, engine};
 #[cfg(feature = "usb-ccid")]
 use crate::transport::ccid::ck_ccid_idle;
 use crate::transport::pke_scratch::{self as pke, PkeLease};
@@ -49,7 +49,7 @@ impl<P: Provider> Scratch for RequestScratch<P> {
     }
     fn continuation_pending(&mut self) -> bool {
         // SAFETY: The serialized main loop owns Core, and this call uses the installed Provider.
-        unsafe { core_ops::with_core::<P, _>(|core, _| core.ctap_continuation_pending()) }
+        unsafe { engine::with_core::<P, _>(|core, _| core.ctap_continuation_pending()) }
     }
     fn begin(&mut self, use_pke: bool, preserve_context: bool) -> Result<(), Error> {
         if preserve_context {
@@ -61,7 +61,7 @@ impl<P: Provider> Scratch for RequestScratch<P> {
                 return Err(Error::Busy);
             }
             // Borrow execution without revoking the retained APDU context.
-            core_ops::with_core::<P, _>(|core, p| core.begin_ctap(p));
+            engine::with_core::<P, _>(|core, p| core.begin_ctap(p));
             if use_pke {
                 // Transport admission has excluded retained native output.
                 if !(&mut *core::ptr::addr_of_mut!(PKE_LEASE)).acquire::<P>() {
@@ -87,17 +87,17 @@ impl<P: Provider> Scratch for RequestScratch<P> {
     }
     fn begin_request(&mut self, message_length: Option<usize>) {
         // SAFETY: The serialized main loop owns Core, and this call uses the installed Provider.
-        unsafe { core_ops::with_core::<P, _>(|core, p| core.begin_hid_request(message_length, p)) };
+        unsafe { engine::with_core::<P, _>(|core, p| core.begin_hid_request(message_length, p)) };
     }
     fn consume_request(&mut self, bytes: &[u8]) {
         // SAFETY: The serialized main loop owns Core, and this call uses the installed Provider.
-        unsafe { core_ops::with_core::<P, _>(|core, _| core.consume_hid_request(bytes)) };
+        unsafe { engine::with_core::<P, _>(|core, _| core.consume_hid_request(bytes)) };
     }
     fn finish_request(&mut self, cid: u32) -> usize {
         // SAFETY: The serialized main loop owns Core, and this call uses the installed Provider.
         unsafe { ck_hid_execution_begin(cid) };
         // SAFETY: The serialized main loop owns Core, and this call uses the installed Provider.
-        let length = unsafe { core_ops::with_core::<P, _>(|core, p| core.finish_hid_request(p)) };
+        let length = unsafe { engine::with_core::<P, _>(|core, p| core.finish_hid_request(p)) };
         // SAFETY: The serialized main loop owns Core, and this call uses the installed Provider.
         unsafe { ck_hid_execution_end() };
         length
@@ -112,24 +112,24 @@ impl<P: Provider> Scratch for RequestScratch<P> {
     }
     fn read_response(&mut self, offset: usize, out: &mut [u8]) -> Result<(), Error> {
         // SAFETY: The serialized main loop owns Core, and this call uses the installed Provider.
-        unsafe { core_ops::with_core::<P, _>(|core, p| core.read_ctap(offset, out, p)) }
+        unsafe { engine::with_core::<P, _>(|core, p| core.read_ctap(offset, out, p)) }
             .map_err(|_| Error::Other)
     }
     fn close_response(&mut self) {
         // SAFETY: The serialized main loop owns Core, and this call uses the installed Provider.
-        unsafe { core_ops::with_core::<P, _>(|core, p| core.close_ctap(p)) };
+        unsafe { engine::with_core::<P, _>(|core, p| core.close_ctap(p)) };
     }
     fn complete_response(&mut self) {
         // SAFETY: The serialized main loop owns Core, and this call uses the installed Provider.
-        unsafe { core_ops::with_core::<P, _>(|core, p| core.complete_ctap(p)) };
+        unsafe { engine::with_core::<P, _>(|core, p| core.complete_ctap(p)) };
     }
     fn discard_continuation(&mut self) {
         // SAFETY: The serialized main loop owns Core, and this call uses the installed Provider.
-        unsafe { core_ops::with_core::<P, _>(|core, p| core.discard_ctap_continuation(p)) };
+        unsafe { engine::with_core::<P, _>(|core, p| core.discard_ctap_continuation(p)) };
     }
     fn continue_message(&mut self, bytes: &[u8]) -> Option<usize> {
         // SAFETY: The serialized main loop owns Core, and this call uses the installed Provider.
-        unsafe { core_ops::with_core::<P, _>(|core, p| core.continue_ctap_message(bytes, p)) }
+        unsafe { engine::with_core::<P, _>(|core, p| core.continue_ctap_message(bytes, p)) }
     }
 
     fn close(&mut self) {
@@ -148,7 +148,7 @@ pub unsafe fn reset<P: Provider>() {
     // SAFETY: The serialized main loop owns Core, and this call uses the installed Provider.
     unsafe {
         hid().reset(&mut RequestScratch::<P>(core::marker::PhantomData));
-        core_ops::reset::<P>();
+        engine::reset::<P>();
     }
 }
 /// input is null or one full report; output is a distinct writable report.
@@ -179,7 +179,7 @@ pub unsafe fn poll<P: Provider>(
         };
         let produced =
             produced || hid.timeout(now, out, &mut scratch) || hid.transmit(out, &mut scratch);
-        let retained = core_ops::with_core::<P, _>(|core, _| core.ctap_continuation_pending());
+        let retained = engine::with_core::<P, _>(|core, _| core.ctap_continuation_pending());
         u8::from(produced) | (u8::from(hid.active()) << 1) | (u8::from(retained) << 2)
     }
 }

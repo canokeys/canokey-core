@@ -4,7 +4,7 @@
 //! lifetime, including transport reset/cleanup: a lease must return to the
 //! same staging backend that acquired it. IRQ callbacks never select a Provider.
 use canokey_platform_api::{Backends, Platform};
-pub mod core;
+pub mod engine;
 #[cfg(feature = "ctap")]
 pub mod hid_command {
     pub use crate::transport::hid::command::{poll, reset};
