@@ -4,14 +4,14 @@ use super::wire::{auth_data, pin_protocol};
 use super::{Session, Status, credential, credential_request::Parameters, pin, resident};
 use crate::runtime::presence::Error as PresenceError;
 use crate::{
-    ports::{KeyOperation, Platform, alg},
+    platform_api::{KeyOperation, Platform, alg},
     runtime::workspace::{SessionWorkspace, Workspace},
 };
 use canokey_ctap::response::credential::{self as reply, Body, Envelope};
 use canokey_ctap::{authorization, session::Boundary};
 
 mod selection;
-use canokey_ports::{Crypto as _, Device as _, Memory as _};
+use canokey_platform_api::{Crypto as _, Device as _, Memory as _};
 // Two 33-byte positive INTEGERs plus DER tags/lengths.
 const MAX_ECDSA_SIGNATURE_BYTES: usize = 72;
 use canokey_protocol::{cbor::Encoder, der::der_signature};
@@ -22,7 +22,7 @@ impl Session {
         &mut self,
         params: Option<&Parameters>,
         w: &mut SessionWorkspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<usize, Status> {
         let result = match params {
             Some(params) => self.credential_inner(params, w, p),
@@ -48,7 +48,7 @@ impl Session {
         &mut self,
         params: &Parameters,
         workspace: &mut SessionWorkspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<usize, Status> {
         if params.make && params.algorithm.is_none() {
             return Err(Status::UnsupportedAlgorithm);
@@ -115,7 +115,7 @@ impl Session {
     fn next_assertion(
         &mut self,
         w: &mut Workspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<usize, Status> {
         if self.assertion.remaining == 0
             || !self
@@ -146,7 +146,7 @@ impl Session {
         count: u8,
         details: bool,
         w: &mut Workspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<usize, Status> {
         let algorithm = credential::open(id, self.sm2, &self.assertion.rp, w.key, p)?;
         self.assertion.continuation.refresh((), p.device.now());
@@ -178,7 +178,7 @@ impl Session {
     }
     fn credential_presence(
         &mut self,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Status> {
         p.device.keepalive(true);
         let result = self.presence.wait_for_credential(p.device);
@@ -192,7 +192,7 @@ impl Session {
 }
 
 // The adapter lends the active session for the PIN probe and token check.
-struct CredentialAuthorization<'a, 'p, B: crate::ports::Backends> {
+struct CredentialAuthorization<'a, 'p, B: crate::platform_api::Backends> {
     session: &'a mut Session,
     parameters: &'a Parameters,
     platform: &'a mut Platform<'p, B>,
@@ -200,7 +200,9 @@ struct CredentialAuthorization<'a, 'p, B: crate::ports::Backends> {
     pin_set: bool,
     always_uv: bool,
 }
-impl<B: crate::ports::Backends> authorization::Backend for CredentialAuthorization<'_, '_, B> {
+impl<B: crate::platform_api::Backends> authorization::Backend
+    for CredentialAuthorization<'_, '_, B>
+{
     type Error = Status;
     type Authorization = ();
     fn policy(&mut self) -> Result<authorization::Policy, Status> {
@@ -268,7 +270,7 @@ struct Signing<'a> {
 fn respond(
     request: &Signing<'_>,
     w: &mut Workspace,
-    p: &mut Platform<'_, impl crate::ports::Backends>,
+    p: &mut Platform<'_, impl crate::platform_api::Backends>,
     response: &mut Option<super::Response>,
 ) -> Result<usize, Status> {
     let counter = credential::counter(p)?;
@@ -279,7 +281,7 @@ fn respond(
             return respond_mldsa_make(request, w, p, response, auth_data::HEADER_BYTES);
         }
     };
-    if !request.make && crate::ports::mldsa::parameters(request.algorithm).is_some() {
+    if !request.make && crate::platform_api::mldsa::parameters(request.algorithm).is_some() {
         return respond_mldsa_assertion(request, w, p, response, auth_len);
     }
     canokey_ctap::attestation::execute(
@@ -299,14 +301,14 @@ fn respond(
 
 // Only existing loans cross the shared material/sign/response stages. The
 // outlined key-read capability and temporary key erasure precede signing.
-struct ClassicResponse<'a, 'r, 'w, 'p, B: crate::ports::Backends> {
+struct ClassicResponse<'a, 'r, 'w, 'p, B: crate::platform_api::Backends> {
     request: &'a Signing<'r>,
     workspace: &'a mut Workspace<'w>,
     platform: &'a mut Platform<'p, B>,
     response: &'a mut Option<super::Response>,
     auth_len: usize,
 }
-impl<B: crate::ports::Backends> canokey_ctap::attestation::Backend
+impl<B: crate::platform_api::Backends> canokey_ctap::attestation::Backend
     for ClassicResponse<'_, '_, '_, '_, B>
 {
     type Error = Status;
@@ -444,13 +446,15 @@ impl<B: crate::ports::Backends> canokey_ctap::attestation::Backend
 
 // The shared engine borrows the already concatenated workspace transcript.
 // Preserve primitive failure mapping and SM2's exact digest-length check.
-struct ClassicSigning<'a, 'w, 'p, B: crate::ports::Backends> {
+struct ClassicSigning<'a, 'w, 'p, B: crate::platform_api::Backends> {
     algorithm: u8,
     message_end: usize,
     workspace: &'a mut Workspace<'w>,
     platform: &'a mut Platform<'p, B>,
 }
-impl<B: crate::ports::Backends> canokey_ctap::signing::Primitive for ClassicSigning<'_, '_, '_, B> {
+impl<B: crate::platform_api::Backends> canokey_ctap::signing::Primitive
+    for ClassicSigning<'_, '_, '_, B>
+{
     type Error = Status;
     type Signature = usize;
     #[inline(always)]
@@ -512,7 +516,9 @@ impl<B: crate::ports::Backends> canokey_ctap::signing::Primitive for ClassicSign
         Status::Other
     }
 }
-impl<B: crate::ports::Backends> canokey_ctap::signing::Backend for ClassicSigning<'_, '_, '_, B> {
+impl<B: crate::platform_api::Backends> canokey_ctap::signing::Backend
+    for ClassicSigning<'_, '_, '_, B>
+{
     #[inline(always)]
     fn der(&mut self, signature: usize) -> Result<usize, Status> {
         Ok(der_signature(self.workspace.output, signature).unwrap_or_default())
@@ -537,7 +543,7 @@ fn attested_header(auth: &mut [u8], id: &[u8]) {
 fn load_user<'a>(
     slot: Option<u8>,
     out: &'a mut [u8],
-    p: &mut Platform<'_, impl crate::ports::Backends>,
+    p: &mut Platform<'_, impl crate::platform_api::Backends>,
 ) -> Result<Option<resident::Entry<'a>>, Status> {
     let Some(index) = slot else {
         return Ok(None);
@@ -565,7 +571,7 @@ fn construct_auth_data(
     request: &Signing<'_>,
     counter: &[u8; 4],
     w: &mut Workspace,
-    p: &mut Platform<'_, impl crate::ports::Backends>,
+    p: &mut Platform<'_, impl crate::platform_api::Backends>,
 ) -> Result<auth_data::Constructed, Status> {
     auth_data::construct(
         auth_data::Construction {
@@ -583,12 +589,12 @@ fn construct_auth_data(
     )
 }
 
-struct AuthData<'a, 'r, 'p, 'w, B: crate::ports::Backends> {
+struct AuthData<'a, 'r, 'p, 'w, B: crate::platform_api::Backends> {
     request: &'a Signing<'r>,
     workspace: &'a mut Workspace<'w>,
     platform: &'a mut Platform<'p, B>,
 }
-impl<B: crate::ports::Backends> auth_data::Constructor for AuthData<'_, '_, '_, '_, B> {
+impl<B: crate::platform_api::Backends> auth_data::Constructor for AuthData<'_, '_, '_, '_, B> {
     type Error = Status;
     type Public = usize;
     type Extensions = canokey_ctap::response::extensions::Fields;
@@ -635,7 +641,7 @@ impl<B: crate::ports::Backends> auth_data::Constructor for AuthData<'_, '_, '_, 
     }
     #[inline(always)]
     fn external_public(&self) -> bool {
-        crate::ports::mldsa::parameters(self.request.algorithm).is_some()
+        crate::platform_api::mldsa::parameters(self.request.algorithm).is_some()
     }
     #[inline(always)]
     fn prepare_extensions(&self) -> Option<Self::Extensions> {
@@ -652,7 +658,7 @@ impl<B: crate::ports::Backends> auth_data::Constructor for AuthData<'_, '_, '_, 
     }
 }
 
-impl<'r, 'p, 'w, B: crate::ports::Backends> auth_data::ExtensionConstructor
+impl<'r, 'p, 'w, B: crate::platform_api::Backends> auth_data::ExtensionConstructor
     for AuthData<'_, 'r, 'p, 'w, B>
 {
     type Request = Signing<'r>;
@@ -688,7 +694,7 @@ impl<'r, 'p, 'w, B: crate::ports::Backends> auth_data::ExtensionConstructor
 fn append_extensions(
     request: &Signing<'_>,
     w: &mut Workspace,
-    p: &mut Platform<'_, impl crate::ports::Backends>,
+    p: &mut Platform<'_, impl crate::platform_api::Backends>,
     mut auth_len: usize,
     fields: canokey_ctap::response::extensions::Fields,
 ) -> Result<usize, Status> {
@@ -721,10 +727,10 @@ fn append_extensions(
     Ok(auth_len)
 }
 
-struct PqConstruction<'r, 'p, 'w, B: crate::ports::Backends>(
+struct PqConstruction<'r, 'p, 'w, B: crate::platform_api::Backends>(
     core::marker::PhantomData<(&'r (), Platform<'p, B>, Workspace<'w>)>,
 );
-impl<'r, 'p, 'w, B: crate::ports::Backends> canokey_ctap::streaming::reply::Construction
+impl<'r, 'p, 'w, B: crate::platform_api::Backends> canokey_ctap::streaming::reply::Construction
     for PqConstruction<'r, 'p, 'w, B>
 {
     type Request = Signing<'r>;
@@ -800,7 +806,7 @@ impl<'r, 'p, 'w, B: crate::ports::Backends> canokey_ctap::streaming::reply::Cons
 fn respond_mldsa_assertion(
     request: &Signing<'_>,
     w: &mut Workspace,
-    p: &mut Platform<'_, impl crate::ports::Backends>,
+    p: &mut Platform<'_, impl crate::platform_api::Backends>,
     response: &mut Option<super::Response>,
     auth_len: usize,
 ) -> Result<usize, Status> {
@@ -814,7 +820,7 @@ fn respond_mldsa_assertion(
 fn respond_mldsa_make(
     request: &Signing<'_>,
     w: &mut Workspace,
-    p: &mut Platform<'_, impl crate::ports::Backends>,
+    p: &mut Platform<'_, impl crate::platform_api::Backends>,
     response: &mut Option<super::Response>,
     auth_prefix: usize,
 ) -> Result<usize, Status> {

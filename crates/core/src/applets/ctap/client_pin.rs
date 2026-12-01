@@ -61,7 +61,7 @@ impl Parser {
             fields.event(event, offset, PERMISSIONS)
         });
     }
-    pub(crate) fn clear(&mut self, memory: &(impl crate::ports::Memory + ?Sized)) {
+    pub(crate) fn clear(&mut self, memory: &(impl crate::platform_api::Memory + ?Sized)) {
         memory.wipe(&mut self.fields.output.agreement);
         memory.wipe(&mut self.fields.output.auth);
         memory.wipe(&mut self.fields.output.new_pin);

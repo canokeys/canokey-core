@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Streaming crypto and shared-workspace transitions.
 use super::*;
-use crate::ports::StreamOperation;
-use crate::ports::alg;
+use crate::platform_api::StreamOperation;
+use crate::platform_api::alg;
 use crate::runtime::workspace::SessionWorkspace;
 
 fn abort_stream(
     a: u8,
-    s: &mut crate::ports::CryptoScratch,
-    p: &mut Platform<'_, impl crate::ports::Backends>,
+    s: &mut crate::platform_api::CryptoScratch,
+    p: &mut Platform<'_, impl crate::platform_api::Backends>,
 ) {
     let _ = p.crypto.stream(StreamOperation::Abort, a, s, &[], &mut []);
     p.memory.wipe(s.bytes_mut());
@@ -18,14 +18,14 @@ impl Piv {
     pub fn select(
         &mut self,
         w: &mut SessionWorkspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<u32, Sw> {
         self.select_classic(&mut w.classic_with(p.memory), p)
     }
     pub fn reset(
         &mut self,
         w: &mut SessionWorkspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) {
         self.close(w, p);
         self.reset_classic(&mut w.classic_with(p.memory), p);
@@ -33,7 +33,7 @@ impl Piv {
     pub fn cancel(
         &mut self,
         w: &mut SessionWorkspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) {
         if matches!(self.request, Request::None) {
             return;
@@ -53,7 +53,7 @@ impl Piv {
         &mut self,
         h: Header,
         w: &mut SessionWorkspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Sw> {
         if h.ins == INS_GENERAL_AUTHENTICATE && h.p2 != reference::MANAGEMENT {
             let a = if h.p1 == wire_alg::ED25519_STREAM && self.config[0] != 0 {
@@ -86,7 +86,7 @@ impl Piv {
                 // Changing the workspace variant destroys classic key/input
                 // backing; initialize the stream only after the transition.
                 let s = w.stream_with(p.memory);
-                let operation = if crate::ports::mlkem::parameters(a).is_some() {
+                let operation = if crate::platform_api::mlkem::parameters(a).is_some() {
                     StreamOperation::DecapsulateInit
                 } else {
                     StreamOperation::SignInit
@@ -109,7 +109,7 @@ impl Piv {
         &mut self,
         b: &[u8],
         w: &mut SessionWorkspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Sw> {
         if let Request::Stream(a) = self.request {
             let SessionWorkspace::Stream(s) = w else {
@@ -132,7 +132,7 @@ impl Piv {
                         }
                         ga_tag::CHALLENGE
                             if self.stream_phase == StreamPhase::ResponseTag
-                                && crate::ports::mlkem::parameters(a)
+                                && crate::platform_api::mlkem::parameters(a)
                                     .is_none_or(|params| n == params.ciphertext_bytes) =>
                         {
                             if a == alg::SM2 {
@@ -160,7 +160,7 @@ impl Piv {
                 } else if tag == ga_tag::CHALLENGE {
                     p.crypto
                         .stream(
-                            if crate::ports::mlkem::parameters(a).is_some() {
+                            if crate::platform_api::mlkem::parameters(a).is_some() {
                                 StreamOperation::DecapsulateUpdate
                             } else {
                                 StreamOperation::SignUpdate
@@ -183,7 +183,7 @@ impl Piv {
         h: Header,
         le: u32,
         w: &mut SessionWorkspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(u32, Sw), Sw> {
         // ATTEST F9 uses P1 as the subject key slot, unlike GA which uses P2.
         // P2 is reserved (00); the signer is always the attestation identity.
@@ -216,8 +216,8 @@ impl Piv {
             let SessionWorkspace::Stream(s) = w else {
                 return Err(Sw::UNABLE_TO_PROCESS);
             };
-            if crate::ports::mlkem::parameters(a).is_some() {
-                let mut secret = [0; crate::ports::mlkem::SHARED_KEY_BYTES];
+            if crate::platform_api::mlkem::parameters(a).is_some() {
+                let mut secret = [0; crate::platform_api::mlkem::SHARED_KEY_BYTES];
                 let r = p
                     .crypto
                     .stream(StreamOperation::DecapsulateFinal, a, s, &[], &mut secret)
@@ -225,7 +225,7 @@ impl Piv {
                 abort_stream(a, s, p);
                 self.request = Request::None;
                 let n = r?;
-                if n != crate::ports::mlkem::SHARED_KEY_BYTES {
+                if n != crate::platform_api::mlkem::SHARED_KEY_BYTES {
                     p.memory.wipe(&mut secret);
                     return Err(Sw::UNABLE_TO_PROCESS);
                 }
@@ -266,13 +266,13 @@ impl Piv {
         metadata: bool,
         generated_algorithm: Option<u8>,
         w: &mut SessionWorkspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(u32, Sw), Sw> {
         let mut m = [0; repo::META];
         let (a, n) = if let Some(a) = generated_algorithm {
             // The seed crosses the workspace variant transition only on this
             // bounded stack frame. Persistent staging owns the eventual commit.
-            let mut seed = [0; crate::ports::mlkem::SEED_BYTES];
+            let mut seed = [0; crate::platform_api::mlkem::SEED_BYTES];
             let length = repo::material(a);
             seed[..length].copy_from_slice(&w.classic_with(p.memory).key.bytes[..length]);
             let s = w.stream_with(p.memory);
@@ -305,7 +305,7 @@ impl Piv {
         offset: usize,
         out: &mut [u8],
         w: &mut SessionWorkspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<usize, Sw> {
         if let SessionWorkspace::Attestation(a) = w {
             return a.read(offset, out, p);
@@ -352,7 +352,7 @@ impl Piv {
     pub(crate) fn deselect(
         &mut self,
         w: &mut SessionWorkspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) {
         if matches!(self.request, Request::Put) {
             p.storage.stage_abort();
@@ -363,7 +363,7 @@ impl Piv {
     pub fn close(
         &mut self,
         w: &mut SessionWorkspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) {
         if !self.close_external(w, p) {
             self.close_classic(&mut w.classic_with(p.memory), p);
@@ -372,7 +372,7 @@ impl Piv {
     fn close_external(
         &mut self,
         w: &mut SessionWorkspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> bool {
         self.abort_generation(p);
         if let SessionWorkspace::Attestation(a) = w {

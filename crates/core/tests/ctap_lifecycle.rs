@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #![cfg(feature = "ctap")]
-use canokey_rust_core::{Core, applets::ctap::Request, ports::*};
+use canokey_core::{Core, applets::ctap::Request, platform_api::*};
 #[allow(dead_code)]
 mod support;
 
@@ -95,7 +95,7 @@ fn run(core: &mut Core, request: &[u8], device: &mut DeviceState, storage: &mut 
     let mut parser = Request::new();
     parser.consume(request);
     let mut crypto = support::Backend::default();
-    let mut p = Platform::<canokey_ports::BackendTypes<_, _, _, _>> {
+    let mut p = Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
         device,
         storage,
         crypto: &mut crypto,
@@ -157,12 +157,14 @@ fn reset_is_power_on_gated_and_never_erases_before_presence() {
     device.time = 10_001;
     assert_eq!(run(&mut core, &[7], &mut device, &mut store), 0x30);
     assert_eq!(device.step, 0);
-    core.reset(&mut Platform::<canokey_ports::BackendTypes<_, _, _, _>> {
-        storage: &mut store,
-        device: &mut device,
-        crypto: &mut support::Backend::default(),
-        memory: &support::Backend::default(),
-    });
+    core.reset(
+        &mut Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
+            storage: &mut store,
+            device: &mut device,
+            crypto: &mut support::Backend::default(),
+            memory: &support::Backend::default(),
+        },
+    );
     assert_eq!(run(&mut core, &[7], &mut device, &mut store), 0x30);
     let mut device = DeviceState::new(&[]);
     device.connected = false;
@@ -257,17 +259,14 @@ fn credential_scan_errors_do_not_publish_or_cache_capacity() {
         Ok(1), // corrupt resident record, not an empty slot
         Err(StorageError::Missing),
     ] {
-        let mut p = Platform::<canokey_ports::BackendTypes<_, _, _, _>> {
+        let mut p = Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
             storage: &mut ScanStore(result),
             crypto: &mut support::Backend::default(),
             device: &mut support::Backend::default(),
             memory: &support::Backend::default(),
         };
         core.begin_ctap(&mut p);
-        let n = core.execute_ctap(
-            Ok(canokey_rust_core::applets::ctap::Command::GetInfo),
-            &mut p,
-        );
+        let n = core.execute_ctap(Ok(canokey_core::applets::ctap::Command::GetInfo), &mut p);
         let mut response = vec![0; n];
         core.read_ctap(0, &mut response, &mut p).unwrap();
         if matches!(result, Err(StorageError::Missing)) {

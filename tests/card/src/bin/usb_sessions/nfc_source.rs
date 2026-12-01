@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Source faults through production NFC dispatch, with one Provider per process.
 use super::*;
-use canokey_ports::{
+use canokey_ffi::entry::{Provider, Staging, nfc};
+use canokey_platform_api::{
     BackendTypes, Crypto, CryptoError, KeyMaterial, KeyOperation, Memory, MemoryBackend, Platform,
 };
-use canokey_rust_ffi::composition::{Provider, Staging, nfc};
 use std::cell::Cell;
 
 // Standard NFC FIDO SELECT and clientPIN getKeyAgreement, protocol1.
@@ -224,7 +224,7 @@ pub(super) fn run() {
     assert_eq!(unsafe { core::install::<Fake>() }, 0);
     // Exercise the minimal staged case and the actual CanoKey request ceiling.
     // No product limit is enlarged to impersonate the vLEI 2048-byte profile.
-    for body_bytes in [291, canokey_rust_core::config::CTAP_MAX_REQUEST] {
+    for body_bytes in [291, canokey_core::config::CTAP_MAX_REQUEST] {
         run_length(body_bytes);
     }
 }

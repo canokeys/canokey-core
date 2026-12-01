@@ -5,7 +5,7 @@ use crate::applets::oath::{
     credential::Credential,
     service::{CredentialId, Repository},
 };
-use crate::ports::{Crypto as BackendCrypto, Memory, Record, Storage, StorageError};
+use crate::platform_api::{Crypto as BackendCrypto, Memory, Record, Storage, StorageError};
 pub struct Store<'a, S: Storage + ?Sized, M: Memory + ?Sized> {
     storage: &'a mut S,
     memory: &'a M,

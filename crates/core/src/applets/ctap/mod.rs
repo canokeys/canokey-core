@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Shared CTAP parsing, PIN session and prepared responses for HID and APDU.
 
-use canokey_ports::{Crypto as _, Device as _, Memory as _, Storage as _};
+use canokey_platform_api::{Crypto as _, Device as _, Memory as _, Storage as _};
 mod adapter;
 #[cfg(test)]
 mod agreement;
@@ -118,7 +118,7 @@ impl Response {
         workspace: &crate::runtime::workspace::Workspace,
         offset: usize,
         out: &mut [u8],
-        storage: &mut (impl crate::ports::Storage + ?Sized),
+        storage: &mut (impl crate::platform_api::Storage + ?Sized),
     ) -> Result<(), canokey_protocol::response::StatusWord> {
         self.read_window(workspace, offset, out, storage, false)
             .map(|_| ())
@@ -128,7 +128,7 @@ impl Response {
         workspace: &crate::runtime::workspace::Workspace,
         offset: usize,
         out: &mut [u8],
-        storage: &mut (impl crate::ports::Storage + ?Sized),
+        storage: &mut (impl crate::platform_api::Storage + ?Sized),
         partial: bool,
     ) -> Result<usize, canokey_protocol::response::StatusWord> {
         use canokey_protocol::response::StatusWord as Sw;
@@ -200,7 +200,7 @@ impl Response {
             if head < out.len() {
                 storage
                     .read_at(
-                        crate::ports::Record::CtapLargeBlob,
+                        crate::platform_api::Record::CtapLargeBlob,
                         start + (offset + head - prefix) as u32,
                         &mut out[head..],
                     )
@@ -255,7 +255,7 @@ impl Session {
             pending_registration: registration::Pending::empty(),
         }
     }
-    pub fn reset(&mut self, memory: &(impl crate::ports::Memory + ?Sized)) {
+    pub fn reset(&mut self, memory: &(impl crate::platform_api::Memory + ?Sized)) {
         self.assertion.remaining = 0;
         self.assertion.hmac.clear(memory);
         self.management = management::Cursor::new();
@@ -266,7 +266,7 @@ impl Session {
         &mut self,
         command: &mut Result<Command, Status>,
         workspace: &mut crate::runtime::workspace::SessionWorkspace,
-        p: &mut crate::ports::Platform<'_, impl crate::ports::Backends>,
+        p: &mut crate::platform_api::Platform<'_, impl crate::platform_api::Backends>,
     ) -> Response {
         if self.pending_registration.abort(p.storage) {
             workspace.wipe_active(p.memory);
@@ -320,14 +320,14 @@ impl Session {
                     params.algorithms[..params.algorithm_count]
                         .iter()
                         .find_map(|id| match *id {
-                            wire::cose::ES256 => Some(crate::ports::alg::P256),
-                            wire::cose::EDDSA => Some(crate::ports::alg::ED25519),
+                            wire::cose::ES256 => Some(crate::platform_api::alg::P256),
+                            wire::cose::EDDSA => Some(crate::platform_api::alg::ED25519),
                             n if n == self.sm2.algorithm
-                                && credential::permitted(crate::ports::alg::SM2) =>
+                                && credential::permitted(crate::platform_api::alg::SM2) =>
                             {
-                                Some(crate::ports::alg::SM2)
+                                Some(crate::platform_api::alg::SM2)
                             }
-                            n => crate::ports::mldsa::from_cose(n)
+                            n => crate::platform_api::mldsa::from_cose(n)
                                 .filter(|p| credential::permitted(p.algorithm))
                                 .map(|p| p.algorithm),
                         });
@@ -361,7 +361,7 @@ impl Session {
     fn reset_data(
         &mut self,
         w: &mut crate::runtime::workspace::Workspace,
-        p: &mut crate::ports::Platform<'_, impl crate::ports::Backends>,
+        p: &mut crate::platform_api::Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<usize, Status> {
         // Match the C power-on window; transport resets must not restart it.
         if p.device.now() > 10_000 {
@@ -374,23 +374,23 @@ impl Session {
     }
     fn reset_persistent(
         &mut self,
-        p: &mut crate::ports::Platform<'_, impl crate::ports::Backends>,
+        p: &mut crate::platform_api::Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Status> {
         self.pending_registration.abort(p.storage);
         self.abort_blob(p);
         self.reset(p.memory);
         // Provisioned attestation material and SM2 identifiers survive reset.
         for record in [
-            crate::ports::Record::CtapMaster,
-            crate::ports::Record::CtapCounter,
-            crate::ports::Record::CtapPin,
-            crate::ports::Record::CtapLargeBlob,
+            crate::platform_api::Record::CtapMaster,
+            crate::platform_api::Record::CtapCounter,
+            crate::platform_api::Record::CtapPin,
+            crate::platform_api::Record::CtapLargeBlob,
         ] {
             p.storage.remove(record).map_err(|_| Status::Other)?;
         }
-        for index in 0..crate::ports::Record::CTAP_GROUPS {
+        for index in 0..crate::platform_api::Record::CTAP_GROUPS {
             p.storage
-                .remove(crate::ports::Record::ctap_group(index).unwrap())
+                .remove(crate::platform_api::Record::ctap_group(index).unwrap())
                 .map_err(|_| Status::Other)?;
         }
         self.pin_attempts.reset();
@@ -399,14 +399,14 @@ impl Session {
     fn selection(
         &mut self,
         w: &mut crate::runtime::workspace::Workspace,
-        p: &mut crate::ports::Platform<'_, impl crate::ports::Backends>,
+        p: &mut crate::platform_api::Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<usize, Status> {
         self.wait_presence(w, p, false)
     }
     fn wait_presence(
         &mut self,
         w: &mut crate::runtime::workspace::Workspace,
-        p: &mut crate::ports::Platform<'_, impl crate::ports::Backends>,
+        p: &mut crate::platform_api::Platform<'_, impl crate::platform_api::Backends>,
         long: bool,
     ) -> Result<usize, Status> {
         p.device.keepalive(true);
@@ -428,7 +428,7 @@ impl Session {
     fn info(
         &mut self,
         w: &mut crate::runtime::workspace::Workspace,
-        p: &mut crate::ports::Platform<'_, impl crate::ports::Backends>,
+        p: &mut crate::platform_api::Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<usize, Status> {
         let policy = pin::policy(p)?;
         w.output[0] = 0;
@@ -450,9 +450,9 @@ impl Session {
     fn key_agreement(
         &mut self,
         w: &mut crate::runtime::workspace::Workspace,
-        p: &mut crate::ports::Platform<'_, impl crate::ports::Backends>,
+        p: &mut crate::platform_api::Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<usize, Status> {
-        use crate::ports::{KeyOperation, alg};
+        use crate::platform_api::{KeyOperation, alg};
         w.clear(p.memory);
         let result = (|| {
             self.agreement_key(w, p)?;
@@ -557,7 +557,7 @@ impl Request {
             Parser::None => self.extra |= !bytes.is_empty(),
         }
     }
-    pub(crate) fn clear(&mut self, memory: &(impl crate::ports::Memory + ?Sized)) {
+    pub(crate) fn clear(&mut self, memory: &(impl crate::platform_api::Memory + ?Sized)) {
         match &mut self.parser {
             Parser::ClientPin(p) => p.clear(memory),
             Parser::Config(p) => p.clear(memory),

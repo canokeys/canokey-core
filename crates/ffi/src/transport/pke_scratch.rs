@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
-use crate::composition::{Provider, Staging};
-use canokey_ports::PKE_LEASE_CTAP;
-use canokey_rust_core::runtime::owners::{
+use crate::entry::{Provider, Staging};
+use canokey_core::runtime::owners::{
     OWNER_CCID, OWNER_CTAP, OWNER_INVALID, OWNER_NFC, OWNER_WEBUSB,
 };
+use canokey_platform_api::PKE_LEASE_CTAP;
 
 const _: () = assert!(!matches!(
     PKE_LEASE_CTAP,

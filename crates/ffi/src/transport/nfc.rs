@@ -4,9 +4,9 @@
 //! allocation for APDU RX/TX. No borrow of IRQ state crosses a Core call.
 #[cfg(test)]
 pub(crate) mod tests;
-use crate::composition::Provider;
+use crate::entry::Provider;
 #[cfg(not(test))]
-use crate::composition::core::{exchange as ck_core_exchange, reset as ck_core_reset};
+use crate::entry::core::{exchange as ck_core_exchange, reset as ck_core_reset};
 use crate::sys::ck_nfc_io_delay;
 use crate::sys::ck_nfc_io_lock;
 use crate::sys::ck_nfc_io_now;
@@ -17,20 +17,20 @@ use crate::sys::ck_nfc_io_unlock;
 use crate::sys::ck_nfc_io_write;
 #[cfg(not(test))]
 use crate::transport::usb::deinit;
+use canokey_core::runtime::nfc::request::{Backend as ReceiveBackend, Rejection, Request};
+use canokey_core::runtime::{
+    nfc::{Event, Link, Response, ResponseBudget},
+    nfc_io::Chip,
+};
 #[cfg(feature = "ctap")]
-use canokey_ports::contracts::NFC_UP_LIMIT_MS;
+use canokey_platform_api::contracts::NFC_UP_LIMIT_MS;
 use canokey_protocol::response::StatusWord as Sw;
 use canokey_protocol::{
     apdu,
     nfc::{self as wire, Packet},
 };
-use canokey_rust_core::runtime::nfc::request::{Backend as ReceiveBackend, Rejection, Request};
-use canokey_rust_core::runtime::{
-    nfc::{Event, Link, Response, ResponseBudget},
-    nfc_io::Chip,
-};
 const FSC: usize = wire::MAX_FRAME_BYTES;
-type Io = canokey_rust_core::runtime::nfc_io::Io<'static, FSC>;
+type Io = canokey_core::runtime::nfc_io::Io<'static, FSC>;
 #[cfg(test)]
 use tests::deinit;
 // CTAP status returned inside the NFC APDU for an oversized FIDO request.
@@ -69,7 +69,7 @@ impl Chip for Hardware {
         unsafe { ck_nfc_io_write(address, bytes.as_ptr(), n) == 0 }
     }
 }
-impl canokey_rust_core::runtime::nfc_provision::Provision for Hardware {
+impl canokey_core::runtime::nfc_provision::Provision for Hardware {
     fn select(&mut self, active: bool) {
         // SAFETY: The NFC chip callbacks are installed; shared chip state is accessed under the NFC I/O lock.
         unsafe { ck_nfc_io_select(active as u8) }
@@ -85,7 +85,7 @@ impl canokey_rust_core::runtime::nfc_provision::Provision for Hardware {
 /// Call during boot, before the GPIO NFC IRQ and transport polling can run. SysTick must be available for chip delays.
 #[inline(never)]
 pub unsafe fn ck_nfc_configure() -> i32 {
-    use canokey_rust_core::runtime::nfc_provision;
+    use canokey_core::runtime::nfc_provision;
     if nfc_provision::configure_for::<FSC>(&mut Hardware) {
         0
     } else {
@@ -142,7 +142,7 @@ impl<P: Provider> ReceiveBackend for Stager<P> {
         {
             // SAFETY: The NFC main loop owns the APDU buffer and link; chip access is serialized by the NFC I/O lock.
             let limit = unsafe {
-                crate::composition::core::with_core::<P, _>(|core, p| core.prepare_nfc(prefix, p))
+                crate::entry::core::with_core::<P, _>(|core, p| core.prepare_nfc(prefix, p))
             }
             .map_err(Rejection::Status)?;
             let body = usize::from(u16::from_be_bytes([prefix[5], prefix[6]]));
@@ -202,7 +202,7 @@ struct Outcome {
 }
 #[cfg(not(test))]
 unsafe fn dispatch<P: Provider>(request: &mut Request, buffer: *mut u8) -> Outcome {
-    use canokey_rust_core::runtime::engine::{InputSource, Reply};
+    use canokey_core::runtime::engine::{InputSource, Reply};
     struct Source<'a, P: Provider> {
         request: &'a mut Request,
         inline: &'a [u8],
@@ -237,7 +237,7 @@ unsafe fn dispatch<P: Provider>(request: &mut Request, buffer: *mut u8) -> Outco
     }
     // SAFETY: The NFC main loop owns the APDU buffer and link; chip access is serialized by the NFC I/O lock.
     unsafe {
-        crate::composition::core::with_core::<P, _>(|core, p| {
+        crate::entry::core::with_core::<P, _>(|core, p| {
             let result = request.finish(
                 core::slice::from_raw_parts(buffer, apdu::SHORT_FRAME_BYTES),
                 &mut Stager::<P>(core::marker::PhantomData),
@@ -246,7 +246,7 @@ unsafe fn dispatch<P: Provider>(request: &mut Request, buffer: *mut u8) -> Outco
                 Ok(()) => {
                     let total = request.len();
                     core.receive_source_with_info(
-                        canokey_rust_core::runtime::owners::OWNER_NFC,
+                        canokey_core::runtime::owners::OWNER_NFC,
                         total,
                         &mut Source::<P> {
                             request,
@@ -261,7 +261,7 @@ unsafe fn dispatch<P: Provider>(request: &mut Request, buffer: *mut u8) -> Outco
                     let malformed = request.is_malformed();
                     request.reset(&mut Stager::<P>(core::marker::PhantomData));
                     if malformed {
-                        core.abort_request(canokey_rust_core::runtime::owners::OWNER_NFC, p);
+                        core.abort_request(canokey_core::runtime::owners::OWNER_NFC, p);
                     }
                     match rejection {
                         Rejection::Status(sw) => (Reply::Status(sw), None),
@@ -448,7 +448,7 @@ unsafe fn execute<P: Provider>(continuation: Option<&[u8]>) {
             return;
         }
         let buffer = crate::transport::ccid::ck_ccid_response_buffer();
-        use canokey_rust_core::runtime::owners::OWNER_NFC;
+        use canokey_core::runtime::owners::OWNER_NFC;
         let n = if let Some(input) = continuation {
             ck_core_exchange::<P>(
                 OWNER_NFC,
@@ -527,7 +527,7 @@ unsafe fn send_response(retry: Option<Response>) {
 }
 // Keep frame loan and request staging locals off the applet execution path.
 #[inline(never)]
-unsafe fn receive<P: Provider>() -> Option<Result<Event, canokey_rust_core::runtime::nfc::Error>> {
+unsafe fn receive<P: Provider>() -> Option<Result<Event, canokey_core::runtime::nfc::Error>> {
     // SAFETY: The main loop owns Link and the APDU buffer. The frame loan
     // removes the only backing reference from Io until we return it.
     unsafe {
@@ -544,7 +544,7 @@ unsafe fn receive<P: Provider>() -> Option<Result<Event, canokey_rust_core::runt
             |offset, bytes| {
                 let request = &mut *core::ptr::addr_of_mut!(NFC.request);
                 if request.len() != offset {
-                    return Err(canokey_rust_core::runtime::nfc::Error::Sequence);
+                    return Err(canokey_core::runtime::nfc::Error::Sequence);
                 }
                 request.append(
                     bytes,

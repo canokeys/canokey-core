@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! OpenPGP key roles and algorithm attributes; no transport or platform calls.
 use super::wire::reference;
-use crate::ports::alg;
+use crate::platform_api::alg;
 // Largest current attribute is X25519 (11 bytes); capacity 12 leaves one spare.
 pub const ATTRIBUTE_BYTES: usize = 12;
 const EC_P256_BYTES: usize = 32;
@@ -40,7 +40,7 @@ impl Algorithm {
     }
     // OpenPGP algorithm attributes: EC uses an algorithm byte followed by an
     // OID; RSA uses algorithm, modulus bits (u16 BE), exponent bits (u16 BE),
-    // and import format. These bytes are independent of native ports::alg IDs.
+    // and import format. These bytes are independent of native platform_api::alg IDs.
     pub fn attrs(self, role: usize, out: &mut [u8; ATTRIBUTE_BYTES]) -> usize {
         let attr: &[u8] = match self.0 {
             alg::P256 => &[0x13, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07],

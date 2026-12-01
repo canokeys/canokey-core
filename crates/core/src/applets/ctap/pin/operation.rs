@@ -3,7 +3,7 @@
 use super::*;
 use canokey_ctap::client_pin::operation::{self, AdmissionError, State};
 
-pub(super) struct Operation<'a, 'p, 'w, B: crate::ports::Backends> {
+pub(super) struct Operation<'a, 'p, 'w, B: crate::platform_api::Backends> {
     pub session: &'a mut Session,
     pub parameters: &'a mut Parameters,
     pub workspace: &'a mut Workspace<'w>,
@@ -11,7 +11,7 @@ pub(super) struct Operation<'a, 'p, 'w, B: crate::ports::Backends> {
     pub shared: &'a mut [u8; 64],
     pub record: &'a mut [u8; RECORD_BYTES],
 }
-impl<B: crate::ports::Backends> Operation<'_, '_, '_, B> {
+impl<B: crate::platform_api::Backends> Operation<'_, '_, '_, B> {
     fn replace_pin(&mut self) -> Result<usize, Status> {
         let cp = &mut *self.parameters;
         let w = &mut *self.workspace;
@@ -44,7 +44,7 @@ impl<B: crate::ports::Backends> Operation<'_, '_, '_, B> {
         Ok(1)
     }
 }
-impl<B: crate::ports::Backends> operation::Backend for Operation<'_, '_, '_, B> {
+impl<B: crate::platform_api::Backends> operation::Backend for Operation<'_, '_, '_, B> {
     type Error = Status;
     type Output = usize;
     type Shared = ();

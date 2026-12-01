@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! ADMIN usage attribution over the durable Rust record namespace.
-use crate::ports::{Record, Storage};
+use crate::platform_api::{Record, Storage};
 use canokey_protocol::response::StatusWord as Sw;
 const BYTES_PER_KIB: u32 = 1024;
 pub(super) const SUMMARY_BYTES: usize = 2;
@@ -64,7 +64,7 @@ pub fn read(
     let mut sizes = [0u32; APPLET_COUNT];
     for id in 0..Record::COUNT {
         let (slot, size) = (applet_id(id as u8) - 1, records[id]);
-        if size == canokey_ports::RECORD_ABSENT {
+        if size == canokey_platform_api::RECORD_ABSENT {
             absent[slot] = true;
         } else {
             sizes[slot] = sizes[slot].saturating_add(size);
@@ -92,7 +92,7 @@ pub fn read(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ports::{Storage, StorageError};
+    use crate::platform_api::{Storage, StorageError};
     const TOTAL_BYTES: u32 = 128 * BYTES_PER_KIB;
     const OVERHEAD_BYTES: u32 = 4 * BYTES_PER_KIB;
     // One record per applet, sized to its response ID (sum 1..=7 is 28).
@@ -193,7 +193,7 @@ mod tests {
                 let id = first + index as u8;
                 *slot = match self.0.size(Record::from_id(id).unwrap()) {
                     Ok(size) => size,
-                    Err(StorageError::Missing) => canokey_ports::RECORD_ABSENT,
+                    Err(StorageError::Missing) => canokey_platform_api::RECORD_ABSENT,
                     Err(error) => return Err(error),
                 };
             }

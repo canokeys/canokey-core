@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Exercise corrupt/absent records at the command cleanup boundary.
 use super::*;
-use crate::ports::*;
+use crate::platform_api::*;
 
 struct Store {
     bytes: [u8; 1369],
@@ -108,7 +108,7 @@ impl Memory for Backend {
     }
 }
 fn rejected(store: &mut Store, status: Sw) {
-    let mut p = Platform::<canokey_ports::BackendTypes<_, _, _, _>> {
+    let mut p = Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
         storage: store,
         crypto: &mut Backend,
         device: &mut Backend,
@@ -289,7 +289,7 @@ fn stream_validation_and_pin_precede_touch_and_one_use_grant() {
     };
     macro_rules! platform {
         () => {
-            Platform::<canokey_ports::BackendTypes<_, _, _, _>> {
+            Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
                 storage: &mut store,
                 crypto: &mut crypto,
                 device: &mut device,
@@ -378,7 +378,7 @@ fn classic_unauthorized_signature_does_not_consume_touch() {
         p1: 0x11,
         p2: 0x9a,
     };
-    let mut p = Platform::<canokey_ports::BackendTypes<_, _, _, _>> {
+    let mut p = Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
         storage: &mut store,
         crypto: &mut crypto,
         device: &mut device,
@@ -407,7 +407,7 @@ fn rejected_pq_request_wipes_retained_sm2_ephemeral_key() {
     let mut device = Backend;
     let mut piv = Piv::new();
     let mut workspace = SessionWorkspace::new();
-    let mut p = Platform::<canokey_ports::BackendTypes<_, _, _, _>> {
+    let mut p = Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
         storage: &mut sm2,
         crypto: &mut crypto,
         device: &mut device,
@@ -453,7 +453,7 @@ fn rejected_pq_request_wipes_retained_sm2_ephemeral_key() {
 #[test]
 fn classic_begin_preserves_only_sm2_continuation_and_reset_erases_it() {
     let mut store = Store::key(alg::SM2);
-    let mut p = Platform::<canokey_ports::BackendTypes<_, _, _, _>> {
+    let mut p = Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
         storage: &mut store,
         crypto: &mut Backend,
         device: &mut Backend,

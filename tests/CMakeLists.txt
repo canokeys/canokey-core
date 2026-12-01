@@ -308,7 +308,7 @@ if(BUILD_TESTING)
       target_compile_definitions(storage-fixture-native PRIVATE CK_TEST_LITTLEFS WITH_ADMIN WITH_PASS WITH_OATH
         WITH_OPENPGP WITH_PIV WITH_CTAP WITH_NDEF LFS_NO_MALLOC LFS_NO_DEBUG LFS_NO_WARN LFS_NO_ERROR)
       target_include_directories(storage-fixture-native PRIVATE ${CANOKEY_PLATFORM_STORAGE_STUBS}
-        ${CANOKEY_ROOT}/third_party/littlefs ${CANOKEY_ROOT}/crates/ports/include
+        ${CANOKEY_ROOT}/third_party/littlefs ${CANOKEY_ROOT}/crates/platform-api/include
         ${CANOKEY_ROOT}/native/support/include ${CANOKEY_ROOT}/crates/native-crypto/include)
       target_compile_options(storage-fixture-native PRIVATE -Wall -Wextra -UNDEBUG)
       if(CANOKEY_APDU_REPLAY AND CANOKEY_HOST_SANITIZERS)
@@ -341,33 +341,33 @@ if(BUILD_TESTING)
   endif()
   add_rust_card(core-behavior FALSE core-behavior)
   add_test(NAME core-behavior COMMAND $<TARGET_FILE:core-behavior-image>)
-  add_rust_card(runtime-composition FALSE runtime-composition)
-  add_test(NAME runtime-composition COMMAND $<TARGET_FILE:runtime-composition-image>)
+  add_rust_card(ffi-entry FALSE ffi-entry)
+  add_test(NAME ffi-entry COMMAND $<TARGET_FILE:ffi-entry-image>)
   # Pure transport tests also run in profiles without the CTAP firmware applet.
-  set(RUST_TEST_FEATURES canokey-rust-core/ctap)
+  set(RUST_TEST_FEATURES canokey-core/ctap)
   if(CTAP_RESTRICT_ALGORITHMS)
-    list(APPEND RUST_TEST_FEATURES canokey-rust-core/ctap-restrict-algorithms)
+    list(APPEND RUST_TEST_FEATURES canokey-core/ctap-restrict-algorithms)
   endif()
   if(CANOKEY_APPLET_PASS)
-    list(APPEND RUST_TEST_FEATURES canokey-rust-core/admin canokey-rust-core/pass)
+    list(APPEND RUST_TEST_FEATURES canokey-core/admin canokey-core/pass)
   endif()
   if(CANOKEY_APPLET_OATH)
-    list(APPEND RUST_TEST_FEATURES canokey-rust-core/oath)
+    list(APPEND RUST_TEST_FEATURES canokey-core/oath)
   endif()
   if(CANOKEY_APPLET_OPENPGP)
-    list(APPEND RUST_TEST_FEATURES canokey-rust-core/openpgp)
+    list(APPEND RUST_TEST_FEATURES canokey-core/openpgp)
   endif()
   if(CANOKEY_APPLET_PIV)
-    list(APPEND RUST_TEST_FEATURES canokey-rust-core/piv)
+    list(APPEND RUST_TEST_FEATURES canokey-core/piv)
   endif()
   if(CANOKEY_APPLET_NDEF)
-    list(APPEND RUST_TEST_FEATURES canokey-rust-core/ndef)
+    list(APPEND RUST_TEST_FEATURES canokey-core/ndef)
   endif()
   list(JOIN RUST_TEST_FEATURES "," RUST_TEST_FEATURES)
   add_test(NAME rust-normal COMMAND ${CARGO} +${CANOKEY_RUST_TOOLCHAIN} test
     --manifest-path ${CANOKEY_ROOT}/Cargo.toml
     --target-dir ${CMAKE_CURRENT_BINARY_DIR}/cargo-tests
-    -p canokey-protocol -p canokey-rust-core --features "${RUST_TEST_FEATURES}")
+    -p canokey-protocol -p canokey-core --features "${RUST_TEST_FEATURES}")
   set_tests_properties(rust-normal PROPERTIES TIMEOUT 120)
   add_test(NAME rust-transports COMMAND "${Python3_EXECUTABLE}"
     "${CANOKEY_ROOT}/tests/test_rust_transports.py"

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Native fixture storage projection for the imported ck_platform_* ABI.
 //! CIU and Rust host compositions own their storage adapters separately.
-use canokey_ports::canokey::Record;
-use canokey_ports::{Storage, StorageError};
+use canokey_platform_api::canokey::Record;
+use canokey_platform_api::{Storage, StorageError};
 
 #[cfg(any(
     feature = "storage",
@@ -117,7 +117,7 @@ unsafe extern "C" {
     fn ck_platform_resize(file: u8, length: u32) -> i32;
 }
 
-// Stable byte ABI, mirrored in crates/ports/include/native_platform.h.
+// Stable byte ABI, mirrored in crates/platform-api/include/native_platform.h.
 #[cfg(any(
     feature = "oath",
     feature = "openpgp",
@@ -127,16 +127,16 @@ unsafe extern "C" {
 ))]
 #[repr(u8)]
 // Variants are gated by platform capabilities and applet features; numeric
-// values remain aligned with ck_stage_operation in crates/ports/include/native_platform.h.
+// values remain aligned with ck_stage_operation in crates/platform-api/include/native_platform.h.
 enum StageOperation {
-    Begin = canokey_ports::contracts::stage_operation::BEGIN,
-    Append = canokey_ports::contracts::stage_operation::APPEND,
-    Publish = canokey_ports::contracts::stage_operation::PUBLISH,
-    Abort = canokey_ports::contracts::stage_operation::ABORT,
+    Begin = canokey_platform_api::contracts::stage_operation::BEGIN,
+    Append = canokey_platform_api::contracts::stage_operation::APPEND,
+    Publish = canokey_platform_api::contracts::stage_operation::PUBLISH,
+    Abort = canokey_platform_api::contracts::stage_operation::ABORT,
     #[cfg(feature = "platform-stage")]
-    Remove = canokey_ports::contracts::stage_operation::REMOVE,
+    Remove = canokey_platform_api::contracts::stage_operation::REMOVE,
     #[cfg(feature = "piv")]
-    Rename = canokey_ports::contracts::stage_operation::RENAME,
+    Rename = canokey_platform_api::contracts::stage_operation::RENAME,
 }
 #[cfg(any(feature = "openpgp", feature = "piv"))]
 const MAX_STAGE_PARTS: usize = 8; // Native scatter/gather import limit.

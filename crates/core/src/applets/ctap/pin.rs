@@ -8,19 +8,21 @@ use super::{
     crypto::{equal, mac, verify_mac},
 };
 use crate::{
-    ports::{KeyMaterial, KeyOperation, Platform, Record, alg},
+    platform_api::{KeyMaterial, KeyOperation, Platform, Record, alg},
     runtime::workspace::Workspace,
 };
 use canokey_ctap::client_pin::{self as shared_pin, agreement, response, retry, token};
-use canokey_ports::{Crypto as _, Device as _, Memory as _, Storage as _};
+use canokey_platform_api::{Crypto as _, Device as _, Memory as _, Storage as _};
 
 #[cfg(test)]
 use canokey_ctap::client_pin::retry::POWER_CYCLE_ATTEMPTS as SESSION_ATTEMPTS;
 
 mod operation;
 
-pub(super) struct PinCrypto<'a, 'p, B: crate::ports::Backends>(pub(super) &'a mut Platform<'p, B>);
-impl<B: crate::ports::Backends> shared_pin::Derivation for PinCrypto<'_, '_, B> {
+pub(super) struct PinCrypto<'a, 'p, B: crate::platform_api::Backends>(
+    pub(super) &'a mut Platform<'p, B>,
+);
+impl<B: crate::platform_api::Backends> shared_pin::Derivation for PinCrypto<'_, '_, B> {
     type Error = Status;
     fn sha256(&mut self, input: &[u8], out: &mut [u8; 32]) -> Result<(), Status> {
         self.0.crypto.sha256(input, out).map_err(|_| Status::Other)
@@ -38,7 +40,7 @@ impl<B: crate::ports::Backends> shared_pin::Derivation for PinCrypto<'_, '_, B> 
     }
 }
 
-impl<B: crate::ports::Backends> shared_pin::cipher::Cbc for PinCrypto<'_, '_, B> {
+impl<B: crate::platform_api::Backends> shared_pin::cipher::Cbc for PinCrypto<'_, '_, B> {
     type Error = Status;
     fn aes256_cbc(
         &mut self,
@@ -58,7 +60,7 @@ impl<B: crate::ports::Backends> shared_pin::cipher::Cbc for PinCrypto<'_, '_, B>
             .map_err(|_| Status::Other)
     }
 }
-impl<B: crate::ports::Backends> shared_pin::cipher::Encryption for PinCrypto<'_, '_, B> {
+impl<B: crate::platform_api::Backends> shared_pin::cipher::Encryption for PinCrypto<'_, '_, B> {
     fn random_iv(&mut self, iv: &mut [u8; shared_pin::cipher::BLOCK_BYTES]) -> Result<(), Status> {
         self.0.crypto.random(iv).map_err(|_| Status::Other)
     }
@@ -100,7 +102,7 @@ pub(super) const PERMISSION_CONFIG: u8 = 0x20;
 /// Fill a caller-owned PIN record without returning a second array copy.
 /// A failed read/validation wipes even partially supplied backend data.
 pub(super) fn load(
-    p: &mut Platform<'_, impl crate::ports::Backends>,
+    p: &mut Platform<'_, impl crate::platform_api::Backends>,
     record: &mut [u8; RECORD_BYTES],
 ) -> Result<(), Status> {
     record.fill(0);
@@ -145,7 +147,9 @@ pub(super) struct Policy {
     pub flags: u8,
 }
 #[inline(never)]
-pub(super) fn policy(p: &mut Platform<'_, impl crate::ports::Backends>) -> Result<Policy, Status> {
+pub(super) fn policy(
+    p: &mut Platform<'_, impl crate::platform_api::Backends>,
+) -> Result<Policy, Status> {
     let mut record = [0; RECORD_BYTES];
     load(p, &mut record)?;
     let policy = Policy {
@@ -159,7 +163,7 @@ pub(super) fn policy(p: &mut Platform<'_, impl crate::ports::Backends>) -> Resul
 }
 pub(super) fn save(
     record: &[u8; RECORD_BYTES],
-    p: &mut Platform<'_, impl crate::ports::Backends>,
+    p: &mut Platform<'_, impl crate::platform_api::Backends>,
 ) -> Result<(), Status> {
     let n = RP_HASHES + usize::from(record[FLAGS] >> RP_HASH_COUNT_SHIFT) * 32;
     p.storage
@@ -170,19 +174,19 @@ pub(super) fn decrypt(
     protocol: u8,
     key: &[u8; 32],
     bytes: &mut [u8],
-    p: &mut Platform<'_, impl crate::ports::Backends>,
+    p: &mut Platform<'_, impl crate::platform_api::Backends>,
 ) -> Result<(), Status> {
     shared_pin::cipher::decrypt_in_place(cipher_protocol(protocol), key, bytes, &mut PinCrypto(p))
         .map(|_| ())
         .map_err(cipher_error)
 }
-struct KeyGeneration<'a, 'p, B: crate::ports::Backends> {
+struct KeyGeneration<'a, 'p, B: crate::platform_api::Backends> {
     pin: &'a mut shared_pin::Session<u8>,
     key: &'a mut KeyMaterial,
     input: &'a mut [u8],
     platform: &'a mut Platform<'p, B>,
 }
-impl<B: crate::ports::Backends> agreement::Generation for KeyGeneration<'_, '_, B> {
+impl<B: crate::platform_api::Backends> agreement::Generation for KeyGeneration<'_, '_, B> {
     type Error = Status;
     type Output = ();
     fn ready(&self) -> bool {
@@ -209,11 +213,11 @@ impl<B: crate::ports::Backends> agreement::Generation for KeyGeneration<'_, '_, 
         Ok(())
     }
 }
-struct AgreementCrypto<'a, 'p, B: crate::ports::Backends> {
+struct AgreementCrypto<'a, 'p, B: crate::platform_api::Backends> {
     key: &'a mut KeyMaterial,
     platform: &'a mut Platform<'p, B>,
 }
-impl<B: crate::ports::Backends> shared_pin::Derivation for AgreementCrypto<'_, '_, B> {
+impl<B: crate::platform_api::Backends> shared_pin::Derivation for AgreementCrypto<'_, '_, B> {
     type Error = Status;
     fn sha256(&mut self, input: &[u8], out: &mut [u8; 32]) -> Result<(), Status> {
         shared_pin::Derivation::sha256(&mut PinCrypto(self.platform), input, out)
@@ -230,7 +234,7 @@ impl<B: crate::ports::Backends> shared_pin::Derivation for AgreementCrypto<'_, '
         self.platform.memory.wipe(bytes);
     }
 }
-impl<B: crate::ports::Backends> agreement::Exchange for AgreementCrypto<'_, '_, B> {
+impl<B: crate::platform_api::Backends> agreement::Exchange for AgreementCrypto<'_, '_, B> {
     fn agree(&mut self, peer: &[u8; 64], output: &mut [u8]) -> Result<(), Status> {
         let length = self
             .platform
@@ -246,14 +250,16 @@ impl<B: crate::ports::Backends> agreement::Exchange for AgreementCrypto<'_, '_, 
 
 // This loan spans durable charging, current-PIN comparison and successful
 // refund. New-PIN policy and token publication require its successful return.
-struct CurrentPin<'a, 'p, B: crate::ports::Backends> {
+struct CurrentPin<'a, 'p, B: crate::platform_api::Backends> {
     session: &'a mut Session,
     parameters: &'a mut Parameters,
     record: &'a mut [u8; RECORD_BYTES],
     aes_key: &'a [u8; 32],
     platform: &'a mut Platform<'p, B>,
 }
-impl<B: crate::ports::Backends> canokey_ctap::session::PinAgreement for CurrentPin<'_, '_, B> {
+impl<B: crate::platform_api::Backends> canokey_ctap::session::PinAgreement
+    for CurrentPin<'_, '_, B>
+{
     fn erase_agreement(&mut self) {
         self.session
             .pin
@@ -266,7 +272,7 @@ impl<B: crate::ports::Backends> canokey_ctap::session::PinAgreement for CurrentP
         self.session.pin.retain_token_permissions(permissions as u8);
     }
 }
-impl<B: crate::ports::Backends> retry::Verification for CurrentPin<'_, '_, B> {
+impl<B: crate::platform_api::Backends> retry::Verification for CurrentPin<'_, '_, B> {
     type Error = Status;
     fn remaining(&self) -> u8 {
         self.record[RETRIES]
@@ -327,7 +333,7 @@ impl<B: crate::ports::Backends> retry::Verification for CurrentPin<'_, '_, B> {
 fn establish_agreement(
     owner: &mut shared_pin::Session<u8>,
     w: &mut Workspace,
-    p: &mut Platform<'_, impl crate::ports::Backends>,
+    p: &mut Platform<'_, impl crate::platform_api::Backends>,
 ) -> Result<(), Status> {
     agreement::establish(&mut KeyGeneration {
         pin: owner,
@@ -343,7 +349,7 @@ pub(super) fn decapsulate(
     agreement: &[u8; 64],
     shared: &mut [u8; 64],
     w: &mut Workspace,
-    p: &mut Platform<'_, impl crate::ports::Backends>,
+    p: &mut Platform<'_, impl crate::platform_api::Backends>,
 ) -> Result<(), Status> {
     // ECDH validates the peer point in the primitive backend. Generating
     // our private key does not require exporting a public response first.
@@ -377,7 +383,7 @@ impl Session {
     pub(super) fn agreement_key(
         &mut self,
         w: &mut Workspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Status> {
         establish_agreement(&mut self.pin, w, p)
     }
@@ -388,14 +394,14 @@ impl Session {
         agreement: &[u8; 64],
         shared: &mut [u8; 64],
         w: &mut Workspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Status> {
         decapsulate(&mut self.pin, protocol, agreement, shared, w, p)
     }
     pub(super) fn retries(
         &mut self,
         w: &mut Workspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<usize, Status> {
         let retries = policy(p)?.retries;
         w.output[0] = 0x00;
@@ -413,7 +419,7 @@ impl Session {
         &mut self,
         cp: &mut Parameters,
         w: &mut Workspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<usize, Status> {
         let mut shared = [0; 64];
         let mut record = [0; RECORD_BYTES];
@@ -455,7 +461,7 @@ impl Session {
         message: &[u8],
         permission: u8,
         rp: Option<&[u8; 32]>,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Status> {
         self.authorize_scoped(
             protocol,
@@ -476,7 +482,7 @@ impl Session {
         permission: u8,
         rp: Option<&[u8; 32]>,
         scope: AuthorizationScope,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<token::VerifiedRequest, Status> {
         self.expire_token(p.device.now(), p.memory);
         if self.pin_attempts.blocked() {
@@ -516,7 +522,7 @@ impl Session {
         &mut self,
         _verified: &token::VerifiedRequest,
         rp: &[u8; 32],
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Status> {
         self.expire_token(p.device.now(), p.memory);
         if self.pin_attempts.blocked() {
@@ -535,14 +541,18 @@ impl Session {
     }
     // Reuse the expiry/erasure paths across applet admission and reset entrypoints.
     #[inline(never)]
-    pub(super) fn expire_token(&mut self, now: u32, memory: &(impl crate::ports::Memory + ?Sized)) {
+    pub(super) fn expire_token(
+        &mut self,
+        now: u32,
+        memory: &(impl crate::platform_api::Memory + ?Sized),
+    ) {
         // Successful authorization refreshes the idle window only. Issuance
         // fixes the absolute lifetime; unauthenticated requests refresh neither.
         if self.pin.token().permissions() != 0 && self.pin.token().remaining_ms(now).is_none() {
             self.clear_token(memory);
         }
     }
-    pub(super) fn clear_token(&mut self, memory: &(impl crate::ports::Memory + ?Sized)) {
+    pub(super) fn clear_token(&mut self, memory: &(impl crate::platform_api::Memory + ?Sized)) {
         self.pin.clear_token(|bytes| memory.wipe(bytes));
     }
 }
@@ -551,7 +561,7 @@ impl Session {
 mod tests {
     use super::*;
     struct Wipe;
-    impl crate::ports::Memory for Wipe {
+    impl crate::platform_api::Memory for Wipe {
         fn wipe(&self, bytes: &mut [u8]) {
             bytes.fill(0);
         }

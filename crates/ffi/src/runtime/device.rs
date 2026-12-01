@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Boot, mode and main-loop policy. Board callbacks perform hardware actions;
 //! none may borrow Core. Settings notifications touch disjoint device state.
-use canokey_rust_core::runtime::config;
+use canokey_core::runtime::config;
 #[cfg(test)]
 pub(crate) mod tests;
 #[cfg(not(test))]
-use crate::composition::usb::service as service_usb;
-use crate::composition::{FirmwareProvider, Provider};
+use crate::entry::usb::service as service_usb;
+use crate::entry::{FirmwareProvider, Provider};
 #[cfg(not(test))]
-use crate::{composition::core as core_ops, sys as hal, transport};
+use crate::{entry::core as core_ops, sys as hal, transport};
 #[cfg(test)]
 use tests::transport::usb::service as service_usb;
 #[cfg(test)]
@@ -114,7 +114,7 @@ unsafe fn run() -> Stop {
 unsafe fn detect_nfc() -> bool {
     // SAFETY: The device main loop owns the board startup and executes with its callbacks installed.
     unsafe {
-        canokey_transport_runtime::mode::detect_contactless(
+        canokey_transport::mode::detect_contactless(
             || hal::ck_platform_now(),
             || ck_board_mode_pin() != 0,
         )

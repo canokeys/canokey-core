@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Key generation, public-key encoding and private operations.
 use super::*;
-use crate::ports::EC_POINT_UNCOMPRESSED;
-use crate::ports::alg;
-use crate::ports::sm2_packet;
+use crate::platform_api::EC_POINT_UNCOMPRESSED;
+use crate::platform_api::alg;
+use crate::platform_api::sm2_packet;
 use crate::runtime::workspace::agreement_layout as agreement;
 
 // GM/T 0003.4 default SM2 user identity, used for both parties unless supplied.
@@ -77,7 +77,7 @@ pub(super) fn public_envelope(
     // RSA includes modulus/exponent headers and the four-byte exponent.
     // Streaming public bytes already include any point prefix.
     let inner = if rsa {
-        n + 4 + 2 + crate::ports::key_layout::EXPONENT_BYTES
+        n + 4 + 2 + crate::platform_api::key_layout::EXPONENT_BYTES
     } else {
         n + point + if n + point < 128 { 2 } else { 3 }
     };
@@ -109,7 +109,7 @@ impl Piv {
         m: &[u8; repo::META],
         metadata: bool,
         w: &mut Workspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<u32, Sw> {
         if m[repo::ORIGIN] == 0 {
             return Err(Sw::REFERENCE_NOT_FOUND);
@@ -140,7 +140,7 @@ impl Piv {
         if rsa {
             self.suffix[..2].copy_from_slice(&[key_tag::EXPONENT, 0x04]);
             self.suffix[2..]
-                .copy_from_slice(&w.key.bytes[..crate::ports::key_layout::EXPONENT_BYTES]);
+                .copy_from_slice(&w.key.bytes[..crate::platform_api::key_layout::EXPONENT_BYTES]);
             self.suffix_len = 6;
         } else if point != 0 {
             self.header[at] = EC_POINT_UNCOMPRESSED;
@@ -154,7 +154,7 @@ impl Piv {
         &mut self,
         h: Header,
         w: &mut Workspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<u32, Sw> {
         self.authorized()?;
         // Minimum AC template: two-byte outer header plus algorithm TLV(3).
@@ -220,7 +220,7 @@ impl Piv {
         &mut self,
         h: Header,
         w: &mut Workspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<u32, Sw> {
         let mut fields: [Option<&[u8]>; ga_field::COUNT] = [None; ga_field::COUNT];
         for (i, field) in fields.iter_mut().enumerate() {
@@ -325,7 +325,7 @@ impl Piv {
         &mut self,
         packet: &mut [u8; sm2_packet::SIZE],
         w: &mut Workspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Sw> {
         sm2_key(KeyOperation::Public, w, p)?;
         if !codec::equal(
@@ -356,7 +356,7 @@ impl Piv {
     fn sm2_responder(
         packet: &mut [u8; sm2_packet::SIZE],
         w: &mut Workspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Sw> {
         sm2_key(KeyOperation::Generate, w, p)?;
         packet[..32].copy_from_slice(&w.key.bytes[..32]);
@@ -375,7 +375,7 @@ impl Piv {
         id: usize,
         m: &[u8; repo::META],
         w: &mut Workspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<u32, Sw> {
         let result = (|| {
             let field = |i: usize| self.ga.field(i, w.input);
@@ -468,7 +468,7 @@ impl Piv {
         id: usize,
         own: Option<&[u8]>,
         w: &mut Workspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<u32, Sw> {
         if self.agreement.is_some() {
             return Err(Sw::CONDITIONS_NOT_SATISFIED);
@@ -500,7 +500,7 @@ impl Piv {
 fn sm2_key(
     op: KeyOperation,
     w: &mut Workspace,
-    p: &mut Platform<'_, impl crate::ports::Backends>,
+    p: &mut Platform<'_, impl crate::platform_api::Backends>,
 ) -> Result<(), Sw> {
     p.crypto
         .key_operation(op, alg::SM2, &mut w.key, &[], w.output)

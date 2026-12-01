@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 extern crate std;
 use super::*;
-use crate::ports::*;
+use crate::platform_api::*;
 use std::{cell::RefCell, vec::Vec};
 
 const ROOT: [u8; shared::KEY_BYTES] = [0x69; shared::KEY_BYTES];
@@ -109,7 +109,7 @@ fn run(
         super::super::settings::Sm2::DEFAULT,
         &RP,
         key,
-        &mut Platform::<canokey_ports::BackendTypes<_, _, _, _>> {
+        &mut Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
             storage,
             crypto,
             device: &mut device,
@@ -292,7 +292,7 @@ fn list_selection_authenticates_every_tag_and_checks_only_scalar_seeds() {
                 super::super::settings::Sm2::DEFAULT,
                 &RP,
                 &mut key,
-                &mut Platform::<canokey_ports::BackendTypes<_, _, _, _>> {
+                &mut Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
                     crypto: &mut crypto,
                     storage: &mut Backend::default(),
                     device: &mut Backend::default(),

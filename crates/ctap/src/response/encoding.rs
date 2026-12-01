@@ -13,8 +13,8 @@ pub fn public_key_text() -> &'static [u8] {
 pub mod cose {
     pub const ES256: i32 = -7;
     pub const EDDSA: i32 = -8;
-    pub const MLDSA65: i32 = canokey_ports::mldsa::DSA65.cose;
-    pub const MLDSA44: i32 = canokey_ports::mldsa::DSA44.cose;
+    pub const MLDSA65: i32 = canokey_platform_api::mldsa::DSA65.cose;
+    pub const MLDSA44: i32 = canokey_platform_api::mldsa::DSA44.cose;
     pub const CRV: i8 = -1;
     pub const X: i8 = -2;
     pub const Y: i8 = -3;
@@ -146,15 +146,15 @@ pub fn ed25519(e: &mut Encoder<&mut [u8]>, public: &[u8]) -> Result<(), EncodeEr
 #[inline(always)]
 pub fn mldsa_header(algorithm: u8) -> Result<&'static [u8], EncodeError> {
     match algorithm {
-        canokey_ports::alg::MLDSA65 => Ok(COSE_MLDSA65),
-        canokey_ports::alg::MLDSA44 => Ok(COSE_MLDSA44),
+        canokey_platform_api::alg::MLDSA65 => Ok(COSE_MLDSA65),
+        canokey_platform_api::alg::MLDSA44 => Ok(COSE_MLDSA44),
         _ => Err(EncodeError),
     }
 }
 /// AKP public-key byte string header; the owner may stream its body afterwards.
 #[inline(always)]
 pub fn mldsa_public_header(e: &mut Encoder<&mut [u8]>, algorithm: u8) -> Result<(), EncodeError> {
-    let params = canokey_ports::mldsa::parameters(algorithm).ok_or(EncodeError)?;
+    let params = canokey_platform_api::mldsa::parameters(algorithm).ok_or(EncodeError)?;
     e.encoded(mldsa_header(algorithm)?)
         .bytes_len(params.public_bytes as u64);
     e.finish()

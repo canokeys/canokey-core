@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-// These traces link only the shared crate/ports, not either product runtime.
+// These traces link only the shared crate/platform API, not either product runtime.
 use canokey_ctap::presence::{DebouncedRequest, Error, Request, Sample};
-use canokey_ports::Device;
+use canokey_platform_api::Device;
 mod before_core {
     include!("fixtures/presence_core_52ee1ba6.rs");
 }
@@ -193,7 +193,7 @@ fn debounced_gesture_matches_fixed_product_reference_at_all_boundaries() {
 #[test]
 fn capability_only_device_needs_no_product_or_backing() {
     struct Disconnected;
-    impl canokey_ctap::ports::Presence for Disconnected {
+    impl canokey_ctap::platform_api::Presence for Disconnected {
         fn now(&mut self) -> u32 {
             panic!("contactless path must not read time")
         }

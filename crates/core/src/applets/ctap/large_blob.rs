@@ -2,10 +2,10 @@
 //! Authenticated durable upload, never generic request staging in Flash.
 use super::{Command, Key, Session, Status, crypto::equal, pin};
 use crate::{
-    ports::{DigestOperation, HashState, Platform, Record, StorageError},
+    platform_api::{DigestOperation, HashState, Platform, Record, StorageError},
     runtime::workspace::Workspace,
 };
-use canokey_ports::{Crypto as _, Device as _, Storage as _};
+use canokey_platform_api::{Crypto as _, Device as _, Storage as _};
 use canokey_protocol::cbor::{Encoder, Event};
 use core::num::{NonZeroU8, NonZeroU16};
 
@@ -86,7 +86,7 @@ impl Parser {
         self.decoder
             .consume(bytes, &mut |event, _| fields.event(event));
     }
-    pub(crate) fn clear(&mut self, memory: &(impl crate::ports::Memory + ?Sized)) {
+    pub(crate) fn clear(&mut self, memory: &(impl crate::platform_api::Memory + ?Sized)) {
         memory.wipe(&mut self.fields.params.bytes);
         memory.wipe(&mut self.fields.params.auth);
     }
@@ -241,13 +241,13 @@ impl Upload {
             next: 0,
             checksum: [0; 16],
             hash: HashState {
-                bytes: [0; crate::ports::HASH_STATE_BYTES],
+                bytes: [0; crate::platform_api::HASH_STATE_BYTES],
             },
         }
     }
 }
 impl Session {
-    pub(super) fn abort_blob(&mut self, p: &mut Platform<'_, impl crate::ports::Backends>) {
+    pub(super) fn abort_blob(&mut self, p: &mut Platform<'_, impl crate::platform_api::Backends>) {
         if self.upload.active {
             let _ = p
                 .crypto
@@ -261,7 +261,7 @@ impl Session {
         &mut self,
         params: &mut Parameters,
         w: &mut Workspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<usize, Status> {
         let result = self.large_blob_inner(params, w, p);
         // Offset validation precedes authentication and staging. Reject the
@@ -276,7 +276,7 @@ impl Session {
         &mut self,
         params: &mut Parameters,
         w: &mut Workspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<usize, Status> {
         let offset = usize::from(params.offset);
         let n = match params.operation {
@@ -413,15 +413,15 @@ impl Session {
     }
 }
 
-fn stage_status(error: crate::ports::StorageError) -> Status {
-    if error == crate::ports::StorageError::NoSpace {
+fn stage_status(error: crate::platform_api::StorageError) -> Status {
+    if error == crate::platform_api::StorageError::NoSpace {
         Status::LargeBlobFull
     } else {
         Status::Other
     }
 }
 
-fn processing(p: &mut Platform<'_, impl crate::ports::Backends>) {
+fn processing(p: &mut Platform<'_, impl crate::platform_api::Backends>) {
     if !p.device.contactless() {
         p.device.keepalive(false);
         // Match C's best-effort KEEPALIVE point after validation. The transport
@@ -473,10 +473,10 @@ mod tests {
         session.upload.active = true;
         session.upload.length = 17;
         session.upload.next = 3;
-        let memory = canokey_ports::default_memory();
+        let memory = canokey_platform_api::default_memory();
         let mut backing = SessionWorkspace::new();
         let mut workspace = backing.classic_with(&memory);
-        let mut p = Platform::<canokey_ports::BackendTypes<_, _, _, _>> {
+        let mut p = Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
             storage: &mut storage,
             crypto: &mut Records::default(),
             device: &mut Records::default(),
@@ -494,7 +494,7 @@ mod tests {
 
 #[test]
 fn budget_rejection_maps_to_large_blob_full() {
-    use crate::ports::StorageError;
+    use crate::platform_api::StorageError;
     assert_eq!(stage_status(StorageError::NoSpace) as u8, 0x18);
     assert_eq!(stage_status(StorageError::Uncertain), Status::Other);
 }

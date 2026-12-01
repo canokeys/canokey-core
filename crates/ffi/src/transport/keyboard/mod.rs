@@ -3,13 +3,13 @@
 use self::io::{
     ck_keyboard_io_configured, ck_keyboard_io_epoch, ck_keyboard_io_idle, ck_keyboard_io_send,
 };
-use crate::composition::{Provider, core as core_ops};
+use crate::entry::{Provider, core as core_ops};
 use crate::sys::ck_platform_now;
 use crate::sys::ck_platform_touched;
 use crate::transport::ccid::ck_ccid_scratch_busy;
 #[cfg(feature = "ctap")]
 use crate::transport::hid::link::ck_hid_busy;
-use canokey_rust_core::runtime::keyboard::Keyboard;
+use canokey_core::runtime::keyboard::Keyboard;
 static mut KEYBOARD: Keyboard = Keyboard::new();
 static mut REPORT: [u8; 8] = [0; 8];
 static mut EPOCH: u32 = 0;

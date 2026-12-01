@@ -15,13 +15,13 @@ const FIDO_EXTENDED: [u8; 11] = [
     0x03, 0x80, 0x10, 0x00, 0x00, 0x00, 0x00, 0x01, 0x04, 0x00, 0x00,
 ];
 struct Stage {
-    bytes: [u8; canokey_rust_core::config::CTAP_MAX_REQUEST],
+    bytes: [u8; canokey_core::config::CTAP_MAX_REQUEST],
     held: bool,
     writes: usize,
     closes: usize,
 }
 static mut STAGE: Stage = Stage {
-    bytes: [0; canokey_rust_core::config::CTAP_MAX_REQUEST],
+    bytes: [0; canokey_core::config::CTAP_MAX_REQUEST],
     held: false,
     writes: 0,
     closes: 0,
@@ -124,7 +124,7 @@ pub(super) unsafe fn dispatch<P: Provider>(request: &mut Request, buffer: *mut u
             // SAFETY: The transport fixture serializes this call and owns the fake controller state.
             let length = unsafe {
                 ck_core_exchange(
-                    canokey_rust_core::runtime::owners::OWNER_NFC,
+                    canokey_core::runtime::owners::OWNER_NFC,
                     pointer,
                     input.len(),
                     buffer,
@@ -291,7 +291,7 @@ pub(crate) unsafe fn ck_core_exchange(
     capacity: usize,
 ) -> i32 {
     assert_eq!(controller().masked, 0);
-    assert_eq!(owner, canokey_rust_core::runtime::owners::OWNER_NFC);
+    assert_eq!(owner, canokey_core::runtime::owners::OWNER_NFC);
     assert_eq!(out, crate::transport::ccid::ck_ccid_response_buffer());
     assert_eq!(capacity, apdu::SHORT_REPLY_BYTES);
     controller().calls += 1;

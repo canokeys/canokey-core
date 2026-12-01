@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! CTAP command bytes and request capacities derived from product policy.
-use crate::ports::RequestLimits;
+use crate::platform_api::RequestLimits;
 use core::marker::PhantomData;
 
 /// Conservative wire-byte budget per stored public-key algorithm. A minimal

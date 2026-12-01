@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
-use canokey_protocol::{apdu, response::StatusWord as Sw};
-use canokey_rust_core::runtime::nfc::{
+use canokey_core::runtime::nfc::{
     Event, Link,
     request::{Backend, Rejection, Request},
 };
+use canokey_protocol::{apdu, response::StatusWord as Sw};
 
 struct Stage {
     data: Vec<u8>,

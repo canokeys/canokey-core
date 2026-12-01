@@ -6,7 +6,7 @@ use canokey_ctap::{
     response::encoding::{EncodeError, Encoder},
     streaming::{Mode, reply},
 };
-use canokey_ports::{alg, mldsa};
+use canokey_platform_api::{alg, mldsa};
 
 // Encode complete CTAP/COSE maps independently of the framing helpers, including
 // generated key bytes. This oracle checks the insertion point, not just tokens.

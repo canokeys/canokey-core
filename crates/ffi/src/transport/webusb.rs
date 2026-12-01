@@ -6,9 +6,9 @@
 //! source or command chain when a new SETUP aborts a partial control transfer.
 //! A single 16-byte FIFO mailbox holds a data-stage OUT packet received after
 //! SETUP admission but before the main loop accepts the command.
-use crate::composition::Provider;
+use crate::entry::Provider;
 #[cfg(not(test))]
-use crate::composition::core::{can_preempt, reset as ck_core_reset};
+use crate::entry::core::{can_preempt, reset as ck_core_reset};
 use crate::sys::ck_platform_now;
 #[cfg(not(test))]
 use crate::transport::ccid::ck_ccid_idle;
@@ -19,9 +19,9 @@ use crate::transport::usb::tests::ck_hid_busy;
 #[cfg(test)]
 use crate::transport::usb::tests::{can_preempt, ck_ccid_idle};
 use crate::transport::usb_locked;
+use canokey_core::runtime::owners::OWNER_WEBUSB;
+use canokey_core::runtime::webusb::{RESPONSE_LIMIT, Request, Transport};
 use canokey_protocol::usb::Setup;
-use canokey_rust_core::runtime::owners::OWNER_WEBUSB;
-use canokey_rust_core::runtime::webusb::{RESPONSE_LIMIT, Request, Transport};
 // Shared by EP0 IRQ and the main loop under the USB mask. Core runs with the
 // mask released and without a borrow of this structure.
 struct WebUsbState {
@@ -121,8 +121,8 @@ pub unsafe fn abort_control() {
         if WEBUSB.waiting
             || matches!(
                 (&*core::ptr::addr_of!(WEBUSB.transport)).status(),
-                canokey_rust_core::runtime::webusb::STATUS_SENDING
-                    | canokey_rust_core::runtime::webusb::STATUS_RECEIVING
+                canokey_core::runtime::webusb::STATUS_SENDING
+                    | canokey_core::runtime::webusb::STATUS_RECEIVING
             )
         {
             // Hardware has quiesced EP0. No Core input was published before
@@ -376,9 +376,7 @@ unsafe fn begin_frame<P: Provider>(
 ) -> Result<(), canokey_protocol::response::StatusWord> {
     // SAFETY: The serialized main loop owns the WebUSB session; each mailbox access keeps its USB mask.
     unsafe {
-        crate::composition::core::with_core::<P, _>(|core, p| {
-            core.begin_frame(OWNER_WEBUSB, length, p)
-        })
+        crate::entry::core::with_core::<P, _>(|core, p| core.begin_frame(OWNER_WEBUSB, length, p))
     }
 }
 #[cfg(not(test))]
@@ -386,7 +384,7 @@ unsafe fn feed_frame<P: Provider>(
     bytes: &[u8],
 ) -> Result<(), canokey_protocol::response::StatusWord> {
     // SAFETY: The serialized main loop owns the WebUSB session; each mailbox access keeps its USB mask.
-    unsafe { crate::composition::core::with_core::<P, _>(|core, p| core.feed_frame(bytes, p)) }
+    unsafe { crate::entry::core::with_core::<P, _>(|core, p| core.feed_frame(bytes, p)) }
 }
 #[cfg(not(test))]
 unsafe fn finish_frame<P: Provider>(
@@ -396,10 +394,10 @@ unsafe fn finish_frame<P: Provider>(
 ) -> i32 {
     // SAFETY: The serialized main loop owns the WebUSB session; each mailbox access keeps its USB mask.
     unsafe {
-        crate::composition::core::with_core::<P, _>(|core, p| {
+        crate::entry::core::with_core::<P, _>(|core, p| {
             let reply = if let Some(sw) = error {
                 core.abort_request(OWNER_WEBUSB, p);
-                canokey_rust_core::runtime::engine::Reply::Status(sw)
+                canokey_core::runtime::engine::Reply::Status(sw)
             } else {
                 core.end_frame(p)
             };

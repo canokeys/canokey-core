@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #![cfg(feature = "streaming")]
 use canokey_ctap::streaming::{FRAMING_BYTES, Framing, Mode, Pending, Profile, Stream};
-use canokey_ports::canokey::Record;
-use canokey_ports::{
+use canokey_platform_api::canokey::Record;
+use canokey_platform_api::{
     BackendTypes, Crypto, CryptoError, CryptoScratch, Device, DigestOperation as Hash, HashState,
     Memory, Platform, Storage, StorageError, StreamOperation as Op, mldsa,
 };

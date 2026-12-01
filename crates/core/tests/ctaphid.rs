@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 #![cfg(feature = "ctap")]
+use canokey_core::runtime::ctaphid::{Scratch, Transport};
 use canokey_protocol::ctaphid::{self as wire, Error};
-use canokey_rust_core::runtime::ctaphid::{Scratch, Transport};
 mod support;
 
-type Memory = ProfileMemory<canokey_rust_core::config::CanoKeyLimits>;
+type Memory = ProfileMemory<canokey_core::config::CanoKeyLimits>;
 
 #[derive(Default)]
 struct ProfileMemory<L> {
@@ -21,10 +21,10 @@ struct ProfileMemory<L> {
     response_length: Option<usize>,
     response_failure: bool,
     response_closes: usize,
-    request: Option<canokey_rust_core::applets::ctap::Request>,
-    message: Option<canokey_rust_core::applets::ctap::message::MessageParser>,
+    request: Option<canokey_core::applets::ctap::Request>,
+    message: Option<canokey_core::applets::ctap::message::MessageParser>,
 }
-impl<L: canokey_ports::RequestLimits> Scratch for ProfileMemory<L> {
+impl<L: canokey_platform_api::RequestLimits> Scratch for ProfileMemory<L> {
     type Limits = L;
     fn capacity(&self) -> usize {
         3072
@@ -65,10 +65,11 @@ impl<L: canokey_ports::RequestLimits> Scratch for ProfileMemory<L> {
     }
     fn begin_request(&mut self, message_length: Option<usize>) {
         if let Some(length) = message_length {
-            self.message =
-                Some(canokey_rust_core::applets::ctap::message::MessageParser::new(length));
+            self.message = Some(canokey_core::applets::ctap::message::MessageParser::new(
+                length,
+            ));
         } else {
-            self.request = Some(canokey_rust_core::applets::ctap::Request::new());
+            self.request = Some(canokey_core::applets::ctap::Request::new());
         }
     }
     fn consume_request(&mut self, bytes: &[u8]) {
@@ -362,8 +363,8 @@ fn cancel_during_unknown_value_rx_is_sequence_error_before_parser_entry() {
 
 #[test]
 fn apdu_input_abort_preserves_response_backing() {
+    use canokey_core::runtime::{engine::Dispatch, registry::Registry};
     use canokey_protocol::apdu::Header;
-    use canokey_rust_core::runtime::{engine::Dispatch, registry::Registry};
     let mut ctap = Registry::new();
     support::with_platform(&mut support::Backend::default(), |p| {
         ctap.select(
@@ -419,7 +420,7 @@ fn msg_apdu_status_and_source_release() {
 
 #[test]
 fn polling_presence_is_fresh_single_use_and_expires() {
-    use canokey_rust_core::runtime::Polling;
+    use canokey_core::runtime::Polling;
     let mut touch = Polling::new();
     touch.sample(true, 0); // A preexisting hold must first be released.
     touch.sample(false, 10);
@@ -442,7 +443,7 @@ fn polling_presence_is_fresh_single_use_and_expires() {
 
 #[test]
 fn polling_prompt_deadlines_survive_repeated_requests_and_clock_wrap() {
-    use canokey_rust_core::runtime::Polling;
+    use canokey_core::runtime::Polling;
     // Presence flashes every 100 ms for 2 s; wink every 50 ms for 1 s.
     const PRESENCE_INTERVAL_MS: u32 = 100;
     const PRESENCE_DURATION_MS: u32 = 2_000;
@@ -481,7 +482,7 @@ fn polling_prompt_deadlines_survive_repeated_requests_and_clock_wrap() {
     }
 }
 
-impl<L: canokey_ports::RequestLimits> ProfileMemory<L> {
+impl<L: canokey_platform_api::RequestLimits> ProfileMemory<L> {
     fn override_response(&mut self) -> Option<usize> {
         let length = self.response_length?;
         self.response = (0..length.min(wire::MAX_MESSAGE))
@@ -492,10 +493,7 @@ impl<L: canokey_ports::RequestLimits> ProfileMemory<L> {
     fn execute(
         &mut self,
         _cid: u32,
-        command: Result<
-            canokey_rust_core::applets::ctap::Command,
-            canokey_rust_core::applets::ctap::Status,
-        >,
+        command: Result<canokey_core::applets::ctap::Command, canokey_core::applets::ctap::Status>,
     ) -> usize {
         assert!(
             !self.leased,
@@ -504,13 +502,13 @@ impl<L: canokey_ports::RequestLimits> ProfileMemory<L> {
         if let Some(length) = self.override_response() {
             return length;
         }
-        self.response = support::execute(&mut canokey_rust_core::Core::new(), command);
+        self.response = support::execute(&mut canokey_core::Core::new(), command);
         self.response.len()
     }
     fn execute_message(
         &mut self,
         _: u32,
-        command: canokey_rust_core::applets::ctap::message::Message,
+        command: canokey_core::applets::ctap::message::Message,
     ) -> usize {
         assert!(
             !self.leased,
@@ -520,7 +518,7 @@ impl<L: canokey_ports::RequestLimits> ProfileMemory<L> {
             return length;
         }
         self.response = support::with_platform(&mut support::Backend::default(), |p| {
-            let mut core = canokey_rust_core::Core::new();
+            let mut core = canokey_core::Core::new();
             let n = core.execute_ctap_message(command, p);
             let mut out = vec![0; n];
             core.read_ctap(0, &mut out, p).unwrap();
@@ -661,9 +659,9 @@ fn total_message_limit_applies_before_staging_for_all_commands() {
     let mut mem = Memory::default();
     let mut out = [0; 64];
     for (command, length) in [
-        (wire::PING, canokey_rust_core::config::CTAP_MAX_REQUEST + 1),
-        (wire::CBOR, canokey_rust_core::config::CTAP_MAX_REQUEST + 1),
-        (wire::MSG, canokey_rust_core::config::CTAP_MAX_REQUEST + 1),
+        (wire::PING, canokey_core::config::CTAP_MAX_REQUEST + 1),
+        (wire::CBOR, canokey_core::config::CTAP_MAX_REQUEST + 1),
+        (wire::MSG, canokey_core::config::CTAP_MAX_REQUEST + 1),
     ] {
         assert!(hid.receive(&initial(1, command, length, &[]), 0, &mut out, &mut mem));
         assert_eq!(&out[4..8], &[wire::ERROR, 0, 1, Error::Length as u8]);
@@ -673,7 +671,7 @@ fn total_message_limit_applies_before_staging_for_all_commands() {
 
 #[derive(Default)]
 struct LargeRequests;
-impl canokey_ports::RequestLimits for LargeRequests {
+impl canokey_platform_api::RequestLimits for LargeRequests {
     const CTAP_REQUEST_MAX_BYTES: usize = 2048;
     const NATIVE_MSG_MAX_BYTES: usize = 1536;
 }

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! In-process Rust applet fixture for the independent Python protocol oracles.
 #[cfg(feature = "ctap")]
-use canokey_ports::Device;
-use canokey_ports::{Storage, canokey::Record};
+use canokey_platform_api::Device;
+use canokey_platform_api::{Storage, canokey::Record};
 use canokey_test_card::Card;
 use std::io::{self, BufRead, Write};
 const APDU_BYTES: usize = 512;

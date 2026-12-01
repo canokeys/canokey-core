@@ -30,7 +30,7 @@ CROSS_APPLET_PROFILES = {
 def check(name, features):
     print(f"Checking {name}: {','.join(features)}", flush=True)
     subprocess.run(
-        ["cargo", "check", "-p", "canokey-rust-ffi", "--no-default-features",
+        ["cargo", "check", "-p", "canokey-ffi", "--no-default-features",
          "--features", ",".join(features)], cwd=ROOT, check=True,
     )
 

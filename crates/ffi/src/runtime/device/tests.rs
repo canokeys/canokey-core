@@ -185,10 +185,10 @@ pub(crate) mod hal {
 pub(crate) mod abi {
     pub(crate) mod core {
         use super::super::*;
-        pub(crate) fn boot_flags<P>() -> Result<u32, canokey_ports::StorageError> {
+        pub(crate) fn boot_flags<P>() -> Result<u32, canokey_platform_api::StorageError> {
             let b = board();
             if b.scenario == 4 {
-                Err(canokey_ports::StorageError::Unavailable)
+                Err(canokey_platform_api::StorageError::Unavailable)
             } else {
                 Ok(b.flags)
             }
@@ -205,7 +205,7 @@ pub(crate) mod abi {
             0
         }
         #[cfg(feature = "storage")]
-        pub(crate) fn mark_initialized<P>() -> Result<(), canokey_ports::StorageError> {
+        pub(crate) fn mark_initialized<P>() -> Result<(), canokey_platform_api::StorageError> {
             let mut b = board();
             assert_eq!(b.formatted, 1);
             assert_eq!(b.installed, 1);

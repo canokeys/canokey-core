@@ -11,7 +11,7 @@ use crate::applets::pass::service::Pass;
 #[cfg(feature = "piv")]
 use crate::applets::piv::Piv;
 #[cfg(any(feature = "openpgp", feature = "piv"))]
-use canokey_ports::Device as _;
+use canokey_platform_api::Device as _;
 use canokey_protocol::{apdu::Header, response::StatusWord as Sw};
 
 #[cfg(any(feature = "admin", feature = "oath"))]
@@ -113,7 +113,7 @@ macro_rules! applets {
         }
 
         impl Selected {
-            fn enabled(self, $io: &mut Platform<'_, impl crate::ports::Backends>) -> bool {
+            fn enabled(self, $io: &mut Platform<'_, impl crate::platform_api::Backends>) -> bool {
                 use super::config as $config;
                 let mask = match self {
                     $($(#[$gate] Self::$variant => $mask,)?)*
@@ -279,7 +279,7 @@ macro_rules! applets {
         impl RegistryView<'_> {
             #[cfg_attr(not(has_applet), allow(unused_variables))]
             #[inline(never)]
-            fn reset_sessions(&mut $this, $platform: &mut Platform<'_, impl crate::ports::Backends>) {
+            fn reset_sessions(&mut $this, $platform: &mut Platform<'_, impl crate::platform_api::Backends>) {
                 $($(#[$gate] { $reset_owned; })?)*
                 // Release native handles before erasing backing bytes.
                 #[cfg(classic_presence)]
@@ -298,7 +298,7 @@ macro_rules! applets {
             #[inline(never)]
             fn install(
                 &mut $this,
-                $platform: &mut Platform<'_, impl crate::ports::Backends>,
+                $platform: &mut Platform<'_, impl crate::platform_api::Backends>,
             ) -> Result<(), Sw> {
                 $($(#[$gate] $install_first?;)?)*
                 $($(#[$gate] $install?;)?)*
@@ -306,7 +306,7 @@ macro_rules! applets {
             }
 
             #[inline(never)]
-            fn reset(&mut $this, $io: &mut Platform<'_, impl crate::ports::Backends>) {
+            fn reset(&mut $this, $io: &mut Platform<'_, impl crate::platform_api::Backends>) {
                 #[cfg(feature = "pass")]
                 $this.output.inhibit(true, $io.memory);
                 $this.reset_sessions($io);
@@ -318,7 +318,7 @@ macro_rules! applets {
                 &mut $this,
                 aid: &[u8],
                 $transport: canokey_protocol::apdu::Transport,
-                $io: &mut Platform<'_, impl crate::ports::Backends>,
+                $io: &mut Platform<'_, impl crate::platform_api::Backends>,
             ) -> Result<u32, Sw> {
                 let next = Selected::from_aid(aid, $transport).ok_or(Sw::FILE_NOT_FOUND)?;
                 if !next.enabled($io) {
@@ -360,7 +360,7 @@ macro_rules! applets {
                 allow(unused_variables)
             )]
             #[inline(never)]
-            fn abort_command(&mut $this, $platform: &mut Platform<'_, impl crate::ports::Backends>) {
+            fn abort_command(&mut $this, $platform: &mut Platform<'_, impl crate::platform_api::Backends>) {
                 dispatch_applet!(
                     &mut $this.applet, AppletState::None => ();
                     $($(#[$gate] AppletState::$variant $(($abort_binding))? => $abort_command,)?)*
@@ -375,7 +375,7 @@ macro_rules! applets {
                     allow(unused_variables)
                 )]
                 $header: Header,
-                $platform: &mut Platform<'_, impl crate::ports::Backends>,
+                $platform: &mut Platform<'_, impl crate::platform_api::Backends>,
             ) -> Result<(), Sw> {
                 if !$this.applet.selected().enabled($platform) {
                     $this.reset_sessions($platform);
@@ -401,7 +401,7 @@ macro_rules! applets {
                     )),
                     allow(unused_variables)
                 )]
-                $platform: &mut Platform<'_, impl crate::ports::Backends>,
+                $platform: &mut Platform<'_, impl crate::platform_api::Backends>,
             ) -> Result<(), Sw> {
                 dispatch_applet!(
                     &mut $this.applet, AppletState::None => Err(Sw::FILE_NOT_FOUND);
@@ -414,7 +414,7 @@ macro_rules! applets {
             fn end_frame(
                 &mut $this,
                 $last: bool,
-                $platform: &mut Platform<'_, impl crate::ports::Backends>,
+                $platform: &mut Platform<'_, impl crate::platform_api::Backends>,
             ) -> Result<(), Sw> {
                 dispatch_applet!(
                     &mut $this.applet, _ => Ok(());
@@ -438,7 +438,7 @@ macro_rules! applets {
                 $le: u32,
                 #[cfg_attr(not(has_applet), allow(unused_variables))] $platform: &mut Platform<
                     '_,
-                    impl crate::ports::Backends,
+                    impl crate::platform_api::Backends,
                 >,
             ) -> Result<(u32, Sw), Sw> {
                 dispatch_applet!(
@@ -458,7 +458,7 @@ macro_rules! applets {
                     not(any(crypto_applet, feature = "admin", feature = "ndef")),
                     allow(unused_variables)
                 )]
-                $platform: &mut Platform<'_, impl crate::ports::Backends>,
+                $platform: &mut Platform<'_, impl crate::platform_api::Backends>,
             ) -> Result<usize, Sw> {
                 dispatch_applet!(
                     &mut $this.applet, AppletState::None => Err(Sw::COMMAND_NOT_ALLOWED);
@@ -471,7 +471,7 @@ macro_rules! applets {
                 allow(unused_variables)
             )]
             #[inline(never)]
-            fn close_response(&mut $this, $platform: &mut Platform<'_, impl crate::ports::Backends>) {
+            fn close_response(&mut $this, $platform: &mut Platform<'_, impl crate::platform_api::Backends>) {
                 dispatch_applet!(
                     &mut $this.applet, AppletState::None => ();
                     $($(#[$gate] AppletState::$variant $(($close_binding))? => $close_response,)?)*
@@ -480,7 +480,7 @@ macro_rules! applets {
 
             #[cfg(feature = "pass")]
             #[inline(never)]
-            fn eject(&mut $this, $io: &mut Platform<'_, impl crate::ports::Backends>) -> Result<(), Sw> {
+            fn eject(&mut $this, $io: &mut Platform<'_, impl crate::platform_api::Backends>) -> Result<(), Sw> {
                 $this.output.eject($io.memory);
                 Ok(())
             }
@@ -493,7 +493,7 @@ macro_rules! applets {
                 now: u32,
                 ready: bool,
                 inhibit: bool,
-                $io: &mut Platform<'_, impl crate::ports::Backends>,
+                $io: &mut Platform<'_, impl crate::platform_api::Backends>,
             ) -> Option<u8> {
                 #[cfg_attr(not(presence_applet), allow(unused_mut))]
                 let mut presence = false;
@@ -765,7 +765,7 @@ impl Registry {
     pub fn begin_hid_request(
         &mut self,
         message_length: Option<usize>,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) {
         use super::workspace::SessionWorkspace;
         self.ctap.close(&mut self.workspace, p);
@@ -788,14 +788,14 @@ impl Registry {
     #[inline(never)]
     pub fn finish_hid_request(
         &mut self,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> usize {
         self.ctap.finish_hid(&mut self.workspace, p)
     }
     pub fn execute_ctap(
         &mut self,
         command: Result<ctap::Command, ctap::Status>,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> usize {
         let mut command = command;
         self.ctap.execute(&mut command, &mut self.workspace, p)
@@ -803,7 +803,7 @@ impl Registry {
     pub fn execute_ctap_message(
         &mut self,
         command: ctap::message::Message,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> usize {
         self.ctap
             .execute_message(&mut { command }, &mut self.workspace, p)
@@ -812,16 +812,16 @@ impl Registry {
         &mut self,
         offset: usize,
         out: &mut [u8],
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Sw> {
         self.ctap.read(offset, out, &mut self.workspace, p)
     }
-    pub fn resume_ctap(&mut self, p: &mut Platform<'_, impl crate::ports::Backends>) {
+    pub fn resume_ctap(&mut self, p: &mut Platform<'_, impl crate::platform_api::Backends>) {
         if !self.ctap.pending_message() {
             self.close_ctap(p);
         }
     }
-    pub fn complete_ctap(&mut self, p: &mut Platform<'_, impl crate::ports::Backends>) {
+    pub fn complete_ctap(&mut self, p: &mut Platform<'_, impl crate::platform_api::Backends>) {
         if !self.ctap.complete_message() {
             self.close_ctap(p);
         }
@@ -829,11 +829,11 @@ impl Registry {
     pub fn continue_ctap_message(
         &mut self,
         bytes: &[u8],
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Option<usize> {
         self.ctap.continue_message(bytes, &mut self.workspace, p)
     }
-    pub fn close_ctap(&mut self, p: &mut Platform<'_, impl crate::ports::Backends>) {
+    pub fn close_ctap(&mut self, p: &mut Platform<'_, impl crate::platform_api::Backends>) {
         self.ctap.close(&mut self.workspace, p);
         self.workspace.classic_with(p.memory).clear(p.memory);
     }
@@ -845,7 +845,7 @@ impl Registry {
         &self,
         index: u8,
         out: &mut [u8],
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<usize, Sw> {
         if !super::config::enabled(p.storage, super::config::PASS) {
             return Ok(0);
@@ -860,7 +860,7 @@ impl Registry {
         index: u8,
         input: &[u8],
         out: &mut [u8; 20],
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Sw> {
         self.pass
             .challenge(index, input, out, p)
@@ -868,7 +868,7 @@ impl Registry {
     }
 }
 
-impl<B: crate::ports::Backends> canokey_transport_runtime::engine::Dispatch<Platform<'_, B>>
+impl<B: crate::platform_api::Backends> canokey_transport::engine::Dispatch<Platform<'_, B>>
     for Registry
 {
     #[cfg(feature = "ctap")]
@@ -972,7 +972,7 @@ impl<B: crate::ports::Backends> canokey_transport_runtime::engine::Dispatch<Plat
         self.view().sample_output(pressed, now, ready, inhibit, p)
     }
     fn wipe(&mut self, bytes: &mut [u8], p: &mut Platform<'_, B>) {
-        canokey_ports::Memory::wipe(p.memory, bytes);
+        canokey_platform_api::Memory::wipe(p.memory, bytes);
     }
 
     fn installed(&mut self, p: &mut Platform<'_, B>) {

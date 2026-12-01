@@ -457,7 +457,7 @@ USB/RF lifecycle resets close request/response leases and invalidate stale work.
 The host wire tests cover the APDU boundaries described here. Physical RF
 acceptance remains open.
 
-During initial USB enumeration, `composition::usb::service` consumes deferred
+During initial USB enumeration, `entry::usb::service` consumes deferred
 CCID/HID/WebUSB reset events on the serialized main loop. It closes leases and
 revokes stale authorization without dispatching queued application commands.
 Normal transport polls share those reset handlers after boot self-checks.
@@ -516,7 +516,7 @@ Run `ctest --test-dir <host-build> -R '^hid-core$' --output-on-failure`. Coverag
 includes long echo, source-backed clientPIN crypto, GetInfo streaming, sequence
 errors/timeouts with scratch cleanup, execution busy/keepalive/cancel, same-CID
 INIT and disconnect response suppression. This is not USB controller, durable
-storage or physical interoperability acceptance. The [Rust UDP virtual card](../../crates/host/README.md) uses these same production
+storage or physical interoperability acceptance. The [Rust UDP virtual card](../../crates/virtual-card/README.md) uses these same production
 runtime with durable host records and runtime error injection. PC/SC and Rust
 libfuzzer-sys entrypoints have separate acceptance suites.
 

@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "canokey-platform-api"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+[features]
+device-runtime = []
+nfc = []
+ndef = ["storage-staging"]
+dynamic-backend = []
+default = []
+static-backend = []
+storage = []
+storage-staging = ["storage"]
+platform-device = []
+platform-serial = []
+platform-hmac = []
+platform-key = []
+platform-random = []
+platform-mac = ["platform-random"]
+platform-stream = []
+platform-stage = []
+admin = ["storage", "platform-device"]
+ctap = ["storage-staging", "platform-device", "platform-serial", "platform-mac", "platform-stream", "platform-key", "platform-stage"]
+openpgp = ["storage-staging", "platform-device", "platform-serial", "platform-random", "platform-key"]
+piv = ["storage-staging", "platform-device", "platform-serial", "platform-random", "platform-stream", "platform-key", "platform-stage"]
+pass = ["storage", "platform-device", "platform-hmac"]
+oath = ["storage-staging", "platform-device", "platform-serial", "platform-mac"]
+
+[lints]
+workspace = true

@@ -6,19 +6,19 @@ edition = "2024"
 license = "Apache-2.0"
 publish = false
 [dependencies]
-canokey-ports = { path = "../ports", default-features = false }
+canokey-platform-api = { path = "../platform-api", default-features = false }
 [features]
 default = []
-platform-hmac = ["canokey-ports/platform-hmac"]
-platform-key = ["canokey-ports/platform-key"]
+platform-hmac = ["canokey-platform-api/platform-hmac"]
+platform-key = ["canokey-platform-api/platform-key"]
 platform-rsa = ["platform-key"]
 platform-x25519 = ["platform-key"]
 stack-report = []
-platform-random = ["canokey-ports/platform-random"]
-platform-mac = ["platform-random", "canokey-ports/platform-mac"]
-platform-stream = ["canokey-ports/platform-stream"]
-ctap = ["platform-mac", "platform-stream", "platform-key", "canokey-ports/ctap"]
-piv = ["platform-random", "platform-stream", "platform-rsa", "platform-x25519", "canokey-ports/piv"]
+platform-random = ["canokey-platform-api/platform-random"]
+platform-mac = ["platform-random", "canokey-platform-api/platform-mac"]
+platform-stream = ["canokey-platform-api/platform-stream"]
+ctap = ["platform-mac", "platform-stream", "platform-key", "canokey-platform-api/ctap"]
+piv = ["platform-random", "platform-stream", "platform-rsa", "platform-x25519", "canokey-platform-api/piv"]
 [lints]
 workspace = true
 

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Normal service flows. OpenSSL supplies real host HMAC primitives; no device
 //! or legacy applet is used and no boundary/fault/fuzz campaign is run.
-use canokey_rust_core::applets::oath::{
+use canokey_core::applets::oath::{
     Algorithm, Crypto, Error, auth, codec,
     credential::{Credential, Kind, Properties},
     service::{self, CredentialId, Presence, Repository},

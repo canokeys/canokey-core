@@ -2,10 +2,10 @@
 //! CTAP1 APDUs. Inputs are owned before presence, storage or crypto runs.
 use super::{Response, Session, credential, pin};
 use crate::{
-    ports::{KeyOperation, Platform, alg},
+    platform_api::{KeyOperation, Platform, alg},
     runtime::workspace::Workspace,
 };
-use canokey_ports::{Crypto as _, Memory as _};
+use canokey_platform_api::{Crypto as _, Memory as _};
 use canokey_protocol::{apdu::Header, der::der_signature, response::StatusWord as Sw};
 
 const REGISTER: u8 = canokey_protocol::apdu::U2F_REGISTER;
@@ -36,7 +36,7 @@ impl Request {
         }
         self.length = self.length.saturating_add(bytes.len());
     }
-    pub(crate) fn clear(&mut self, memory: &(impl crate::ports::Memory + ?Sized)) {
+    pub(crate) fn clear(&mut self, memory: &(impl crate::platform_api::Memory + ?Sized)) {
         memory.wipe(&mut self.data);
         self.length = 0;
         self.header = Header {
@@ -53,7 +53,7 @@ impl Session {
         &mut self,
         request: &Request,
         w: &mut Workspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<Response, Sw> {
         self.assertion.remaining = 0;
         self.assertion.hmac.clear(p.memory);
@@ -70,7 +70,7 @@ impl Session {
         &mut self,
         r: &Request,
         w: &mut Workspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<Response, Sw> {
         if r.header.cla != 0 {
             return Err(Sw::CLA_NOT_SUPPORTED);
@@ -144,11 +144,11 @@ impl Session {
             w.input[33..65].copy_from_slice(&r.data[..32]);
             w.input[65..65 + id.len()].copy_from_slice(&id);
             let public = 65 + id.len();
-            w.input[public] = crate::ports::EC_POINT_UNCOMPRESSED;
+            w.input[public] = crate::platform_api::EC_POINT_UNCOMPRESSED;
             w.input[public + 1..public + 65].copy_from_slice(&w.output[2..66]);
             // Registration response prefix is independent of the signed byte order.
             w.output[0] = REGISTRATION_RESERVED;
-            w.output[1] = crate::ports::EC_POINT_UNCOMPRESSED;
+            w.output[1] = crate::platform_api::EC_POINT_UNCOMPRESSED;
             w.output[66] = id.len() as u8;
             w.output[67..67 + id.len()].copy_from_slice(&id);
             p.memory.wipe(&mut w.key.bytes);

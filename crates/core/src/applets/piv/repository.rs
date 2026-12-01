@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::wire::{key_tag, limits, object_tag, policy, slot, wire_alg};
 use crate::mechanisms::key_storage;
-use crate::ports::alg;
+use crate::platform_api::alg;
 use crate::{
     Platform,
-    ports::{Record, StorageError},
+    platform_api::{Record, StorageError},
 };
-use canokey_ports::{Memory as _, Storage as _};
+use canokey_platform_api::{Memory as _, Storage as _};
 use canokey_protocol::response::StatusWord as Sw;
 pub const SLOTS: [u8; KEY_COUNT] = [
     slot::AUTHENTICATION,
@@ -81,7 +81,7 @@ const P521_BYTES: usize = 66;
 const RSA2048_COMPONENT_BYTES: usize = 128;
 const RSA3072_COMPONENT_BYTES: usize = 192;
 const RSA4096_COMPONENT_BYTES: usize = 256;
-const MLKEM_SEED_BYTES: usize = crate::ports::mlkem::SEED_BYTES;
+const MLKEM_SEED_BYTES: usize = crate::platform_api::mlkem::SEED_BYTES;
 pub const ALGORITHM: usize = META_VERSION + 1;
 pub const ORIGIN: usize = META_VERSION + 2;
 pub const PIN_POLICY: usize = META_VERSION + 3;
@@ -89,7 +89,7 @@ pub const TOUCH_POLICY: usize = META_VERSION + 4;
 pub const NAME_LENGTH: usize = META_VERSION + 5;
 const _: () = assert!(NAME_LENGTH + 1 == META);
 // Algorithm-mapping record: enable byte, then eleven wire IDs in the order of
-// EXTENSION_ALGORITHMS below. These values are APDU IDs, not ports::alg IDs.
+// EXTENSION_ALGORITHMS below. These values are APDU IDs, not platform_api::alg IDs.
 pub const CONFIG_BYTES: usize = 1 + EXTENSION_ALGORITHMS.len();
 pub const NO_ALGORITHM: u8 = 0xff; // Empty key slot has no selected algorithm.
 pub const DEFAULT_CONFIG: [u8; CONFIG_BYTES] = [
@@ -115,7 +115,7 @@ pub fn space(error: StorageError) -> Sw {
 pub fn slot(id: u8) -> Result<usize, Sw> {
     SLOTS.iter().position(|s| *s == id).ok_or(Sw::WRONG_P1P2)
 }
-// Private component size in bytes, indexed by ports::alg: EC scalar, one RSA
+// Private component size in bytes, indexed by platform_api::alg: EC scalar, one RSA
 // prime/CRT component (half the modulus width), or a persisted PQ seed.
 pub fn width(a: u8) -> usize {
     match a {
@@ -142,12 +142,13 @@ pub fn material(a: u8) -> usize {
     key_storage::length(rsa(a), width(a))
 }
 pub fn pq(a: u8) -> bool {
-    crate::ports::mldsa::parameters(a).is_some() || crate::ports::mlkem::parameters(a).is_some()
+    crate::platform_api::mldsa::parameters(a).is_some()
+        || crate::platform_api::mlkem::parameters(a).is_some()
 }
 pub fn public_bytes(a: u8) -> Option<usize> {
-    crate::ports::mldsa::parameters(a)
+    crate::platform_api::mldsa::parameters(a)
         .map(|p| p.public_bytes)
-        .or_else(|| crate::ports::mlkem::parameters(a).map(|p| p.public_bytes))
+        .or_else(|| crate::platform_api::mlkem::parameters(a).map(|p| p.public_bytes))
 }
 // Configuration bytes 1..11 assign wire IDs in this stable order.
 const EXTENSION_ALGORITHMS: [u8; 11] = [
@@ -215,7 +216,7 @@ pub fn config_valid(c: &[u8]) -> bool {
 /// buffer on targets whose ABI returns Result<[u8; META], Sw> indirectly.
 pub fn read_meta(
     id: usize,
-    p: &mut Platform<'_, impl crate::ports::Backends>,
+    p: &mut Platform<'_, impl crate::platform_api::Backends>,
     m: &mut [u8; META],
 ) -> Result<(), Sw> {
     m.fill(0);
@@ -284,8 +285,8 @@ pub fn footer(m: &[u8; META]) -> &[u8] {
 pub fn load(
     id: usize,
     m: &[u8; META],
-    key: &mut [u8; crate::ports::key_layout::SIZE],
-    p: &mut Platform<'_, impl crate::ports::Backends>,
+    key: &mut [u8; crate::platform_api::key_layout::SIZE],
+    p: &mut Platform<'_, impl crate::platform_api::Backends>,
 ) -> Result<(), Sw> {
     if m[ORIGIN] == 0 {
         return Err(Sw::REFERENCE_NOT_FOUND);
@@ -296,8 +297,8 @@ pub fn load(
 pub fn save(
     id: usize,
     m: &[u8; META],
-    key: &[u8; crate::ports::key_layout::SIZE],
-    p: &mut Platform<'_, impl crate::ports::Backends>,
+    key: &[u8; crate::platform_api::key_layout::SIZE],
+    p: &mut Platform<'_, impl crate::platform_api::Backends>,
 ) -> Result<(), Sw> {
     let a = m[ALGORITHM];
     key_storage::commit(p.storage, KEYS[id], rsa(a), width(a), key, footer(m)).map_err(space)
@@ -307,8 +308,8 @@ pub fn save(
 pub fn save_name(
     id: usize,
     m: &[u8; META],
-    key: &mut [u8; crate::ports::key_layout::SIZE],
-    p: &mut Platform<'_, impl crate::ports::Backends>,
+    key: &mut [u8; crate::platform_api::key_layout::SIZE],
+    p: &mut Platform<'_, impl crate::platform_api::Backends>,
 ) -> Result<(), Sw> {
     let result = load(id, m, key, p).and_then(|()| save(id, m, key, p));
     p.memory.wipe(key);
@@ -420,7 +421,7 @@ pub fn management_record(touch: u8, key: &[u8]) -> [u8; MANAGEMENT_SIZE] {
     record
 }
 pub fn management(
-    p: &mut Platform<'_, impl crate::ports::Backends>,
+    p: &mut Platform<'_, impl crate::platform_api::Backends>,
 ) -> Result<[u8; MANAGEMENT_SIZE], Sw> {
     let mut b = [0; MANAGEMENT_SIZE];
     if p.storage.load(Record::PivManagement, &mut b).map_err(io)? != MANAGEMENT_SIZE

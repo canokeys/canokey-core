@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 use KeyOperation::*;
-use canokey_ports::{CryptoError, KeyMaterial, KeyOperation, RSA_OUTPUT_BYTES, alg};
+use canokey_platform_api::{CryptoError, KeyMaterial, KeyOperation, RSA_OUTPUT_BYTES, alg};
 
 unsafe extern "C" {
     fn ck_key_ec_generate(alg: u8, key: *mut KeyMaterial) -> i32;

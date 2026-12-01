@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #[cfg(feature = "piv")]
-use canokey_ports::mlkem;
-use canokey_ports::{
+use canokey_platform_api::mlkem;
+use canokey_platform_api::{
     CRYPTO_SCRATCH_BYTES, CryptoError, CryptoScratch, STREAM_DATA_ALIGN, STREAM_DATA_BYTES,
     StreamOperation, alg, mldsa,
 };

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 use canokey_ctap::workspace::Reservation;
-use canokey_ports::Memory;
+use canokey_platform_api::Memory;
 use core::cell::Cell;
 struct Wipe(Cell<usize>);
 impl Memory for Wipe {

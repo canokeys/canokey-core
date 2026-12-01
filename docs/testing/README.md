@@ -10,7 +10,7 @@ They construct the real Core with Rust record/clock fakes and native C crypto;
 they do not call a core C ABI. The LittleFS capacity fixture uses the same
 independent Python checks.
 The LittleFS storage runner is also Rust; C models flash faults and calls the
-runner through explicit test-only function pointers. `runtime-composition`
+runner through explicit test-only function pointers. `ffi-entry`
 checks invalid pointer/length pairs and overlapping certificate responses.
 `hid-core` and `usb-sessions` are Rust binaries using direct storage, device
 and staging fakes. The USB session fixture retains C imports only for the DCD
@@ -55,10 +55,10 @@ exposes mechanism features and tests empty, streaming-only and full.
 ```sh
 full=admin,pass,oath,openpgp,piv,ctap,ndef
 for features in "" admin pass oath openpgp piv ctap ndef "$full"; do
-    cargo test -p canokey-rust-core --no-default-features --features "$features"
+    cargo test -p canokey-core --no-default-features --features "$features"
 done
 for features in "" ctap "$full"; do
-    cargo test -p canokey-rust-ffi --no-default-features --features "$features"
+    cargo test -p canokey-ffi --no-default-features --features "$features"
 done
 for features in "" streaming streaming,schema; do
     cargo test -p canokey-ctap --no-default-features --features "$features"
@@ -73,16 +73,16 @@ Each runs with and without `native-platform`. CIU selects its own production
 Provider in `platform/rust-core` and disables the native fixture projection.
 Rust CI checks formatting, workspace Clippy style and complexity, and supported
 applet and transport profiles. FFI and host also enforce unsafe-block comments
-and public unsafe API contracts. Protocol, transport-runtime and FFI run a
+and public unsafe API contracts. Protocol, transport and FFI run a
 focused truncation check. The workflow documents individual lint exceptions.
 
-`cargo test -p canokey-ports` checks the committed C projection of record IDs,
+`cargo test -p canokey-platform-api` checks the committed C projection of record IDs,
 board-information selectors and chip-ID size against the Rust contracts. After
 an intentional contract change, regenerate the header from the core root:
 
 ```sh
-rustc --edition=2024 crates/ports/codegen/abi.rs -o /tmp/canokey-port-abi
-/tmp/canokey-port-abi --output crates/ports/include/port_abi.h
+rustc --edition=2024 crates/platform-api/codegen/abi.rs -o /tmp/canokey-port-abi
+/tmp/canokey-port-abi --output crates/platform-api/include/port_abi.h
 ```
 
 ## Transport and CTAP regressions

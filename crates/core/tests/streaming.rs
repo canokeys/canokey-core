@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Normal long-input scenarios through the production Runtime. This router is
 //! host-only; it exercises consumer contracts, not a shipped PIV implementation.
-use canokey_protocol::{apdu::Header, response::StatusWord as Sw, tlv};
-use canokey_rust_core::{
-    ports::*,
+use canokey_core::{
+    platform_api::*,
     runtime::engine::{Router, Runtime},
 };
+use canokey_protocol::{apdu::Header, response::StatusWord as Sw, tlv};
 use sha2::{Digest, Sha256};
 
 #[derive(Default)]
@@ -142,7 +142,7 @@ impl Router for Fixture {
         Ok(100_000)
     }
 }
-impl<B: canokey_ports::Backends> canokey_transport_runtime::engine::Dispatch<Platform<'_, B>>
+impl<B: canokey_platform_api::Backends> canokey_transport::engine::Dispatch<Platform<'_, B>>
     for Fixture
 {
     fn install(&mut self, _: &mut Platform<'_, B>) -> Result<(), Sw> {
@@ -298,7 +298,7 @@ impl<B: canokey_ports::Backends> canokey_transport_runtime::engine::Dispatch<Pla
         }
     }
     fn wipe(&mut self, bytes: &mut [u8], p: &mut Platform<'_, B>) {
-        canokey_ports::Memory::wipe(p.memory, bytes);
+        canokey_platform_api::Memory::wipe(p.memory, bytes);
     }
 }
 struct FrameSource<'a> {
@@ -306,7 +306,7 @@ struct FrameSource<'a> {
     closes: usize,
     close_error: Option<Sw>,
 }
-impl canokey_rust_core::runtime::engine::InputSource for FrameSource<'_> {
+impl canokey_core::runtime::engine::InputSource for FrameSource<'_> {
     fn read(&mut self, output: &mut [u8]) -> Result<usize, Sw> {
         let n = output.len().min(self.remaining.len());
         output[..n].copy_from_slice(&self.remaining[..n]);
@@ -321,7 +321,7 @@ impl canokey_rust_core::runtime::engine::InputSource for FrameSource<'_> {
 fn frame(
     runtime: &mut Runtime<Fixture>,
     bytes: &[u8],
-    p: &mut Platform<'_, impl canokey_ports::Backends>,
+    p: &mut Platform<'_, impl canokey_platform_api::Backends>,
 ) -> Vec<u8> {
     if bytes[1] == 3 {
         let mut source = FrameSource {
@@ -350,7 +350,7 @@ fn run(ins: u8, body: &[u8], chunk: usize) -> (Fixture, StorageBackend, Vec<u8>)
     let mut storage = StorageBackend::default();
     let mut crypto = CryptoBackend;
     let mut device = DeviceBackend;
-    let mut p = Platform::<canokey_ports::BackendTypes<_, _, _, _>> {
+    let mut p = Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
         storage: &mut storage,
         crypto: &mut crypto,
         device: &mut device,
@@ -453,7 +453,7 @@ fn frame_decoder_owns_select_parameters_and_final_command_header() {
         let mut storage = StorageBackend::default();
         let mut crypto = CryptoBackend;
         let mut device = DeviceBackend;
-        let mut p = Platform::<canokey_ports::BackendTypes<_, _, _, _>> {
+        let mut p = Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
             storage: &mut storage,
             crypto: &mut crypto,
             device: &mut device,
@@ -508,13 +508,13 @@ fn frame_decoder_owns_select_parameters_and_final_command_header() {
 #[cfg(feature = "ctap")]
 #[test]
 fn fido_chain_exact_limit_overflow_and_recovery() {
-    use canokey_rust_core::Core;
+    use canokey_core::Core;
     for owner in [1, 3, 4] {
         for length in [1023, 1024, 1025, 1295, 1296] {
             for overflow in [false, true] {
                 let (mut storage, mut crypto, mut device) =
                     (StorageBackend::default(), CryptoBackend, DeviceBackend);
-                let mut p = Platform::<canokey_ports::BackendTypes<_, _, _, _>> {
+                let mut p = Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
                     storage: &mut storage,
                     crypto: &mut crypto,
                     device: &mut device,
@@ -559,7 +559,7 @@ fn fido_chain_exact_limit_overflow_and_recovery() {
                 }
                 if overflow {
                     // Complete the chain budget, then exceed it by one byte.
-                    let remaining = canokey_rust_core::config::CTAP_MAX_REQUEST - length;
+                    let remaining = canokey_core::config::CTAP_MAX_REQUEST - length;
                     for bytes in vec![0; remaining].chunks(255) {
                         let mut frame = vec![0x90, 0x10, 0, 0, bytes.len() as u8];
                         frame.extend_from_slice(bytes);
@@ -584,7 +584,7 @@ fn fido_chain_exact_limit_overflow_and_recovery() {
 #[cfg(feature = "ctap")]
 #[test]
 fn extended_nfc_source_is_bounded_releases_before_crypto_and_resets_old_chain() {
-    use canokey_rust_core::{Core, runtime::engine::InputSource};
+    use canokey_core::{Core, runtime::engine::InputSource};
     use std::{cell::Cell, rc::Rc};
     struct Probe(Rc<Cell<bool>>, usize);
     impl Crypto for Probe {
@@ -656,7 +656,7 @@ fn extended_nfc_source_is_bounded_releases_before_crypto_and_resets_old_chain() 
         DeviceBackend,
         MemoryBackend,
     );
-    let mut p = Platform::<canokey_ports::BackendTypes<_, _, _, _>> {
+    let mut p = Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
         storage: &mut storage,
         crypto: &mut crypto,
         device: &mut device,
@@ -682,7 +682,7 @@ fn extended_nfc_source_is_bounded_releases_before_crypto_and_resets_old_chain() 
     assert_eq!(core.transmit(reply, &mut out, &mut p).unwrap(), 2);
     assert_eq!(
         core.prepare_nfc(&prefix, &mut p),
-        Ok(canokey_rust_core::config::CTAP_MAX_REQUEST as u32)
+        Ok(canokey_core::config::CTAP_MAX_REQUEST as u32)
     );
     let mut data = Vec::from(prefix);
     // getKeyAgreement plus a 280-byte ignored CBOR string, total CTAP body291.
@@ -707,7 +707,7 @@ fn extended_nfc_source_is_bounded_releases_before_crypto_and_resets_old_chain() 
     assert_eq!(p.crypto.1, 2);
     assert_eq!(
         core.prepare_nfc(&prefix, &mut p),
-        Ok(canokey_rust_core::config::CTAP_MAX_REQUEST as u32)
+        Ok(canokey_core::config::CTAP_MAX_REQUEST as u32)
     );
     held.set(true);
     source.fail = true;
@@ -720,7 +720,7 @@ fn extended_nfc_source_is_bounded_releases_before_crypto_and_resets_old_chain() 
 #[cfg(feature = "ctap")]
 #[test]
 fn fido_requires_select_after_startup_and_slot_reset() {
-    use canokey_rust_core::Core;
+    use canokey_core::Core;
     // FIDO AID, CBOR getPinRetries, U2F VERSION and an ISO-chained CBOR fragment.
     const SELECT_USB: &[u8] = b"\x00\xa4\x04\x00\x08\xf0CANOFID\x00";
     const SELECT_NFC: &[u8] = b"\x00\xa4\x04\x00\x08\xa0\x00\x00\x06\x47\x2f\x00\x01\x00";
@@ -733,7 +733,7 @@ fn fido_requires_select_after_startup_and_slot_reset() {
         let mut storage = StorageBackend::default();
         let mut crypto = CryptoBackend;
         let mut device = DeviceBackend;
-        let mut p = Platform::<canokey_ports::BackendTypes<_, _, _, _>> {
+        let mut p = Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
             storage: &mut storage,
             crypto: &mut crypto,
             device: &mut device,
@@ -765,8 +765,8 @@ fn fido_requires_select_after_startup_and_slot_reset() {
 #[cfg(feature = "ctap")]
 #[test]
 fn long_select_aids_defer_p2_and_deselect_until_complete_input() {
+    use canokey_core::Core;
     use canokey_protocol::apdu::{FIDO_AID, FIDO_USB_AID};
-    use canokey_rust_core::Core;
     const VERSION: &[u8] = &[0, 3, 0, 0, 0];
     for owner in [1, 3, 4] {
         for length in [16, 17, 255] {
@@ -774,7 +774,7 @@ fn long_select_aids_defer_p2_and_deselect_until_complete_input() {
                 let mut storage = StorageBackend::default();
                 let mut crypto = CryptoBackend;
                 let mut device = DeviceBackend;
-                let mut p = Platform::<canokey_ports::BackendTypes<_, _, _, _>> {
+                let mut p = Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
                     storage: &mut storage,
                     crypto: &mut crypto,
                     device: &mut device,
@@ -817,8 +817,8 @@ fn long_select_aids_defer_p2_and_deselect_until_complete_input() {
 #[cfg(feature = "ctap")]
 #[test]
 fn long_select_fragmentation_distinguishes_rejected_and_truncated_commands() {
+    use canokey_core::{Core, runtime::engine::Reply};
     use canokey_protocol::apdu::{FIDO_AID, FIDO_USB_AID};
-    use canokey_rust_core::{Core, runtime::engine::Reply};
     for owner in [1, 3, 4] {
         for length in [17, 255] {
             for chunk in [1, 16, 64] {
@@ -827,7 +827,7 @@ fn long_select_fragmentation_distinguishes_rejected_and_truncated_commands() {
                         let mut storage = StorageBackend::default();
                         let mut crypto = CryptoBackend;
                         let mut device = DeviceBackend;
-                        let mut p = Platform::<canokey_ports::BackendTypes<_, _, _, _>> {
+                        let mut p = Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
                             storage: &mut storage,
                             crypto: &mut crypto,
                             device: &mut device,
@@ -897,7 +897,7 @@ fn failed_frame_execution_and_read_preserve_cleanup_order_and_release_ownership(
         let mut storage = StorageBackend::default();
         let mut crypto = CryptoBackend;
         let mut device = DeviceBackend;
-        let mut p = Platform::<canokey_ports::BackendTypes<_, _, _, _>> {
+        let mut p = Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
             storage: &mut storage,
             crypto: &mut crypto,
             device: &mut device,
@@ -952,7 +952,7 @@ fn source_close_failure_blocks_commit_even_after_complete_input_and_overrides_pa
     for bytes in [&[0, 3, 0, 0, 2, 0xaa, 0xbb][..], &[0, 3, 0, 0, 2, 0xaa][..]] {
         let (mut storage, mut crypto, mut device) =
             (StorageBackend::default(), CryptoBackend, DeviceBackend);
-        let mut p = Platform::<canokey_ports::BackendTypes<_, _, _, _>> {
+        let mut p = Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
             storage: &mut storage,
             crypto: &mut crypto,
             device: &mut device,

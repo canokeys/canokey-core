@@ -6,14 +6,14 @@ use super::{
     domain::{Algorithm, Error},
     repository::{self as repo, io},
 };
-use crate::ports::alg;
+use crate::platform_api::alg;
 use crate::{
     Platform,
-    ports::{KeyOperation, Record},
+    platform_api::{KeyOperation, Record},
     runtime::workspace::Workspace,
 };
-use canokey_ports::{Crypto as _, Storage as _};
-fn pw1_policy(p: &mut Platform<'_, impl crate::ports::Backends>) -> Result<[u8; 2], Error> {
+use canokey_platform_api::{Crypto as _, Storage as _};
+fn pw1_policy(p: &mut Platform<'_, impl crate::platform_api::Backends>) -> Result<[u8; 2], Error> {
     let mut policy = [0; 2];
     p.storage
         .read_at(
@@ -57,7 +57,7 @@ impl Session {
         role: usize,
         generate: bool,
         w: &mut Workspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(Algorithm, usize), Error> {
         let a = if generate {
             self.admin()?;
@@ -79,8 +79,8 @@ impl Session {
     pub fn prepare(
         &mut self,
         r: usize,
-        key: &mut [u8; crate::ports::key_layout::SIZE],
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        key: &mut [u8; crate::platform_api::key_layout::SIZE],
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<Algorithm, Error> {
         let bit = if r == key_role::SIGNATURE {
             grant::SIGNATURE
@@ -108,7 +108,7 @@ impl Session {
         a: Algorithm,
         input: core::ops::Range<usize>,
         w: &mut Workspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<usize, Error> {
         if input.end > w.input.len() {
             return Err(Error::Length);
@@ -162,8 +162,8 @@ impl Session {
             .crypto
             .key_operation(op, a.0, &mut w.key, input, w.output)
             .map_err(|error| match error {
-                crate::ports::CryptoError::InvalidPadding => Error::Data,
-                crate::ports::CryptoError::Failure => Error::Crypto,
+                crate::platform_api::CryptoError::InvalidPadding => Error::Data,
+                crate::platform_api::CryptoError::Failure => Error::Crypto,
             })?;
         // Publish the signature counter before returning the signature. A
         // persistence error fails the operation rather than exposing an
@@ -190,7 +190,7 @@ impl Session {
         &mut self,
         bit: u8,
         value: &[u8],
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Error> {
         let id = if bit == grant::ADMIN {
             Record::PgpPw3
@@ -213,7 +213,7 @@ impl Session {
         &mut self,
         id: Record,
         value: &[u8],
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Error> {
         self.grants &= if matches!(id, Record::PgpPw1) {
             !grant::PW1
@@ -230,7 +230,7 @@ impl Session {
         &mut self,
         use_admin: bool,
         value: &[u8],
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Error> {
         self.grants &= !grant::PW1;
         let n = if use_admin {

@@ -2,7 +2,7 @@
 //! Inject a failure at every durable reset mutation, including ADMIN PIN recovery.
 extern crate std;
 use super::*;
-use crate::ports::{Crypto, CryptoError, Device, Memory, Record, Storage, StorageError};
+use crate::platform_api::{Crypto, CryptoError, Device, Memory, Record, Storage, StorageError};
 use std::vec::Vec;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,7 +90,7 @@ fn execute(fail_at: Option<usize>) -> (bool, Vec<Mutation>) {
         Some(&mut pass),
         &mut crate::applets::ctap::Applet::new(),
         &mut SessionWorkspace::new(),
-        &mut Platform::<canokey_ports::BackendTypes<_, _, _, _>> {
+        &mut Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
             storage: &mut storage,
             crypto: &mut Random,
             device: &mut NoTouch,

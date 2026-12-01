@@ -2,12 +2,12 @@
 //! C platform adapters split by capability. The safe core sees only typed ports.
 
 #[cfg(all(feature = "static-backend", not(feature = "dynamic-backend")))]
-use canokey_ports::BackendTypes;
+use canokey_platform_api::BackendTypes;
 mod device;
 mod storage;
+use canokey_core::platform_api::Platform;
 use canokey_native_crypto::CryptoBackend;
-use canokey_ports::MemoryBackend;
-use canokey_rust_core::ports::Platform;
+use canokey_platform_api::MemoryBackend;
 use device::{DeviceBackend, DeviceRuntime};
 use storage::StorageBackend;
 
@@ -17,7 +17,7 @@ pub(crate) type BoundPlatform<'a> = Platform<
     BackendTypes<StorageBackend, CryptoBackend, DeviceBackend<Runtime>, MemoryBackend>,
 >;
 #[cfg(not(all(feature = "static-backend", not(feature = "dynamic-backend"))))]
-pub(crate) type BoundPlatform<'a> = Platform<'a, canokey_ports::DynamicBackends<'static>>;
+pub(crate) type BoundPlatform<'a> = Platform<'a, canokey_platform_api::DynamicBackends<'static>>;
 
 pub struct Native;
 #[cfg(all(feature = "ctap", feature = "native-platform"))]
@@ -29,14 +29,14 @@ impl Native {
         unsafe { device::presence_sample::<Runtime>() }
     }
 }
-impl crate::composition::Provider for Native {
+impl crate::entry::Provider for Native {
     #[cfg(feature = "ctap")]
     type Staging = Scratch;
     #[cfg(all(feature = "static-backend", not(feature = "dynamic-backend")))]
     type Backends =
         BackendTypes<StorageBackend, CryptoBackend, DeviceBackend<Runtime>, MemoryBackend>;
     #[cfg(not(all(feature = "static-backend", not(feature = "dynamic-backend"))))]
-    type Backends = canokey_ports::DynamicBackends<'static>;
+    type Backends = canokey_platform_api::DynamicBackends<'static>;
     fn with_platform<T>(run: impl FnOnce(&mut BoundPlatform<'_>) -> T) -> T {
         with_platform(run)
     }
@@ -45,7 +45,7 @@ impl crate::composition::Provider for Native {
 #[cfg(feature = "ctap")]
 pub struct Scratch;
 #[cfg(feature = "ctap")]
-impl crate::composition::Staging for Scratch {
+impl crate::entry::Staging for Scratch {
     fn capacity() -> usize {
         // SAFETY: The serialized staging owner calls its matching native scratch backend.
         unsafe { crate::sys::pke_buffer_size() }
@@ -109,20 +109,20 @@ impl DeviceRuntime for Runtime {
 #[cfg(all(feature = "device-runtime", feature = "storage"))]
 fn storage_status(
     value: i32,
-    failure: canokey_ports::StorageError,
-) -> Result<(), canokey_ports::StorageError> {
+    failure: canokey_platform_api::StorageError,
+) -> Result<(), canokey_platform_api::StorageError> {
     if value == 0 { Ok(()) } else { Err(failure) }
 }
 
 #[cfg(feature = "device-runtime")]
-impl crate::composition::FirmwareProvider for Native {
-    unsafe fn storage_mount() -> Result<(), canokey_ports::StorageError> {
+impl crate::entry::FirmwareProvider for Native {
+    unsafe fn storage_mount() -> Result<(), canokey_platform_api::StorageError> {
         #[cfg(all(feature = "storage", not(test)))]
         // SAFETY: The device adapter is used by the serialized board loop with its callbacks installed.
         unsafe {
             return storage_status(
                 crate::sys::ck_storage_init(),
-                canokey_ports::StorageError::Unavailable,
+                canokey_platform_api::StorageError::Unavailable,
             );
         }
         #[cfg(all(feature = "storage", test))]
@@ -130,7 +130,7 @@ impl crate::composition::FirmwareProvider for Native {
         unsafe {
             return storage_status(
                 crate::runtime::device::tests::hal::ck_storage_init(),
-                canokey_ports::StorageError::Unavailable,
+                canokey_platform_api::StorageError::Unavailable,
             );
         }
         #[cfg(not(feature = "storage"))]
@@ -138,13 +138,13 @@ impl crate::composition::FirmwareProvider for Native {
             Ok(())
         }
     }
-    unsafe fn storage_format() -> Result<(), canokey_ports::StorageError> {
+    unsafe fn storage_format() -> Result<(), canokey_platform_api::StorageError> {
         #[cfg(all(feature = "storage", not(test)))]
         // SAFETY: The device adapter is used by the serialized board loop with its callbacks installed.
         unsafe {
             return storage_status(
                 crate::sys::ck_storage_format(),
-                canokey_ports::StorageError::Uncertain,
+                canokey_platform_api::StorageError::Uncertain,
             );
         }
         #[cfg(all(feature = "storage", test))]
@@ -152,7 +152,7 @@ impl crate::composition::FirmwareProvider for Native {
         unsafe {
             return storage_status(
                 crate::runtime::device::tests::hal::ck_storage_format(),
-                canokey_ports::StorageError::Uncertain,
+                canokey_platform_api::StorageError::Uncertain,
             );
         }
         #[cfg(not(feature = "storage"))]

@@ -19,13 +19,13 @@ impl Parser {
     pub fn consume(&mut self, bytes: &[u8]) {
         self.0.consume(bytes);
     }
-    pub(crate) fn clear(&mut self, memory: &(impl crate::ports::Memory + ?Sized)) {
+    pub(crate) fn clear(&mut self, memory: &(impl crate::platform_api::Memory + ?Sized)) {
         self.0.clear(memory);
     }
     #[inline(never)]
     pub fn finish(&mut self) -> Result<Command, Status> {
         self.0
-            .finish_with(&canokey_ports::default_memory(), Command::Credential)
+            .finish_with(&canokey_platform_api::default_memory(), Command::Credential)
     }
 }
 

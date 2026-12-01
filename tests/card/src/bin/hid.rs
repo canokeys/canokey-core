@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Full HID framing and applet execution with direct Rust capability fakes.
-use canokey_ports::{Storage, canokey::Record};
-use canokey_protocol::ctaphid as wire;
-use canokey_protocol::response::StatusWord;
-use canokey_rust_ffi::{
+use canokey_ffi::{
     ck_hid_executing, ck_hid_packet_reset, ck_hid_progress,
-    composition::{core, hid},
+    entry::{core, hid},
     out_event, rx_can_accept,
 };
+use canokey_platform_api::{Storage, canokey::Record};
+use canokey_protocol::ctaphid as wire;
+use canokey_protocol::response::StatusWord;
 use canokey_test_card::transport::{self, Fake, SCRATCH_BYTES};
 use std::cell::RefCell;
 const REPORT_BYTES: usize = 64;
@@ -257,7 +257,7 @@ fn main() {
         1024,
         1033,
         1288,
-        canokey_rust_core::config::CTAP_MAX_REQUEST,
+        canokey_core::config::CTAP_MAX_REQUEST,
     ] {
         clear_output();
         let leases = transport::scratch(|s| s.leases);
@@ -273,7 +273,7 @@ fn main() {
     feed(&packet(
         cid,
         wire::PING,
-        canokey_rust_core::config::CTAP_MAX_REQUEST + 1,
+        canokey_core::config::CTAP_MAX_REQUEST + 1,
     ));
     drain();
     assert_eq!(response(cid, wire::ERROR), [3]);

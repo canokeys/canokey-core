@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 use crate::{
     Platform,
-    ports::{Record, StorageError},
+    platform_api::{Record, StorageError},
 };
-use canokey_ports::Storage as _;
+use canokey_platform_api::Storage as _;
 
-pub fn load_or_else<const N: usize, T, E, B: crate::ports::Backends>(
+pub fn load_or_else<const N: usize, T, E, B: crate::platform_api::Backends>(
     p: &mut Platform<'_, B>,
     record: Record,
     buf: &mut [u8; N],

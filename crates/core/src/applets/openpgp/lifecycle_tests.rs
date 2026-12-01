@@ -2,7 +2,7 @@
 extern crate std;
 use crate::{
     applets::openpgp::protocol::OpenPgp,
-    ports::*,
+    platform_api::*,
     runtime::workspace::{SessionWorkspace, Workspace},
 };
 use canokey_protocol::{apdu::Header, response::StatusWord as Sw};
@@ -145,12 +145,15 @@ impl Card {
         f: impl FnOnce(
             &mut OpenPgp,
             &mut Workspace,
-            &mut Platform<'_, canokey_ports::BackendTypes<Disk, Services, Services, Services>>,
+            &mut Platform<
+                '_,
+                canokey_platform_api::BackendTypes<Disk, Services, Services, Services>,
+            >,
         ) -> T,
     ) -> T {
         let mut crypto = Services;
         let mut device = Services;
-        let mut platform = Platform::<canokey_ports::BackendTypes<_, _, _, _>> {
+        let mut platform = Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
             storage: &mut self.disk,
             crypto: &mut crypto,
             device: &mut device,
@@ -272,12 +275,12 @@ fn old_key_records_never_reach_private_key_loading() {
         c.disk.records.insert(Record::PgpSig.id(), bytes);
         let records = c.disk.records.clone();
         let writes = c.disk.writes;
-        let mut key = [0xa5; crate::ports::key_layout::SIZE];
+        let mut key = [0xa5; crate::platform_api::key_layout::SIZE];
         assert!(matches!(
             c.with(|_, _, p| repo::load_key(p, 0, &mut key)),
             Err(super::domain::Error::Storage)
         ));
-        assert_eq!(key, [0xa5; crate::ports::key_layout::SIZE]);
+        assert_eq!(key, [0xa5; crate::platform_api::key_layout::SIZE]);
         assert_eq!(c.disk.writes, writes);
         assert_eq!(c.disk.records, records);
     }

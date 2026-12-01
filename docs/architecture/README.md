@@ -5,14 +5,14 @@ The root Cargo workspace contains eight product crates and the test card crate.
 | Component | Owns | Dependencies |
 | --- | --- | --- |
 | protocol | Wire encoding and parsing for APDU, TLV, CBOR and transport frames | None in production |
-| ctap | Product-independent CTAP parsing, schemas, streaming and sessions | protocol, ports, minicbor for schema and code generation |
-| transport-runtime | Transport engine and CCID, CTAPHID, NFC and USB state machines | protocol |
-| ports | Capability contracts and backend binding | None |
-| core | Applets, authorization, records, session routing and workflows | ctap, transport-runtime, protocol, ports |
-| ffi | Pointer validation, serialized runtime access, IRQ/main-loop handoff | core, transport-runtime, protocol, ports, optional native-crypto |
-| native-crypto | Native cryptographic imports and capability adapters | ports contracts and C primitives |
-| host | Host storage and virtual-card composition | ffi, core, native-crypto, protocol, ports |
-| `tests/card` | Test card and regression fixtures | core, protocol, ports, native-crypto, optional ffi |
+| ctap | Product-independent CTAP parsing, schemas, streaming and sessions | protocol, platform-api, minicbor for schema and code generation |
+| transport | Transport engine and CCID, CTAPHID, NFC and USB state machines | protocol |
+| platform-api | Capability contracts and backend binding | None |
+| core | Applets, authorization, records, session routing and workflows | ctap, transport, protocol, platform-api |
+| ffi | Pointer validation, serialized runtime access, IRQ/main-loop handoff | core, transport, protocol, platform-api, optional native-crypto |
+| native-crypto | Native cryptographic imports and capability adapters | platform-api contracts and C primitives |
+| virtual-card | Host storage and virtual-card integration | ffi, core, native-crypto, protocol, platform-api |
+| `tests/card` | Test card and regression fixtures | core, protocol, platform-api, native-crypto, optional ffi |
 
 `core` is `no_std` and forbids unsafe code. Applet-local wire adapters, services,
 record codecs and repositories stay together. Shared mechanisms do not depend
@@ -42,7 +42,7 @@ intentional composition/code-elimination choices.
 
 ## Transport ownership
 
-| Transport | protocol | transport-runtime | ffi/transport |
+| Transport | protocol | transport | ffi/transport |
 | --- | --- | --- | --- |
 | CCID | Packet fields and framing | APDU/slot state machine and response leases | IRQ mailbox, timed extensions and serialized execution |
 | CTAPHID | Report framing and command/error values | Reassembly, channel and execution policy | USB mailbox, progress and shared-runtime arbitration |
@@ -55,7 +55,7 @@ Core composes the portable engine with applet routing and policy.
 
 ## Ports and bindings
 
-`ports/src/contracts/` defines safe services and value types. `binding.rs`
+`platform-api/src/contracts/` defines safe services and value types. `binding.rs`
 defines `Platform<'a, B>` with four disjoint capability borrows. `Backends`
 and `BackendTypes` carry storage/crypto/device/memory types through static core
 routing. Core APIs accept a generic family and re-export contracts plus Platform;
@@ -67,9 +67,9 @@ projection selects native callback imports for explicit storage fixtures, withou
 exporting a C API. It uses concrete aliases for `static-backend` and trait objects
 for dynamic binding; `dynamic-backend` wins when feature unification enables both.
 Device and storage adapters belong to CIU, host or this fixture projection.
-Native crypto adapters belong to `native-crypto`. The portable `Polling` state machine stays in ports contracts;
+Native crypto adapters belong to `native-crypto`. The portable `Polling` state machine stays in platform-api contracts;
 the actual presence latch belongs to each outer device adapter.
-Portable volatile erasure lives in `ports/src/memory.rs`.
+Portable volatile erasure lives in `platform-api/src/memory.rs`.
 The safe `default_memory()` binding supplies erasure for compatibility methods
 that have no borrowed Platform; it does not construct a hardware session.
 
@@ -79,7 +79,7 @@ transport state remains backend independent. Native constructors for storage,
 crypto and device remain unsafe and are
 used at the serialized outer composition boundary.
 
-`composition::core::with_core` is an unsafe shared-runtime entrypoint. Its
+`entry::core::with_core` is an unsafe shared-runtime entrypoint. Its
 caller must serialize all Core access, retain the installed Provider, and
 exclude recursive entry from the closure or progress callbacks. Safe applet
 tests instead own a local `Core`; they do not borrow the global runtime.
@@ -91,12 +91,12 @@ and timers. `transport/` groups CCID, HID, keyboard, USB, WebUSB and NFC facades
 `platform/` assembles the capability bundle. Transport facades manage buffers,
 progress and arbitration; credential policy and record interpretation stay in core.
 
-Native callback imports and generated C contracts are in `crates/ports/include/`. Production
+Native callback imports and generated C contracts are in `crates/platform-api/include/`. Production
 entrypoints and their generated header belong to the platform. Native crypto
 imports and declarations are in `crates/native-crypto/include/`. C crypto
 facades live in `native/crypto/`, filesystem helpers in `native/storage/`, and
 C support headers in `native/support/include/`. Host-only C callbacks, including
-the POSIX-cancellable PC/SC wait, are private to `crates/host/native/`.
+the POSIX-cancellable PC/SC wait, are private to `crates/virtual-card/native/`.
 Cryptographic primitives and LittleFS remain
 pinned submodules; neither C applets nor the historical transport stack are linked.
 
@@ -126,18 +126,18 @@ remain binding; directory organization is not a resource optimization.
 
 ## Native adapter selection
 
-Core depends on ports with default features disabled. Rust test compositions
+Core depends on platform-api with default features disabled. Rust test compositions
 use capability contracts and depend directly on the `canokey-native-crypto`
 crate for C primitives. Ports has no native adapter dependency. CIU selects
 crypto capabilities explicitly and implements device/storage traits in its own
 crate. The FFI
 device/storage fixture adapters compile only for `native-platform`
 or unit-test substitution. Host and test-card compositions select their own
-native crypto capability without routing through a ports adapter.
+native crypto capability without routing through a platform-api adapter.
 
 ## Product request limits
 
-`canokey-ports::RequestLimits` carries static logical CTAP and native HID MSG
+`canokey-platform-api::RequestLimits` carries static logical CTAP and native HID MSG
 budgets. CanoKey defines its 1296-byte profile in `crates/core/src/config.rs`;
 `canokey_ctap::config::RequestConfig<L>` derives the GetInfo `u16` value, CBOR
 parser budget (one less than the command-plus-CBOR limit), and owned algorithm

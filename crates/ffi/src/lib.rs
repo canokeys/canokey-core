@@ -38,7 +38,7 @@ macro_rules! lazy_state {
         }
     };
 }
-pub mod composition;
+pub mod entry;
 #[cfg(any(
     feature = "native-platform",
     all(test, any(feature = "usb-ccid", feature = "usb-hid"))
@@ -57,4 +57,4 @@ pub use transport::hid::{
 #[cfg(feature = "nfc")]
 pub use transport::nfc::{ck_nfc_configure, ck_nfc_set_mode, ck_nfc_silence};
 // Platform adapters and generated product bindings share one port namespace.
-pub use canokey_rust_core::{Core, Platform, Reply, ports};
+pub use canokey_core::{Core, Platform, Reply, platform_api};

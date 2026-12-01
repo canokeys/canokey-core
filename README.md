@@ -11,11 +11,11 @@ machines. Platform repositories supply hardware drivers and firmware startup.
 | `crates/core` | Safe applets, shared mechanisms, session runtime and workflows |
 | `crates/protocol` | Wire encoding and parsing |
 | `crates/ctap` | Product-independent CTAP request parsing, schemas, streaming and sessions |
-| `crates/transport-runtime` | Transport engine and CCID, CTAPHID, NFC and USB state machines |
-| `crates/ports` | Safe capability contracts, static and dynamic binding, and C contract headers in `crates/ports/include` |
+| `crates/transport` | Transport engine and CCID, CTAPHID, NFC and USB state machines |
+| `crates/platform-api` | Safe capability contracts, static and dynamic binding, and C contract headers in `crates/platform-api/include` |
 | `crates/native-crypto` | Native crypto imports and C ABI headers in `crates/native-crypto/include` |
 | `crates/ffi` | C ABI, serialized runtime access and hardware-facing transport integration |
-| `crates/host` | Host storage and virtual-card integration; private C glue in `native/` |
+| `crates/virtual-card` | Host storage and virtual-card integration; private C glue in `native/` |
 | `native/` | Crypto facades in `native/crypto`, LittleFS helpers in `native/storage` and C support headers in `native/support/include` |
 | `tests/card` | Rust test card and regression harnesses |
 | `tests` | Native, cross-language, PC/SC and hardware tests |
@@ -34,7 +34,7 @@ The root `rust-toolchain.toml` selects the supported Rust toolchain.
 
 ```sh
 cargo test -p canokey-protocol
-cargo test -p canokey-rust-core --features admin,pass,oath,openpgp,piv,ctap,ndef
+cargo test -p canokey-core --features admin,pass,oath,openpgp,piv,ctap,ndef
 cmake -S . -B build/host -DENABLE_TESTS=ON -DCMAKE_BUILD_TYPE=Debug
 cmake --build build/host --parallel 2
 ctest --test-dir build/host --output-on-failure
@@ -50,7 +50,7 @@ prerequisites, feature profiles, sanitizers and external-client tests.
 - [Architecture and boundaries](docs/architecture/README.md)
 - [Applet contracts](docs/README.md)
 - [Product protocols and compatibility](docs/applets/product-protocol.md)
-- [Host virtual card](crates/host/README.md)
+- [Host virtual card](crates/virtual-card/README.md)
 - [Contributor instructions](AGENTS.md)
 
 Firmware builds and physical acceptance belong to each platform repository.

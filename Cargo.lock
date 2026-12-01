@@ -18,23 +18,47 @@ dependencies = [
 ]
 
 [[package]]
+name = "canokey-core"
+version = "0.1.0"
+dependencies = [
+ "canokey-ctap",
+ "canokey-platform-api",
+ "canokey-protocol",
+ "canokey-transport",
+ "cfg_aliases",
+ "minicbor",
+ "sha2",
+]
+
+[[package]]
 name = "canokey-ctap"
 version = "0.1.0"
 dependencies = [
- "canokey-ports",
+ "canokey-platform-api",
  "canokey-protocol",
  "minicbor",
+]
+
+[[package]]
+name = "canokey-ffi"
+version = "0.1.0"
+dependencies = [
+ "canokey-core",
+ "canokey-native-crypto",
+ "canokey-platform-api",
+ "canokey-protocol",
+ "canokey-transport",
 ]
 
 [[package]]
 name = "canokey-native-crypto"
 version = "0.1.0"
 dependencies = [
- "canokey-ports",
+ "canokey-platform-api",
 ]
 
 [[package]]
-name = "canokey-ports"
+name = "canokey-platform-api"
 version = "0.1.0"
 
 [[package]]
@@ -45,59 +69,35 @@ dependencies = [
 ]
 
 [[package]]
-name = "canokey-rust-core"
-version = "0.1.0"
-dependencies = [
- "canokey-ctap",
- "canokey-ports",
- "canokey-protocol",
- "canokey-transport-runtime",
- "cfg_aliases",
- "minicbor",
- "sha2",
-]
-
-[[package]]
-name = "canokey-rust-ffi"
-version = "0.1.0"
-dependencies = [
- "canokey-native-crypto",
- "canokey-ports",
- "canokey-protocol",
- "canokey-rust-core",
- "canokey-transport-runtime",
-]
-
-[[package]]
-name = "canokey-rust-host"
-version = "0.1.0"
-dependencies = [
- "canokey-native-crypto",
- "canokey-ports",
- "canokey-protocol",
- "canokey-rust-core",
- "canokey-rust-ffi",
- "libc",
-]
-
-[[package]]
 name = "canokey-test-card"
 version = "0.1.0"
 dependencies = [
+ "canokey-core",
+ "canokey-ffi",
  "canokey-native-crypto",
- "canokey-ports",
+ "canokey-platform-api",
  "canokey-protocol",
- "canokey-rust-core",
- "canokey-rust-ffi",
  "libc",
  "libfuzzer-sys",
 ]
 
 [[package]]
-name = "canokey-transport-runtime"
+name = "canokey-transport"
 version = "0.1.0"
 dependencies = [
  "canokey-protocol",
+]
+
+[[package]]
+name = "canokey-virtual-card"
+version = "0.1.0"
+dependencies = [
+ "canokey-core",
+ "canokey-ffi",
+ "canokey-native-crypto",
+ "canokey-platform-api",
+ "canokey-protocol",
+ "libc",
 ]
 
 [[package]]

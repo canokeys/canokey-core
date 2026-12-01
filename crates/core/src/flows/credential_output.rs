@@ -6,7 +6,7 @@ pub fn touch(
     pass: &Pass,
     index: u8,
     out: &mut [u8],
-    p: &mut Platform<'_, impl crate::ports::Backends>,
+    p: &mut Platform<'_, impl crate::platform_api::Backends>,
 ) -> Result<usize, Error> {
     #[cfg(feature = "oath")]
     if let crate::applets::pass::domain::Slot::Oath { id, enter, .. } =

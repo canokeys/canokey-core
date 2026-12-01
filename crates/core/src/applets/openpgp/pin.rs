@@ -4,7 +4,7 @@ use super::domain::Error;
 use crate::{
     Platform,
     mechanisms::pin::{self as pin_mechanism, PinInfo, RecordPin},
-    ports::Record,
+    platform_api::Record,
 };
 pub const DEFAULT_PW1: &[u8] = b"123456";
 pub const DEFAULT_PW3: &[u8] = b"12345678";
@@ -38,34 +38,34 @@ pub fn create(
     id: Record,
     pin: &[u8],
     limit: u8,
-    p: &mut Platform<'_, impl crate::ports::Backends>,
+    p: &mut Platform<'_, impl crate::platform_api::Backends>,
 ) -> Result<(), Error> {
     credential(id).create(pin, limit, p).map_err(error)
 }
 pub fn info(
     id: Record,
-    p: &mut Platform<'_, impl crate::ports::Backends>,
+    p: &mut Platform<'_, impl crate::platform_api::Backends>,
 ) -> Result<PinInfo, Error> {
     credential(id).info(p).map_err(error)
 }
 pub fn verify(
     id: Record,
     pin: &[u8],
-    p: &mut Platform<'_, impl crate::ports::Backends>,
+    p: &mut Platform<'_, impl crate::platform_api::Backends>,
 ) -> Result<(), Error> {
     credential(id).verify(pin, min(id), p).map_err(error)
 }
 pub fn change(
     id: Record,
     value: &[u8],
-    p: &mut Platform<'_, impl crate::ports::Backends>,
+    p: &mut Platform<'_, impl crate::platform_api::Backends>,
 ) -> Result<(), Error> {
     credential(id).change(value, min(id), p).map_err(error)
 }
 pub fn retry_limit(
     id: Record,
     limit: u8,
-    p: &mut Platform<'_, impl crate::ports::Backends>,
+    p: &mut Platform<'_, impl crate::platform_api::Backends>,
 ) -> Result<(), Error> {
     credential(id).retry_limit(limit, p).map_err(error)
 }

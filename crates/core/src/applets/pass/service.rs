@@ -4,7 +4,7 @@ use crate::applets::pass::{
     codec::{FILE_SIZE, Layout},
     domain::{self, Error, Slot, SlotIndex},
 };
-use crate::ports::{Memory, Platform, Record, Storage, StorageError};
+use crate::platform_api::{Memory, Platform, Record, Storage, StorageError};
 pub struct Pass {
     slots: [u8; FILE_SIZE],
     available: bool,
@@ -149,13 +149,13 @@ impl Pass {
         index: u8,
         input: &[u8],
         out: &mut [u8; super::domain::KEY_LENGTH],
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Error> {
         domain::challenge_response(self.slot(index)?, input, out, &mut Crypto(p.crypto))
     }
 }
-struct Crypto<'a, C: crate::ports::Crypto + ?Sized>(&'a mut C);
-impl<C: crate::ports::Crypto + ?Sized> domain::Crypto for Crypto<'_, C> {
+struct Crypto<'a, C: crate::platform_api::Crypto + ?Sized>(&'a mut C);
+impl<C: crate::platform_api::Crypto + ?Sized> domain::Crypto for Crypto<'_, C> {
     fn hmac(
         &mut self,
         key: &[u8; super::domain::KEY_LENGTH],

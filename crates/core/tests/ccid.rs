@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! CanoKey short-only contract and ATR timing through production CCID.
+use canokey_core::runtime::ccid::{Backend, CONTROL_REPLY, REPLY, Transport};
 use canokey_protocol::ccid::*;
-use canokey_rust_core::runtime::ccid::{Backend, CONTROL_REPLY, REPLY, Transport};
 #[derive(Default)]
 struct Mock {
     resets: usize,
@@ -198,7 +198,7 @@ fn parameters_preserve_atr_timing_and_cover_the_extension_interval() {
     // ISO 7816-3: BWT = 11 ETU + 2^BWI * 960 * 372/f; Fi372/Di1,
     // descriptor clock 4 MHz. Time extension must arrive before BWT.
     let bwt_us = (11 + (1u64 << (reply[HEADER + 3] >> 4)) * 960) * 372 / 4;
-    assert!(u64::from(canokey_rust_core::runtime::ccid::EXTENSION_INTERVAL) * 1000 < bwt_us);
+    assert!(u64::from(canokey_core::runtime::ccid::EXTENSION_INTERVAL) * 1000 < bwt_us);
 }
 #[test]
 fn bounded_extended_and_malformed_return6700_without_entering_core() {

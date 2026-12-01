@@ -2,13 +2,13 @@
 //! Serialized main-loop boundary; USB interrupts never access HID or CORE.
 #[cfg(feature = "usb-hid")]
 use super::link::{ck_hid_execution_begin, ck_hid_execution_end};
-use crate::composition::{Provider, core as core_ops};
+use crate::entry::{Provider, core as core_ops};
 #[cfg(feature = "usb-ccid")]
 use crate::transport::ccid::ck_ccid_idle;
 use crate::transport::pke_scratch::{self as pke, PkeLease};
-use canokey_ports::Device;
+use canokey_core::runtime::ctaphid::{Scratch, Transport};
+use canokey_platform_api::Device;
 use canokey_protocol::ctaphid::Error;
-use canokey_rust_core::runtime::ctaphid::{Scratch, Transport};
 
 crate::lazy_state!(
     HID,
@@ -35,12 +35,12 @@ struct RequestScratch<P>(core::marker::PhantomData<P>);
 #[cfg_attr(target_os = "none", unsafe(link_section = ".bss.ck_hid_pke_lease"))]
 static mut PKE_LEASE: PkeLease = PkeLease::new();
 impl<P: Provider> Scratch for RequestScratch<P> {
-    type Limits = canokey_rust_core::config::CanoKeyLimits;
+    type Limits = canokey_core::config::CanoKeyLimits;
     fn webauthn_enabled(&mut self) -> bool {
         P::with_platform(|p| {
-            canokey_rust_core::runtime::config::enabled(
+            canokey_core::runtime::config::enabled(
                 p.storage,
-                canokey_rust_core::runtime::config::WEBAUTHN,
+                canokey_core::runtime::config::WEBAUTHN,
             )
         })
     }

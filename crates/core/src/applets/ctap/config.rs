@@ -2,8 +2,8 @@
 //! Authenticator policy updates use one compact atomic PIN/policy record.
 use super::wire::config as wire;
 use super::{Session, Status, envelope::Parameters, pin};
-use crate::{ports::Platform, runtime::workspace::Workspace};
-use canokey_ports::{Crypto as _, Memory as _};
+use crate::{platform_api::Platform, runtime::workspace::Workspace};
+use canokey_platform_api::{Crypto as _, Memory as _};
 
 impl Session {
     #[inline(never)]
@@ -11,7 +11,7 @@ impl Session {
         &mut self,
         params: &Parameters,
         w: &mut Workspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<usize, Status> {
         let mut record = [0; pin::RECORD_BYTES];
         pin::load(p, &mut record)?;

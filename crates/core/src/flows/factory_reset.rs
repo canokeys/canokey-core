@@ -7,23 +7,23 @@ use crate::{
     runtime::workspace::SessionWorkspace,
 };
 #[cfg(feature = "openpgp")]
-use canokey_ports::Memory as _;
+use canokey_platform_api::Memory as _;
 #[cfg(feature = "ctap")]
 pub fn ctap(
     ctap: &mut crate::applets::ctap::Applet,
     workspace: &mut SessionWorkspace,
-    p: &mut Platform<'_, impl crate::ports::Backends>,
+    p: &mut Platform<'_, impl crate::platform_api::Backends>,
 ) -> Result<(), Error> {
     ctap.reset_persistent(workspace, p).map_err(|_| Error::Ctap)
 }
 #[cfg(feature = "ndef")]
-pub fn ndef(p: &mut Platform<'_, impl crate::ports::Backends>) -> Result<(), Error> {
+pub fn ndef(p: &mut Platform<'_, impl crate::platform_api::Backends>) -> Result<(), Error> {
     crate::applets::ndef::reset_persistent(p).map_err(|_| Error::Ndef)
 }
 #[cfg(feature = "openpgp")]
 pub fn openpgp(
     workspace: &mut SessionWorkspace,
-    p: &mut Platform<'_, impl crate::ports::Backends>,
+    p: &mut Platform<'_, impl crate::platform_api::Backends>,
 ) -> Result<(), Error> {
     let workspace = workspace.classic_with(p.memory);
     p.memory.wipe(&mut workspace.key.bytes);
@@ -33,7 +33,7 @@ pub fn openpgp(
 #[cfg(feature = "piv")]
 pub fn piv(
     workspace: &mut SessionWorkspace,
-    p: &mut Platform<'_, impl crate::ports::Backends>,
+    p: &mut Platform<'_, impl crate::platform_api::Backends>,
 ) -> Result<(), Error> {
     let mut piv = crate::applets::piv::Piv::new();
     piv.reset(workspace, p);
@@ -42,7 +42,7 @@ pub fn piv(
 #[cfg(feature = "oath")]
 pub fn oath(
     pass: Option<&mut Pass>,
-    p: &mut Platform<'_, impl crate::ports::Backends>,
+    p: &mut Platform<'_, impl crate::platform_api::Backends>,
 ) -> Result<(), Error> {
     // Remove keyboard references first, so a partial OATH reset cannot leave
     // PASS pointing at an erased or subsequently reused credential record.
@@ -56,7 +56,7 @@ pub fn run(
     mut pass: Option<&mut Pass>,
     #[cfg(feature = "ctap")] ctap: &mut crate::applets::ctap::Applet,
     #[cfg_attr(not(crypto_applet), allow(unused_variables))] workspace: &mut SessionWorkspace,
-    p: &mut Platform<'_, impl crate::ports::Backends>,
+    p: &mut Platform<'_, impl crate::platform_api::Backends>,
 ) -> Result<(), Error> {
     // Session revocation precedes this flow. Reuse individual reset entrypoints
     // so their workspace cleanup also remains part of a full reset.

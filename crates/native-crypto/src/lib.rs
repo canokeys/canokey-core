@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #![no_std]
 //! Cryptographic primitive adapter. Policy and protocol stay in safe Rust.
-use canokey_ports::{Crypto, CryptoError};
+use canokey_platform_api::{Crypto, CryptoError};
 
 /// Native platform capability, created only at the serialized FFI boundary.
 /// The marker prevents transferring a borrowed hardware session across threads.
@@ -38,10 +38,18 @@ unsafe extern "C" {
 }
 #[cfg(feature = "platform-stream")]
 unsafe extern "C" {
-    fn ck_digest_init(state: *mut canokey_ports::HashState) -> i32;
-    fn ck_digest_update(state: *mut canokey_ports::HashState, input: *const u8, n: usize) -> i32;
-    fn ck_digest_final(state: *mut canokey_ports::HashState, out: *mut u8, capacity: usize) -> i32;
-    fn ck_digest_abort(state: *mut canokey_ports::HashState) -> i32;
+    fn ck_digest_init(state: *mut canokey_platform_api::HashState) -> i32;
+    fn ck_digest_update(
+        state: *mut canokey_platform_api::HashState,
+        input: *const u8,
+        n: usize,
+    ) -> i32;
+    fn ck_digest_final(
+        state: *mut canokey_platform_api::HashState,
+        out: *mut u8,
+        capacity: usize,
+    ) -> i32;
+    fn ck_digest_abort(state: *mut canokey_platform_api::HashState) -> i32;
 }
 #[cfg(feature = "platform-stream")]
 mod stream;
@@ -121,37 +129,37 @@ impl Crypto for CryptoBackend {
     #[cfg(feature = "platform-stream")]
     fn digest(
         &mut self,
-        op: canokey_ports::DigestOperation,
-        state: &mut canokey_ports::HashState,
+        op: canokey_platform_api::DigestOperation,
+        state: &mut canokey_platform_api::HashState,
         input: &[u8],
         out: &mut [u8],
     ) -> Result<(), CryptoError> {
         rc_unit(unsafe {
             match op {
-                canokey_ports::DigestOperation::Init => ck_digest_init(state),
-                canokey_ports::DigestOperation::Update => {
+                canokey_platform_api::DigestOperation::Init => ck_digest_init(state),
+                canokey_platform_api::DigestOperation::Update => {
                     ck_digest_update(state, input.as_ptr(), input.len())
                 }
-                canokey_ports::DigestOperation::Final => {
+                canokey_platform_api::DigestOperation::Final => {
                     ck_digest_final(state, out.as_mut_ptr(), out.len())
                 }
-                canokey_ports::DigestOperation::Abort => ck_digest_abort(state),
+                canokey_platform_api::DigestOperation::Abort => ck_digest_abort(state),
             }
         })
     }
     #[cfg(feature = "platform-stream")]
     fn stream(
         &mut self,
-        op: canokey_ports::StreamOperation,
+        op: canokey_platform_api::StreamOperation,
         alg: u8,
-        scratch: &mut canokey_ports::CryptoScratch,
+        scratch: &mut canokey_platform_api::CryptoScratch,
         input: &[u8],
         out: &mut [u8],
     ) -> Result<usize, CryptoError> {
         stream::operate(op, alg, scratch, input, out)
     }
     #[cfg(feature = "ctap")]
-    fn rewind_public(&mut self, scratch: &mut canokey_ports::CryptoScratch) -> bool {
+    fn rewind_public(&mut self, scratch: &mut canokey_platform_api::CryptoScratch) -> bool {
         stream::rewind_public(scratch)
     }
 
@@ -168,9 +176,9 @@ impl Crypto for CryptoBackend {
     #[cfg(feature = "platform-key")]
     fn key_operation(
         &mut self,
-        op: canokey_ports::KeyOperation,
+        op: canokey_platform_api::KeyOperation,
         algorithm: u8,
-        key: &mut canokey_ports::KeyMaterial,
+        key: &mut canokey_platform_api::KeyMaterial,
         input: &[u8],
         out: &mut [u8],
     ) -> Result<usize, CryptoError> {

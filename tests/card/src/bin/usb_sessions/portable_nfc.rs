@@ -2,8 +2,8 @@
 //! Literal FM11NT FIFO replay through the production IRQ/facade and real Core.
 //! Only register IO and the existing test-card platform capabilities are faked.
 use super::*;
+use canokey_ffi::entry::nfc;
 use canokey_protocol::nfc as wire;
-use canokey_rust_ffi::composition::nfc;
 use std::io::{self, BufRead};
 #[path = "nfc_execution.rs"]
 mod execution;
@@ -113,7 +113,7 @@ fn power_on() {
     });
     // SAFETY: The fixture owns the serialized NFC runtime and clock.
     unsafe {
-        canokey_rust_ffi::ck_nfc_set_mode(1);
+        canokey_ffi::ck_nfc_set_mode(1);
         nfc::init::<Fake>();
     }
 }

@@ -82,7 +82,7 @@ impl Parser {
         }
         self.offset += bytes.len();
     }
-    pub(crate) fn clear(&mut self, memory: &(impl crate::ports::Memory + ?Sized)) {
+    pub(crate) fn clear(&mut self, memory: &(impl crate::platform_api::Memory + ?Sized)) {
         memory.wipe(&mut self.fields.params.message);
         memory.wipe(&mut self.fields.params.auth);
     }
@@ -128,7 +128,7 @@ impl Parser {
         // This parser is consumed logically; a second finish must not publish
         // stale metadata. Clear the copied authentication bytes without building
         // another full Parameters value and resetting every semantic field.
-        self.clear(&canokey_ports::default_memory());
+        self.clear(&canokey_platform_api::default_memory());
         self.fields.subcommand_seen = false;
         Ok(if self.fields.command == super::CONFIG {
             Command::Config(params)

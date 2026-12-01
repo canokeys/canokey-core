@@ -2,7 +2,7 @@
 //! Product workspace transition and provisioned material for the shared PQ engine.
 use super::Status;
 use crate::{
-    ports::{Backends, CryptoScratch, Platform},
+    platform_api::{Backends, CryptoScratch, Platform},
     runtime::workspace::{Primitive, SessionWorkspace},
 };
 use canokey_ctap::streaming as shared;

@@ -25,7 +25,7 @@ def main():
         for name, features in profiles:
             features = ("static-backend", *features, *(("native-platform",) if native else ()))
             print(f"Testing {name}, native-platform={native}: {','.join(features)}", flush=True)
-            subprocess.run(["cargo", "test", "-p", "canokey-rust-ffi",
+            subprocess.run(["cargo", "test", "-p", "canokey-ffi",
                             "--no-default-features", "--features", ",".join(features),
                             "--target-dir", str(args.target_dir), "--lib"],
                            cwd=ROOT, check=True)

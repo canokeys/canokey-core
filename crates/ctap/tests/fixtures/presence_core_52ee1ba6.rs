@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Fixed executed Core presence reference, 52ee1ba6; test-only.
 const PRESENCE_TIMEOUT_MS: u32 = 30_000;
-pub fn wait(device: &mut (impl canokey_ports::Device + ?Sized), minimum_ms: u32) -> Result<(), Error> {
+pub fn wait(device: &mut (impl canokey_platform_api::Device + ?Sized), minimum_ms: u32) -> Result<(), Error> {
     if device.contactless() {
         return if device.progress() {
             Ok(())

@@ -13,10 +13,10 @@ use super::{
 };
 use crate::{
     Platform,
-    ports::{KeyOperation, Record},
+    platform_api::{KeyOperation, Record},
     runtime::workspace::Workspace,
 };
-use canokey_ports::{Crypto as _, Memory as _, Storage as _};
+use canokey_platform_api::{Crypto as _, Memory as _, Storage as _};
 use canokey_protocol::{apdu::Header, response::StatusWord as Sw};
 pub const AID: &[u8] = &[0xd2, 0x76, 0x00, 0x01, 0x24, 0x01];
 enum Request {
@@ -56,13 +56,20 @@ impl OpenPgp {
             terminated: None,
         }
     }
-    pub fn install(&mut self, p: &mut Platform<'_, impl crate::ports::Backends>) -> Result<(), Sw> {
+    pub fn install(
+        &mut self,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
+    ) -> Result<(), Sw> {
         self.terminated = None;
         repo::install(p)?;
         self.is_terminated(p)?;
         Ok(())
     }
-    pub fn reset(&mut self, w: &mut Workspace, p: &mut Platform<'_, impl crate::ports::Backends>) {
+    pub fn reset(
+        &mut self,
+        w: &mut Workspace,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
+    ) {
         self.abort(w, p);
         self.terminated = None;
         self.session.grants = 0;
@@ -73,7 +80,7 @@ impl OpenPgp {
     pub fn clear(
         &mut self,
         w: &mut Workspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Sw> {
         self.reset(w, p);
         repo::reset(p)?;
@@ -82,7 +89,7 @@ impl OpenPgp {
     }
     fn is_terminated(
         &mut self,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<bool, Sw> {
         if let Some(value) = self.terminated {
             return Ok(value);
@@ -91,7 +98,10 @@ impl OpenPgp {
         self.terminated = Some(value);
         Ok(value)
     }
-    pub fn select(&mut self, p: &mut Platform<'_, impl crate::ports::Backends>) -> Result<u32, Sw> {
+    pub fn select(
+        &mut self,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
+    ) -> Result<u32, Sw> {
         self.occurrence = 0;
         // Selection permits ACTIVATE recovery. Ordinary commands still reject
         // a terminated applet in begin(), including after a new selection.
@@ -127,7 +137,7 @@ impl OpenPgp {
         &mut self,
         h: Header,
         w: &mut Workspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Sw> {
         self.used = 0;
         w.clear(p.memory);
@@ -176,7 +186,7 @@ impl OpenPgp {
         &mut self,
         b: &[u8],
         w: &mut Workspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Sw> {
         match self.request {
             Request::Buffered => {
@@ -192,12 +202,19 @@ impl OpenPgp {
         self.used += b.len();
         Ok(())
     }
-    pub(crate) fn abort_transaction(&mut self, p: &mut Platform<'_, impl crate::ports::Backends>) {
+    pub(crate) fn abort_transaction(
+        &mut self,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
+    ) {
         if matches!(self.request, Request::Certificate) {
             p.storage.stage_abort();
         }
     }
-    pub fn abort(&mut self, w: &mut Workspace, p: &mut Platform<'_, impl crate::ports::Backends>) {
+    pub fn abort(
+        &mut self,
+        w: &mut Workspace,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
+    ) {
         self.abort_transaction(p);
         self.request = Request::None;
         self.used = 0;
@@ -209,7 +226,11 @@ impl OpenPgp {
         matches!(self.response, Response::Certificate(_))
             || total > canokey_protocol::apdu::RESPONSE_PREEMPT_BYTES as u32
     }
-    pub fn close(&mut self, w: &mut Workspace, p: &mut Platform<'_, impl crate::ports::Backends>) {
+    pub fn close(
+        &mut self,
+        w: &mut Workspace,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
+    ) {
         p.memory.wipe(w.output);
         self.response = Response::Memory;
     }
@@ -222,7 +243,7 @@ impl OpenPgp {
         offset: usize,
         out: &mut [u8],
         w: &Workspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<usize, Sw> {
         match self.response {
             Response::Memory => {
@@ -242,7 +263,7 @@ impl OpenPgp {
         h: Header,
         le: u32,
         w: &mut Workspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(u32, Sw), Sw> {
         let result = match self.request {
             Request::Certificate => {
@@ -291,7 +312,7 @@ impl OpenPgp {
         h: Header,
         le: u32,
         w: &mut Workspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<u32, Sw> {
         let b = &w.input[..self.used];
         let tag = u16::from_be_bytes([h.p1, h.p2]);

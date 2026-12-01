@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Native-endian platform page ABI, matching the existing 512-byte config page.
 //! The loader owns bytes 0..4. Never include them in the CRC or reset them.
-use crate::ports::{Storage, StorageError};
-use canokey_ports::Device as _;
+use crate::platform_api::{Storage, StorageError};
+use canokey_platform_api::Device as _;
 pub const INITIALIZED: u32 = 1;
 pub const NFC: u32 = 1 << 1;
 pub const LED: u32 = 1 << 2;
@@ -162,7 +162,7 @@ pub fn enabled(s: &mut (impl Storage + ?Sized), mask: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ports::{Record, Storage};
+    use crate::platform_api::{Record, Storage};
     struct Disk {
         page: [u8; PAGE_BYTES],
         read_error: bool,
@@ -429,7 +429,7 @@ pub fn reset_admin(s: &mut (impl Storage + ?Sized)) -> Result<(), StorageError> 
 }
 
 /// Notification only touches disjoint device state after the page borrow ends.
-pub fn notify(p: &mut crate::Platform<'_, impl crate::ports::Backends>) {
+pub fn notify(p: &mut crate::Platform<'_, impl crate::platform_api::Backends>) {
     let flags = flags(p.storage).unwrap_or(0);
     p.device.configuration_changed(flags);
 }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Shared CTAP/U2F session, execution and response backing for all transports.
 use super::{Response, Session};
-use crate::{ports::Platform, runtime::workspace::SessionWorkspace};
+use crate::{platform_api::Platform, runtime::workspace::SessionWorkspace};
 use canokey_protocol::response::StatusWord as Sw;
 
 pub struct Applet {
@@ -29,14 +29,14 @@ impl Applet {
     pub(crate) fn reset_persistent(
         &mut self,
         w: &mut SessionWorkspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), super::Status> {
         self.close(w, p);
         self.session.reset_persistent(p)
     }
     pub fn install(
         &mut self,
-        _p: &mut Platform<'_, impl crate::ports::Backends>,
+        _p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Sw> {
         self.session.install();
         Ok(())
@@ -56,7 +56,7 @@ impl Applet {
     pub fn reset(
         &mut self,
         w: &mut SessionWorkspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) {
         self.session.abort_blob(p);
         self.session.reset(p.memory);
@@ -69,7 +69,7 @@ impl Applet {
     pub(crate) fn finish_hid(
         &mut self,
         w: &mut SessionWorkspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> usize {
         let message = self.finish_hid_command(w, p);
         self.complete(w, p, message)
@@ -78,7 +78,7 @@ impl Applet {
     fn finish_hid_command(
         &mut self,
         w: &mut SessionWorkspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Option<(u32, Sw)> {
         if let SessionWorkspace::CtapMessage(request) = w {
             let mut command = request.finish();
@@ -93,7 +93,7 @@ impl Applet {
         &mut self,
         command: &mut Result<super::Command, super::Status>,
         w: &mut SessionWorkspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) {
         self.response = self.session.execute(command, w, p);
     }
@@ -101,7 +101,7 @@ impl Applet {
         &mut self,
         command: &mut Result<super::Command, super::Status>,
         w: &mut SessionWorkspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> usize {
         self.dispatch(command, w, p);
         self.complete(w, p, None)
@@ -109,7 +109,7 @@ impl Applet {
     pub(super) fn complete(
         &mut self,
         w: &mut SessionWorkspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
         message: Option<(u32, Sw)>,
     ) -> usize {
         self.prepare(w, p);
@@ -125,7 +125,7 @@ impl Applet {
         offset: usize,
         output: &mut [u8],
         w: &mut SessionWorkspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Sw> {
         if let Some(sw) = self.message_status {
             let length = self.message_length;
@@ -151,7 +151,7 @@ impl Applet {
         offset: usize,
         output: &mut [u8],
         w: &mut SessionWorkspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<usize, Sw> {
         let n = self.response.apdu_chunk(output.len());
         if self.message_status.is_none() {
@@ -176,7 +176,7 @@ impl Applet {
         offset: usize,
         output: &mut [u8],
         w: &mut SessionWorkspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Sw> {
         if matches!(self.response, Response::Stream(_)) {
             let Some(mut stream) = w.ctap_stream() else {
@@ -191,7 +191,7 @@ impl Applet {
     fn prepare(
         &mut self,
         w: &mut SessionWorkspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) {
         let prepared = if let Response::Pending(plan) = self.response {
             // Request/Command frames have returned. Only this staged record
@@ -216,7 +216,7 @@ impl Applet {
     pub fn close(
         &mut self,
         w: &mut SessionWorkspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) {
         let staged = self.session.pending_registration.abort(p.storage);
         if let Some(mut stream) = w.ctap_stream() {

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::Response;
-use crate::ports::{Record, Storage, StorageError};
+use crate::platform_api::{Record, Storage, StorageError};
 use crate::runtime::workspace::SessionWorkspace;
 use canokey_protocol::response::StatusWord as Sw;
 

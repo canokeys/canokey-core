@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Test bridge for the C fixtures' native key and stream buffers.
 use canokey_native_crypto::CryptoBackend;
-use canokey_ports::{Crypto, KeyMaterial, KeyOperation};
+use canokey_platform_api::{Crypto, KeyMaterial, KeyOperation};
 
 /// # Safety
 /// Key must be an aligned, exclusive KeyMaterial. The fixture supplies
@@ -55,7 +55,7 @@ pub unsafe extern "C" fn ck_test_key(
 #[cfg(feature = "platform-stream")]
 mod stream {
     use super::*;
-    use canokey_ports::{CryptoScratch, StreamOperation};
+    use canokey_platform_api::{CryptoScratch, StreamOperation};
 
     /// # Safety
     /// Scratch and the input and output ranges are aligned and disjoint.

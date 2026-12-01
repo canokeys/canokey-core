@@ -31,7 +31,7 @@ mod cbor {
 fn streamed(bytes: &[u8], make: bool) -> Result<(), Status> {
     let mut parser = credential::Parser::<Status, 102, 2047>::new(make);
     parser.consume(bytes);
-    parser.finish_with(&canokey_ports::default_memory(), |_| ())
+    parser.finish_with(&canokey_platform_api::default_memory(), |_| ())
 }
 fn borrowed(bytes: &[u8], make: bool) -> Result<(), Status> {
     borrowed::Request::<Profile>::decode(bytes, make).map(|_| ())

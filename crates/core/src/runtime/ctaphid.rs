@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 //! CanoKey input ownership and parsing over the shared CTAPHID session.
-use canokey_ports::RequestLimits;
+use canokey_platform_api::RequestLimits;
 use canokey_protocol::ctaphid::{self as wire, Error, REPORT_SIZE};
-use canokey_transport_runtime::ctaphid::{Backend, Completion, Profile, Response, Session};
+use canokey_transport::ctaphid::{Backend, Completion, Profile, Response, Session};
 
-pub use canokey_transport_runtime::ctaphid::preserves_context;
+pub use canokey_transport::ctaphid::preserves_context;
 // Larger requests use PKE staging; context-preserving controls stay inline.
-const INLINE: usize = canokey_transport_runtime::ctaphid::INLINE_CONTROL_BYTES;
+const INLINE: usize = canokey_transport::ctaphid::INLINE_CONTROL_BYTES;
 /// One exclusive applet session, acquired before touching request scratch.
 /// begin must reject other active transports and retain yielded card context.
 /// close releases request storage, not the transport transaction. The caller

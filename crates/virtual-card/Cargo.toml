@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "canokey-virtual-card"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+[lib]
+crate-type = ["staticlib", "rlib"]
+[[bin]]
+name = "fido-hid-over-udp"
+path = "src/bin/udp.rs"
+required-features = ["udp-binary"]
+[[bin]]
+name = "host-regressions"
+path = "src/bin/regressions.rs"
+required-features = ["regression-binary"]
+[dependencies]
+canokey-native-crypto = { path = "../native-crypto", features = ["ctap", "piv", "platform-hmac"] }
+canokey-protocol = { path = "../protocol" }
+canokey-core = { path = "../core", default-features = false }
+canokey-ffi = { path = "../ffi", default-features = false, features = ["static-backend", "usb-hid", "admin", "pass", "oath", "openpgp", "piv", "ndef"] }
+# Simulated contactless presence without disabling the UDP HID endpoint.
+canokey-platform-api = { path = "../platform-api", features = ["nfc"] }
+libc = { version = "=0.2.189", optional = true }
+[features]
+default = []
+udp-binary = ["dep:libc"]
+pcsc-plugin = ["dep:libc"]
+regression-binary = ["pcsc-plugin"]
+usbip = ["canokey-ffi/usb-device", "canokey-ffi/usb-webusb"]
+ctap-restrict-algorithms = ["canokey-ffi/ctap-restrict-algorithms"]
+
+[lints]
+workspace = true

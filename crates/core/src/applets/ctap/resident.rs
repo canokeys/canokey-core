@@ -6,8 +6,8 @@ use super::{
     credential_request::Parameters,
     crypto::equal,
 };
-use crate::ports::{Platform, Record, StorageError};
-use canokey_ports::Storage as _;
+use crate::platform_api::{Platform, Record, StorageError};
+use canokey_platform_api::Storage as _;
 
 pub(super) use canokey_ctap::resident::{
     FIXED_BYTES, MAX_BYTES, RESIDENT, RP_DISPLAY_BYTES, RP_HASH_BYTES,
@@ -23,7 +23,7 @@ pub(super) const COPY_BYTES: usize = (GROUP_MEMBERS - 1) * MAX_BYTES;
 fn group_header(
     record: Record,
     header: &mut [u8; GROUP_HEADER],
-    p: &mut Platform<'_, impl crate::ports::Backends>,
+    p: &mut Platform<'_, impl crate::platform_api::Backends>,
 ) -> Result<(), Status> {
     *header = group::empty();
     let size = match p.storage.size(record) {
@@ -43,7 +43,7 @@ pub(super) fn replace(
     index: u8,
     value: &[u8],
     copy: &mut [u8; COPY_BYTES],
-    p: &mut Platform<'_, impl crate::ports::Backends>,
+    p: &mut Platform<'_, impl crate::platform_api::Backends>,
 ) -> Result<(), Status> {
     update(index, value, copy, true, p).map(|_| ())
 }
@@ -56,7 +56,7 @@ fn update(
     value: &[u8],
     copy: &mut [u8; COPY_BYTES],
     publish: bool,
-    p: &mut Platform<'_, impl crate::ports::Backends>,
+    p: &mut Platform<'_, impl crate::platform_api::Backends>,
 ) -> Result<Record, Status> {
     let record = Record::ctap_group(index / Record::CTAP_GROUP_MEMBERS).ok_or(Status::Other)?;
     if !value.is_empty() {
@@ -97,11 +97,11 @@ pub(super) fn space_status(error: StorageError) -> Status {
 }
 
 // The batch writer leases the shared file cache. Buffer unchanged peers first.
-struct ResidentUpdate<'a, 'p, B: crate::ports::Backends> {
+struct ResidentUpdate<'a, 'p, B: crate::platform_api::Backends> {
     record: Record,
     platform: &'a mut Platform<'p, B>,
 }
-impl<B: crate::ports::Backends> group::update::Backend for ResidentUpdate<'_, '_, B> {
+impl<B: crate::platform_api::Backends> group::update::Backend for ResidentUpdate<'_, '_, B> {
     type Error = Status;
     const BUFFER_PEERS: bool = true;
     const VALIDATE_PATCH_PEERS: bool = false;
@@ -173,7 +173,7 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Entry<'_>, Status> {
 pub(super) fn load(
     index: u8,
     out: &mut [u8],
-    p: &mut Platform<'_, impl crate::ports::Backends>,
+    p: &mut Platform<'_, impl crate::platform_api::Backends>,
 ) -> Result<Option<usize>, Status> {
     let record = Record::ctap_group(index / Record::CTAP_GROUP_MEMBERS).ok_or(Status::Other)?;
     let mut header = [0; GROUP_HEADER];
@@ -186,7 +186,7 @@ fn load_member(
     record: Record,
     header: &[u8; GROUP_HEADER],
     out: &mut [u8],
-    p: &mut Platform<'_, impl crate::ports::Backends>,
+    p: &mut Platform<'_, impl crate::platform_api::Backends>,
 ) -> Result<Option<usize>, Status> {
     let member = usize::from(index % Record::CTAP_GROUP_MEMBERS);
     let n = member_length(header, member);
@@ -216,7 +216,7 @@ impl Scan {
         &mut self,
         index: u8,
         out: &mut [u8],
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<Option<usize>, Status> {
         let group = index / Record::CTAP_GROUP_MEMBERS;
         let record = Record::ctap_group(group).ok_or(Status::Other)?;
@@ -233,7 +233,7 @@ impl Scan {
         &mut self,
         index: u8,
         out: &'a mut [u8],
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<Option<(usize, Entry<'a>)>, Status> {
         decode_loaded(self.load(index, out, p)?, out)
     }
@@ -246,7 +246,7 @@ impl Scan {
         rp: &[u8; RP_HASH_BYTES],
         uv: bool,
         out: &mut [u8],
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<Option<(u8, Id)>, Status> {
         scan::descending(next, |index| {
             Ok(self.read(index, out, p)?.and_then(|(_, entry)| {
@@ -263,7 +263,7 @@ impl Scan {
 pub(super) fn read<'a>(
     index: u8,
     out: &'a mut [u8],
-    p: &mut Platform<'_, impl crate::ports::Backends>,
+    p: &mut Platform<'_, impl crate::platform_api::Backends>,
 ) -> Result<Option<(usize, Entry<'a>)>, Status> {
     decode_loaded(load(index, out, p)?, out)
 }
@@ -280,7 +280,7 @@ pub(super) fn prepare(
     rp_hash: &[u8; RP_HASH_BYTES],
     out: &mut [u8],
     copy: &mut [u8; COPY_BYTES],
-    p: &mut Platform<'_, impl crate::ports::Backends>,
+    p: &mut Platform<'_, impl crate::platform_api::Backends>,
 ) -> Result<Record, Status> {
     let mut scan = Scan::new();
     let slot = scan::replacement(Record::CTAP_CREDENTIALS, |index| {
@@ -314,7 +314,7 @@ pub(super) fn find(
     id: &Id,
     rp_hash: &[u8; RP_HASH_BYTES],
     out: &mut [u8],
-    p: &mut Platform<'_, impl crate::ports::Backends>,
+    p: &mut Platform<'_, impl crate::platform_api::Backends>,
 ) -> Result<Option<(u8, usize)>, Status> {
     let mut scan = Scan::new();
     scan::ascending(0, Record::CTAP_CREDENTIALS, |index| {
@@ -325,13 +325,13 @@ pub(super) fn find(
 }
 
 pub(super) fn count(
-    buffer: &mut [u8; crate::ports::key_layout::SIZE],
+    buffer: &mut [u8; crate::platform_api::key_layout::SIZE],
     out: &mut [u8],
-    p: &mut Platform<'_, impl crate::ports::Backends>,
+    p: &mut Platform<'_, impl crate::platform_api::Backends>,
 ) -> Result<u8, Status> {
     // GetInfo lends the idle key workspace for a group read. Only the last
     // member of a large group can extend beyond this buffer.
-    const { assert!(GROUP_HEADER + COPY_BYTES <= crate::ports::key_layout::SIZE) };
+    const { assert!(GROUP_HEADER + COPY_BYTES <= crate::platform_api::key_layout::SIZE) };
     let mut reservation = canokey_ctap::workspace::Reservation::new(buffer, p.memory);
     let buffer = reservation.bytes();
     let mut sizes = [0; Record::CTAP_GROUPS as usize];
@@ -341,7 +341,7 @@ pub(super) fn count(
     let mut count = 0;
     for index in 0..sizes.len() {
         let size = sizes[index];
-        if size == canokey_ports::RECORD_ABSENT {
+        if size == canokey_platform_api::RECORD_ABSENT {
             continue;
         }
         let record = Record::ctap_group(index as u8).ok_or(Status::Other)?;
@@ -428,7 +428,7 @@ pub(super) mod tests {
         bytes
     }
 
-    use crate::ports::{Crypto, CryptoError, Device, Storage};
+    use crate::platform_api::{Crypto, CryptoError, Device, Storage};
     use std::vec::Vec;
 
     #[derive(Default)]
@@ -619,11 +619,11 @@ pub(super) mod tests {
             records: (0..4).map(|i| resident(i, 7, 1)).collect(),
             ..Records::default()
         };
-        let mut p = Platform::<canokey_ports::BackendTypes<_, _, _, _>> {
+        let mut p = Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
             storage: &mut storage,
             crypto: &mut Records::default(),
             device: &mut Records::default(),
-            memory: &canokey_ports::default_memory(),
+            memory: &canokey_platform_api::default_memory(),
         };
         let mut copy = [0xa5; COPY_BYTES];
         let mut value = resident(2, 7, 1).1;
@@ -653,11 +653,11 @@ pub(super) mod tests {
             let mut value = resident(0, 7, 1).1;
             value[3] = 0x7a;
             let mut copy = [0xa5; COPY_BYTES];
-            let mut p = Platform::<canokey_ports::BackendTypes<_, _, _, _>> {
+            let mut p = Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
                 storage: &mut storage,
                 crypto: &mut Records::default(),
                 device: &mut Records::default(),
-                memory: &canokey_ports::default_memory(),
+                memory: &canokey_platform_api::default_memory(),
             };
             assert_eq!(replace(0, &value, &mut copy, &mut p), Err(Status::Other));
             assert_eq!(p.storage.aborts, 0);
@@ -694,11 +694,11 @@ pub(super) mod tests {
                     resident(target, 7, 1).1
                 };
                 let mut copy = [0xa5; COPY_BYTES];
-                let mut p = Platform::<canokey_ports::BackendTypes<_, _, _, _>> {
+                let mut p = Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
                     storage: &mut storage,
                     crypto: &mut Records::default(),
                     device: &mut Records::default(),
-                    memory: &canokey_ports::default_memory(),
+                    memory: &canokey_platform_api::default_memory(),
                 };
                 replace(target, &value, &mut copy, &mut p).unwrap();
                 assert!(!p.storage.stage_open);
@@ -731,11 +731,11 @@ pub(super) mod tests {
             value.pop();
             *value.last_mut().unwrap() = 0; // Empty optional blob, valid shorter record.
             let mut copy = [0xa5; COPY_BYTES];
-            let mut p = Platform::<canokey_ports::BackendTypes<_, _, _, _>> {
+            let mut p = Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
                 storage: &mut storage,
                 crypto: &mut Records::default(),
                 device: &mut Records::default(),
-                memory: &canokey_ports::default_memory(),
+                memory: &canokey_platform_api::default_memory(),
             };
             assert_eq!(replace(1, &value, &mut copy, &mut p), Err(Status::Other));
             assert!(copy.iter().all(|&b| b == 0));
@@ -760,11 +760,11 @@ pub(super) mod tests {
                     .collect(),
                 ..Records::default()
             };
-            let mut p = Platform::<canokey_ports::BackendTypes<_, _, _, _>> {
+            let mut p = Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
                 storage: &mut storage,
                 crypto: &mut Records::default(),
                 device: &mut Records::default(),
-                memory: &canokey_ports::default_memory(),
+                memory: &canokey_platform_api::default_memory(),
             };
             let mut out = [0; MAX_BYTES];
             let mut scan = Scan::new();
@@ -795,11 +795,11 @@ pub(super) mod tests {
             records: std::vec![resident(0, 7, 1), resident(1, 8, 1)],
             ..Records::default()
         };
-        let mut p = Platform::<canokey_ports::BackendTypes<_, _, _, _>> {
+        let mut p = Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
             storage: &mut storage,
             crypto: &mut Records::default(),
             device: &mut Records::default(),
-            memory: &canokey_ports::default_memory(),
+            memory: &canokey_platform_api::default_memory(),
         };
         let mut out = [0; MAX_BYTES];
         let mut scan = Scan::new();
@@ -848,14 +848,14 @@ pub(super) mod tests {
             ],
             ..Records::default()
         };
-        let mut p = Platform::<canokey_ports::BackendTypes<_, _, _, _>> {
+        let mut p = Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
             storage: &mut storage,
             crypto: &mut Records::default(),
             device: &mut Records::default(),
-            memory: &canokey_ports::default_memory(),
+            memory: &canokey_platform_api::default_memory(),
         };
         let mut out = [0; MAX_BYTES];
-        let mut buffer = [0xa5; crate::ports::key_layout::SIZE];
+        let mut buffer = [0xa5; crate::platform_api::key_layout::SIZE];
         assert_eq!(count(&mut buffer, &mut out, &mut p), Ok(4));
         assert_eq!(p.storage.size_calls, usize::from(Record::CTAP_GROUPS));
         assert_eq!(p.storage.read_calls, 3);
@@ -915,13 +915,13 @@ pub(super) mod tests {
                 .collect(),
             ..Records::default()
         };
-        let mut p = Platform::<canokey_ports::BackendTypes<_, _, _, _>> {
+        let mut p = Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
             storage: &mut storage,
             crypto: &mut Records::default(),
             device: &mut Records::default(),
-            memory: &canokey_ports::default_memory(),
+            memory: &canokey_platform_api::default_memory(),
         };
-        let mut buffer = [0xa5; crate::ports::key_layout::SIZE];
+        let mut buffer = [0xa5; crate::platform_api::key_layout::SIZE];
         let mut out = [0; MAX_BYTES];
         assert!(group::MAX_GROUP_BYTES > buffer.len());
         assert_eq!(
@@ -952,11 +952,11 @@ pub(super) mod tests {
             if case == 3 {
                 storage.fail = Some(StorageError::Uncertain);
             }
-            let mut p = Platform::<canokey_ports::BackendTypes<_, _, _, _>> {
+            let mut p = Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
                 storage: &mut storage,
                 crypto: &mut Records::default(),
                 device: &mut Records::default(),
-                memory: &canokey_ports::default_memory(),
+                memory: &canokey_platform_api::default_memory(),
             };
             if case == 0 {
                 assert!(read(0, &mut out, &mut p).unwrap().is_none());
@@ -965,7 +965,7 @@ pub(super) mod tests {
                 assert_eq!(entry.rp_hash, &[7; 32]);
             } else {
                 assert!(matches!(read(4, &mut out, &mut p), Err(Status::Other)));
-                let mut buffer = [0; crate::ports::key_layout::SIZE];
+                let mut buffer = [0; crate::platform_api::key_layout::SIZE];
                 assert_eq!(count(&mut buffer, &mut out, &mut p), Err(Status::Other));
             }
         }

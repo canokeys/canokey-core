@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #![cfg(feature = "ndef")]
+use canokey_core::applets::ndef::{DEFAULT_CC, Failure, File, Ndef, Store};
 use canokey_protocol::response::StatusWord as Sw;
-use canokey_rust_core::applets::ndef::{DEFAULT_CC, Failure, File, Ndef, Store};
 #[derive(Default)]
 struct Disk {
     cc: Option<Vec<u8>>,
@@ -284,7 +284,7 @@ fn capability_cache_reload_missing_file_and_recovery() {
 
 mod apdu {
     use super::*;
-    use canokey_rust_core::{Core, Platform, ports::*};
+    use canokey_core::{Core, Platform, platform_api::*};
     struct Records(Disk);
     fn file(r: Record) -> File {
         match r {
@@ -358,7 +358,7 @@ mod apdu {
     }
     fn exchange(
         core: &mut Core,
-        p: &mut Platform<'_, impl canokey_ports::Backends>,
+        p: &mut Platform<'_, impl canokey_platform_api::Backends>,
         bytes: &[u8],
     ) -> Vec<u8> {
         let reply = core.receive(4, bytes, p);
@@ -371,13 +371,13 @@ mod apdu {
         let mut records = Records(Disk::default());
         let mut crypto = UnusedCrypto;
         let mut device = DeviceStub;
-        let mut p = Platform::<canokey_ports::BackendTypes<_, _, _, _>> {
+        let mut p = Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
             storage: &mut records,
             crypto: &mut crypto,
             device: &mut device,
             memory: &Wipe,
         };
-        canokey_rust_core::applets::ndef::Applet::install(false, &mut p).unwrap();
+        canokey_core::applets::ndef::Applet::install(false, &mut p).unwrap();
         let mut core = Core::new();
         let select = [0, 0xa4, 4, 0, 7, 0xd2, 0x76, 0, 0, 0x85, 1, 1];
         assert_eq!(exchange(&mut core, &mut p, &select), [0x90, 0]);
@@ -445,7 +445,7 @@ mod apdu {
             [0x69, 0x85]
         );
         p.storage.replace(Record::NdefMessage, &[0; 32]).unwrap();
-        canokey_rust_core::applets::ndef::Applet::install(false, &mut p).unwrap();
+        canokey_core::applets::ndef::Applet::install(false, &mut p).unwrap();
         assert_eq!(Storage::size(p.storage, Record::NdefMessage).unwrap(), 32);
         assert_eq!(
             exchange(&mut core, &mut p, &[0, 0xa4, 0, 12, 2, 0, 1]),
@@ -461,13 +461,13 @@ mod apdu {
         let mut records = Records(Disk::default());
         let mut crypto = UnusedCrypto;
         let mut device = DeviceStub;
-        let mut p = Platform::<canokey_ports::BackendTypes<_, _, _, _>> {
+        let mut p = Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
             storage: &mut records,
             crypto: &mut crypto,
             device: &mut device,
             memory: &Wipe,
         };
-        canokey_rust_core::applets::ndef::Applet::install(false, &mut p).unwrap();
+        canokey_core::applets::ndef::Applet::install(false, &mut p).unwrap();
         let mut core = Core::new();
         exchange(
             &mut core,

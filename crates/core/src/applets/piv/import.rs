@@ -2,8 +2,8 @@
 //! Private components go directly into the shared key workspace, never a wire buffer.
 use super::repository as repo;
 use super::wire::key_tag;
-use crate::ports::alg;
-use crate::ports::key_layout;
+use crate::platform_api::alg;
+use crate::platform_api::key_layout;
 use canokey_protocol::{
     response::StatusWord as Sw,
     tlv::length::{Feed, LengthState},
@@ -46,7 +46,7 @@ impl Import {
     pub fn feed(
         &mut self,
         b: &[u8],
-        key: &mut [u8; crate::ports::key_layout::SIZE],
+        key: &mut [u8; crate::platform_api::key_layout::SIZE],
     ) -> Result<(), Sw> {
         let a = self.meta[repo::ALGORITHM];
         for &v in b {
@@ -111,7 +111,7 @@ impl Import {
                 }
                 Phase::PolicyTag => {
                     if !matches!(v, key_tag::PIN_POLICY | key_tag::TOUCH_POLICY) {
-                        if crate::ports::mlkem::parameters(a).is_some() {
+                        if crate::platform_api::mlkem::parameters(a).is_some() {
                             return Err(Sw::WRONG_DATA);
                         }
                         self.phase = Phase::IgnoredTail;
@@ -135,7 +135,7 @@ impl Import {
         }
         Ok(())
     }
-    pub fn finish(&self, key: &mut [u8; crate::ports::key_layout::SIZE]) -> Result<(), Sw> {
+    pub fn finish(&self, key: &mut [u8; crate::platform_api::key_layout::SIZE]) -> Result<(), Sw> {
         if !matches!(self.phase, Phase::PolicyTag | Phase::IgnoredTail) {
             return Err(Sw::WRONG_LENGTH);
         }

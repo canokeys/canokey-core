@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-use canokey_rust_core::{Core, ports::*};
+use canokey_core::{Core, platform_api::*};
 #[derive(Default)]
 pub struct Backend {
     pub generated: usize,
@@ -71,22 +71,21 @@ impl Memory for Backend {
 pub fn with_platform<T>(
     crypto: &mut Backend,
     run: impl FnOnce(
-        &mut Platform<'_, canokey_ports::BackendTypes<Backend, Backend, Backend, Backend>>,
+        &mut Platform<'_, canokey_platform_api::BackendTypes<Backend, Backend, Backend, Backend>>,
     ) -> T,
 ) -> T {
-    run(&mut Platform::<canokey_ports::BackendTypes<_, _, _, _>> {
-        storage: &mut Backend::default(),
-        crypto,
-        device: &mut Backend::default(),
-        memory: &Backend::default(),
-    })
+    run(
+        &mut Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
+            storage: &mut Backend::default(),
+            crypto,
+            device: &mut Backend::default(),
+            memory: &Backend::default(),
+        },
+    )
 }
 pub fn execute(
     core: &mut Core,
-    command: Result<
-        canokey_rust_core::applets::ctap::Command,
-        canokey_rust_core::applets::ctap::Status,
-    >,
+    command: Result<canokey_core::applets::ctap::Command, canokey_core::applets::ctap::Status>,
 ) -> Vec<u8> {
     with_platform(&mut Backend::default(), |p| {
         let n = core.execute_ctap(command, p);

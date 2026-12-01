@@ -291,7 +291,7 @@ fn abandoned_unknown_values_cannot_contaminate_the_next_request() {
     for split in 1..wire.len() {
         let mut request = Request::new();
         request.consume(&wire[..split]);
-        request.clear(&canokey_ports::default_memory());
+        request.clear(&canokey_platform_api::default_memory());
         request.consume(&[GET_INFO]);
         assert!(matches!(request.finish(), Ok(Command::GetInfo)));
     }

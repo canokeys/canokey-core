@@ -6,10 +6,10 @@ use super::wire::{
     wire_alg,
 };
 use super::{codec, ga::Ga, import::Import, pin::Pins, repository as repo};
-use crate::ports::alg;
-use crate::ports::{CryptoScratch, StreamOperation};
+use crate::platform_api::alg;
+use crate::platform_api::{CryptoScratch, StreamOperation};
 use crate::runtime::workspace::SessionWorkspace;
-use canokey_ports::{Crypto as _, Device as _, Memory as _, Storage as _};
+use canokey_platform_api::{Crypto as _, Device as _, Memory as _, Storage as _};
 mod keys;
 mod management;
 mod metadata;
@@ -18,7 +18,7 @@ mod provision;
 mod stream;
 use crate::{
     Platform,
-    ports::{KeyOperation, Record, StorageError},
+    platform_api::{KeyOperation, Record, StorageError},
     runtime::{presence, workspace::Workspace},
 };
 use canokey_protocol::{apdu::Header, response::StatusWord as Sw};
@@ -36,9 +36,9 @@ pub(crate) fn init_stream(
     algorithm: u8,
     operation: StreamOperation,
     scratch: &mut CryptoScratch,
-    p: &mut Platform<'_, impl crate::ports::Backends>,
+    p: &mut Platform<'_, impl crate::platform_api::Backends>,
 ) -> Result<usize, Sw> {
-    let mut seed = [0; crate::ports::mlkem::SEED_BYTES];
+    let mut seed = [0; crate::platform_api::mlkem::SEED_BYTES];
     let result = (|| {
         p.storage
             .read_at(
@@ -65,7 +65,7 @@ pub(crate) fn init_public_stream(
     id: usize,
     algorithm: u8,
     scratch: &mut CryptoScratch,
-    p: &mut Platform<'_, impl crate::ports::Backends>,
+    p: &mut Platform<'_, impl crate::platform_api::Backends>,
 ) -> Result<usize, Sw> {
     init_stream(id, algorithm, StreamOperation::PublicInit, scratch, p)
 }
@@ -158,7 +158,7 @@ impl Piv {
     pub(super) fn clear_agreement(
         &mut self,
         w: &mut crate::runtime::workspace::Workspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) {
         self.agreement = None;
         p.memory.wipe(w.agreement);
@@ -197,7 +197,7 @@ impl Piv {
     fn reset_classic(
         &mut self,
         w: &mut Workspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) {
         // cancel_classic clears the retained agreement below.
         self.pins.reset();
@@ -209,14 +209,14 @@ impl Piv {
         self.close_classic(w, p);
     }
     #[inline(never)]
-    fn auth_clear(&mut self, p: &mut Platform<'_, impl crate::ports::Backends>) {
+    fn auth_clear(&mut self, p: &mut Platform<'_, impl crate::platform_api::Backends>) {
         self.auth_mode = AuthMode::None;
         p.memory.wipe(&mut self.challenge);
     }
     fn select_classic(
         &mut self,
         w: &mut Workspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<u32, Sw> {
         self.clear_agreement(w, p);
         self.auth_clear(p);
@@ -259,7 +259,7 @@ impl Piv {
     fn cancel_classic(
         &mut self,
         w: &mut Workspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) {
         if matches!(self.request, Request::Put) {
             p.storage.stage_abort()
@@ -276,7 +276,7 @@ impl Piv {
         &mut self,
         h: Header,
         w: &mut Workspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Sw> {
         self.used = 0;
         self.memory(0);
@@ -340,7 +340,7 @@ impl Piv {
         &mut self,
         b: &[u8],
         w: &mut Workspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Sw> {
         match self.request {
             Request::Ga => {
@@ -367,7 +367,7 @@ impl Piv {
         h: Header,
         le: u32,
         w: &mut Workspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(u32, Sw), Sw> {
         let r = match self.request {
             Request::Ga => self
@@ -458,7 +458,7 @@ impl Piv {
     fn touch(
         &mut self,
         policy: u8,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Sw> {
         if policy < policy::TOUCH_ALWAYS {
             return Ok(());
@@ -484,7 +484,7 @@ impl Piv {
         h: Header,
         le: u32,
         w: &mut Workspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<u32, Sw> {
         match h.ins {
             // Exact SELECT-by-name belongs to the global AID router.
@@ -655,7 +655,7 @@ impl Piv {
         offset: usize,
         out: &mut [u8],
         w: &Workspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<usize, Sw> {
         if !canokey_protocol::response::checked_window(
             offset,
@@ -684,7 +684,7 @@ impl Piv {
         }
         Ok(out.len())
     }
-    fn abort_generation(&mut self, p: &mut Platform<'_, impl crate::ports::Backends>) {
+    fn abort_generation(&mut self, p: &mut Platform<'_, impl crate::platform_api::Backends>) {
         if self.pending_commit.take().is_some() {
             p.storage.stage_abort();
         }
@@ -692,7 +692,7 @@ impl Piv {
     fn close_classic(
         &mut self,
         w: &mut Workspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) {
         self.abort_generation(p);
         p.memory.wipe(w.output);

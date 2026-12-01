@@ -4,7 +4,7 @@
 //! session workspace; no product storage layout or command state lives here.
 use crate::provision::PRIVATE_KEY_BYTES;
 use crate::signing::{DIGEST_BYTES, MAX_ES256_SIGNATURE_BYTES, RAW_SIGNATURE_BYTES};
-use canokey_ports::{
+use canokey_platform_api::{
     Backends, Crypto as _, CryptoScratch, Device as _, DigestOperation as Hash, HashState,
     Memory as _, Platform, StreamOperation as Op, alg,
 };
@@ -33,7 +33,7 @@ pub trait Profile<B: Backends> {
 // Bounded envelope storage, excluding streamed public key/signature/certificate.
 // stage() checks prefix + tail + assertion authData against this workspace slice.
 pub const FRAMING_BYTES: usize = 768;
-const MATERIAL_BYTES: usize = DIGEST_BYTES + canokey_ports::mldsa::SEED_BYTES;
+const MATERIAL_BYTES: usize = DIGEST_BYTES + canokey_platform_api::mldsa::SEED_BYTES;
 const PUBLIC_HASH_WINDOW_BYTES: usize = 128;
 // RFC 8949: byte-string lengths below 24 are encoded in the initial byte.
 const CBOR_INLINE_LENGTH_LIMIT: usize = 24;
@@ -85,7 +85,7 @@ impl Framing {
         }
     }
     #[inline(never)]
-    pub fn clear(&mut self, memory: &(impl canokey_ports::Memory + ?Sized)) {
+    pub fn clear(&mut self, memory: &(impl canokey_platform_api::Memory + ?Sized)) {
         memory.wipe(&mut self.bytes);
         memory.wipe(&mut self.material);
         self.algorithm = alg::P256;
@@ -105,9 +105,9 @@ impl Framing {
         &mut self,
         plan: Pending,
         input: &[u8],
-        memory: &(impl canokey_ports::Memory + ?Sized),
-    ) -> Result<canokey_ports::mldsa::Parameters, ()> {
-        let params = canokey_ports::mldsa::parameters(plan.algorithm).ok_or(())?;
+        memory: &(impl canokey_platform_api::Memory + ?Sized),
+    ) -> Result<canokey_platform_api::mldsa::Parameters, ()> {
+        let params = canokey_platform_api::mldsa::parameters(plan.algorithm).ok_or(())?;
         if plan.output + plan.auth > FRAMING_BYTES {
             return Err(());
         }
@@ -123,7 +123,7 @@ impl Framing {
     /// Called after classic key/input erasure and primitive replacement. Seed
     /// staging is erased by prepare on every exit, including failed init.
     #[inline(always)]
-    pub fn activate(&mut self, plan: Pending, params: canokey_ports::mldsa::Parameters) {
+    pub fn activate(&mut self, plan: Pending, params: canokey_platform_api::mldsa::Parameters) {
         self.algorithm = plan.algorithm;
         self.generated_at = match plan.mode {
             Mode::Make | Mode::Public => plan.public_at,
@@ -162,9 +162,9 @@ struct Part {
     length: usize,
 }
 impl Stream<'_> {
-    fn parameters(&self) -> canokey_ports::mldsa::Parameters {
+    fn parameters(&self) -> canokey_platform_api::mldsa::Parameters {
         // stage() validates the selected algorithm before activate() installs it.
-        canokey_ports::mldsa::parameters(self.framing.algorithm).unwrap()
+        canokey_platform_api::mldsa::parameters(self.framing.algorithm).unwrap()
     }
     pub fn prepare<P: Profile<B>, B: Backends>(
         &mut self,
@@ -255,7 +255,7 @@ impl Stream<'_> {
             return Err(P::invalid());
         }
         let mut hash = HashState {
-            bytes: [0x00; canokey_ports::HASH_STATE_BYTES],
+            bytes: [0x00; canokey_platform_api::HASH_STATE_BYTES],
         };
         let digest_result = self.attestation_digest::<P, B>(plan, &mut hash, p);
         let _ = p.crypto.digest(Hash::Abort, &mut hash, &[], &mut []);

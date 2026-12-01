@@ -3,7 +3,7 @@
 extern crate std;
 use super::*;
 use crate::{
-    ports::{Crypto, CryptoError, Device, Memory, Record, Storage, StorageError},
+    platform_api::{Crypto, CryptoError, Device, Memory, Record, Storage, StorageError},
     runtime::workspace::SessionWorkspace,
 };
 use std::{vec, vec::Vec};
@@ -126,8 +126,8 @@ impl Fixture {
             device: NoTouch,
         }
     }
-    fn platform(&mut self) -> Platform<'_, impl crate::ports::Backends> {
-        Platform::<canokey_ports::BackendTypes<_, _, _, _>> {
+    fn platform(&mut self) -> Platform<'_, impl crate::platform_api::Backends> {
+        Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
             storage: &mut self.storage,
             crypto: &mut self.crypto,
             device: &mut self.device,

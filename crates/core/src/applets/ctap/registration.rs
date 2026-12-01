@@ -2,7 +2,7 @@
 //! Deferred resident publication owns only a staged record capability. Request
 //! fields and primitive scratch remain with their existing workspace owners.
 use super::Status;
-use crate::ports::{Record, Storage};
+use crate::platform_api::{Record, Storage};
 use core::num::NonZeroU8;
 
 // CTAP group record IDs are nonzero. Keep the optional publication in one byte

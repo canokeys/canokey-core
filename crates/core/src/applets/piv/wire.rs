@@ -2,7 +2,7 @@
 //! PIV card wire assignments (NIST SP 800-73 plus CanoKey extensions).
 //! INS is the APDU instruction byte. TLV means tag/length/value; GA means
 //! GENERAL AUTHENTICATE. wire_alg identifies algorithms on the card interface,
-//! while ports::alg identifies primitives in the C/Rust crypto ABI.
+//! while platform_api::alg identifies primitives in the C/Rust crypto ABI.
 pub(super) mod ins {
     pub const INS_ATTEST: u8 = 0xf9;
     pub const INS_PUT_DATA: u8 = 0xdb;

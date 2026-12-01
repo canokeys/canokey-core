@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::*;
-use crate::ports::*;
+use crate::platform_api::*;
 
 #[derive(Default)]
 struct Store {
@@ -73,7 +73,7 @@ impl Memory for MemoryBackend {
 
 macro_rules! platform {
     ($store:expr) => {
-        Platform::<canokey_ports::BackendTypes<_, _, _, _>> {
+        Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
             storage: $store,
             crypto: &mut CryptoBackend,
             device: &mut DeviceBackend,

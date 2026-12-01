@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Wire descriptors; all multibyte fields are explicitly little-endian.
 use canokey_protocol::{apdu, ccid, usb::*};
-use canokey_transport_runtime::usb::descriptors as common;
-pub use canokey_transport_runtime::usb::{CTAP_HID, CTAP_REPORT, LANGUAGE};
+use canokey_transport::usb::descriptors as common;
+pub use canokey_transport::usb::{CTAP_HID, CTAP_REPORT, LANGUAGE};
 // Report 1: modifiers, reserved byte, five keys and five LED bits.
 // Report 2: relative Consumer usage 0x01AE (AL Keyboard Layout), retained
 // from the original descriptor. Runtime's eject report uses usage 0xB8.
@@ -209,5 +209,5 @@ impl Configuration {
 }
 
 pub fn string(text: &[u8], out: &mut [u8; CONTROL_BUFFER_BYTES]) -> usize {
-    canokey_transport_runtime::usb::string(text, out)
+    canokey_transport::usb::string(text, out)
 }

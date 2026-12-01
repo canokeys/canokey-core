@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Provisioned SM2 COSE identifiers; products retain authorization and recovery.
-use crate::ports::Sm2Settings;
-use canokey_ports::StorageError;
+use crate::platform_api::Sm2Settings;
+use canokey_platform_api::StorageError;
 
 /// Persistent record: signed curve identifier, then signed algorithm identifier,
 /// each a four-byte big-endian integer. This is the CanoKey provisioning ABI,
@@ -39,7 +39,7 @@ impl Sm2 {
         // COSE curves and ES256/EdDSA/ML-DSA algorithm assignments.
         if matches!(value.curve, 0..=8 | 256..=259)
             || matches!(value.algorithm, ES256 | EDDSA)
-            || canokey_ports::mldsa::from_cose(value.algorithm).is_some()
+            || canokey_platform_api::mldsa::from_cose(value.algorithm).is_some()
         {
             return None;
         }

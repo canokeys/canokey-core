@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Device callbacks for the optional compatibility C composition.
-use canokey_ports::Device;
-use canokey_ports::contracts::board_info_kind;
+use canokey_platform_api::Device;
+use canokey_platform_api::contracts::board_info_kind;
 
 /// Native platform capability, created only at the serialized FFI boundary.
 /// The marker prevents transferring a borrowed hardware session across threads.
@@ -66,7 +66,7 @@ unsafe extern "C" {
 #[cfg(feature = "ctap")]
 // Keep the independent polling latch out of LLVM's merged transport globals.
 #[cfg_attr(target_os = "none", unsafe(link_section = ".bss.ck_device_presence"))]
-static mut PRESENCE: canokey_ports::Polling = canokey_ports::Polling::new();
+static mut PRESENCE: canokey_platform_api::Polling = canokey_platform_api::Polling::new();
 
 // Main loop only, including while neither transport owns a core session.
 #[cfg(all(feature = "ctap", feature = "native-platform"))]
@@ -105,7 +105,7 @@ impl<R: DeviceRuntime> Device for DeviceBackend<R> {
         #[cfg(feature = "device-runtime")]
         {
             if kind == board_info_kind::CHIP_ID {
-                let mut id = [0; canokey_ports::contracts::CHIP_ID_BYTES];
+                let mut id = [0; canokey_platform_api::contracts::CHIP_ID_BYTES];
                 // SAFETY: The device adapter is used by the serialized board loop with its callbacks installed.
                 unsafe {
                     ck_board_chip_id(id.as_mut_ptr());
@@ -133,7 +133,7 @@ impl<R: DeviceRuntime> Device for DeviceBackend<R> {
                     .unwrap_or("0.0.0")
                     .as_bytes(),
                 board_info_kind::PRODUCT => b"CanoKey Rust Virtual Card",
-                board_info_kind::CHIP_ID => &[0; canokey_ports::contracts::CHIP_ID_BYTES],
+                board_info_kind::CHIP_ID => &[0; canokey_platform_api::contracts::CHIP_ID_BYTES],
                 _ => option_env!("CANOKEY_CORE_SHA")
                     .unwrap_or("unknown")
                     .as_bytes(),

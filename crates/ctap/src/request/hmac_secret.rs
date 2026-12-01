@@ -86,7 +86,7 @@ impl Parameters {
             protocol: Protocol::One,
         }
     }
-    pub fn clear(&mut self, memory: &(impl canokey_ports::Memory + ?Sized)) {
+    pub fn clear(&mut self, memory: &(impl canokey_platform_api::Memory + ?Sized)) {
         memory.wipe(&mut self.agreement);
         memory.wipe(&mut self.salt);
         memory.wipe(&mut self.auth);

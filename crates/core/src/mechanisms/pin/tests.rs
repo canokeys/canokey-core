@@ -118,7 +118,7 @@ fn blocked_and_invalid_records_cannot_commit() {
 #[cfg(any(feature = "admin", feature = "openpgp"))]
 mod records {
     use super::*;
-    use crate::ports::*;
+    use crate::platform_api::*;
     use core::cell::Cell;
     struct Store {
         value: [u8; 68],
@@ -222,7 +222,7 @@ mod records {
     }
     macro_rules! platform {
         ($store:expr,$memory:expr) => {
-            Platform::<canokey_ports::BackendTypes<_, _, _, _>> {
+            Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
                 storage: $store,
                 crypto: &mut Primitives,
                 device: &mut Board,

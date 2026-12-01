@@ -4,7 +4,7 @@ use super::{
     Applet, Request, Response,
     apdu::{INS_MSG, valid_message_parameters},
 };
-use crate::{ports::Platform, runtime::workspace::SessionWorkspace};
+use crate::{platform_api::Platform, runtime::workspace::SessionWorkspace};
 use canokey_protocol::response::StatusWord as Sw;
 
 impl Applet {
@@ -12,7 +12,7 @@ impl Applet {
         &mut self,
         command: &mut Message,
         w: &mut SessionWorkspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> usize {
         let message = self.dispatch_message(command, w, p);
         self.complete(w, p, Some(message))
@@ -21,7 +21,7 @@ impl Applet {
         &mut self,
         command: &mut Message,
         w: &mut SessionWorkspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> (u32, Sw) {
         let limit = match command {
             Message::Ctap(_, limit) | Message::U2f(_, limit) => *limit,
@@ -80,7 +80,7 @@ impl Applet {
         &mut self,
         bytes: &[u8],
         w: &mut SessionWorkspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Option<usize> {
         // Without retained output, native MSG routes C0 like any unsupported
         // instruction. The generic APDU GET RESPONSE policy is separate.
@@ -170,7 +170,7 @@ impl MessageParser {
             self.decoder = None;
         }
     }
-    pub(crate) fn clear(&mut self, memory: &(impl crate::ports::Memory + ?Sized)) {
+    pub(crate) fn clear(&mut self, memory: &(impl crate::platform_api::Memory + ?Sized)) {
         match &mut self.request {
             MessageInput::Ctap(r) => r.clear(memory),
             MessageInput::U2f(r) => r.clear(memory),

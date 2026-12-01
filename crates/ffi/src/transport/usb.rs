@@ -13,7 +13,7 @@ const HALT_PAIR_MASK: u8 = 0x03;
 fn halt_bit(ep: u8) -> u8 {
     1 << ((ep & ENDPOINT_NUMBER_MASK) * HALT_BITS_PER_ENDPOINT + (ep >> 7))
 }
-use canokey_rust_core::runtime::usb::{
+use canokey_core::runtime::usb::{
     ControlIn, Device, Reply,
     descriptors::{Configuration, Interfaces},
 };
@@ -77,12 +77,12 @@ struct UsbState {
     phase: Phase,
     #[cfg(feature = "usb-webusb")]
     control_web: bool,
-    control_source: canokey_rust_core::runtime::usb::bos::Descriptor,
+    control_source: canokey_core::runtime::usb::bos::Descriptor,
     descriptor_active: bool,
     control_in: ControlIn,
     // IRQ and main loop share lifecycle acknowledgement and IN leases under
     // the USB mask.
-    lifecycle: canokey_transport_runtime::usb::Lifecycle,
+    lifecycle: canokey_transport::usb::Lifecycle,
     tx: [Tx; 4],
     control: [u8; CONTROL_BUFFER_BYTES],
 }
@@ -94,10 +94,10 @@ static mut USB: UsbState = UsbState {
     phase: Phase::Idle,
     #[cfg(feature = "usb-webusb")]
     control_web: false,
-    control_source: canokey_rust_core::runtime::usb::bos::Descriptor::Bos,
+    control_source: canokey_core::runtime::usb::bos::Descriptor::Bos,
     descriptor_active: false,
     control_in: ControlIn::new(),
-    lifecycle: canokey_transport_runtime::usb::Lifecycle::new(),
+    lifecycle: canokey_transport::usb::Lifecycle::new(),
     tx: [Tx::EMPTY; 4],
     control: [0; CONTROL_BUFFER_BYTES],
 };
@@ -705,7 +705,7 @@ pub unsafe extern "C" fn ck_transport_progress() -> u8 {
 ///
 /// # Safety
 /// Call on the serialized main loop with the installed Provider. Core may already be executing.
-pub unsafe fn progress<P: crate::composition::Provider>() -> u8 {
+pub unsafe fn progress<P: crate::entry::Provider>() -> u8 {
     use crate::transport::ccid::io::ck_ccid_progress;
     #[cfg(all(feature = "usb-hid", not(test)))]
     use crate::transport::ccid::presence_progress;
