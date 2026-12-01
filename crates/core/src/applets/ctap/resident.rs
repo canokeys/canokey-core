@@ -580,6 +580,16 @@ pub(super) mod tests {
         }
     }
     impl Crypto for Records {
+        canokey_platform_api::unsupported_crypto!(
+            p256_sign,
+            sha256,
+            aes256_cbc,
+            digest,
+            stream,
+            rewind_public,
+            aes192,
+            key_operation
+        );
         fn mac(&mut self, _: u8, _: &[u8], _: &[u8], _: &mut [u8; 64]) -> Result<(), CryptoError> {
             unreachable!()
         }

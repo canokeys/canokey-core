@@ -550,6 +550,16 @@ mod tests {
         calls: usize,
     }
     impl crate::platform_api::Crypto for Mac {
+        canokey_platform_api::unsupported_crypto!(
+            p256_sign,
+            sha256,
+            aes256_cbc,
+            digest,
+            stream,
+            rewind_public,
+            aes192,
+            key_operation
+        );
         fn mac(
             &mut self,
             algorithm: u8,

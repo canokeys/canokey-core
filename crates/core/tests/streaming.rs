@@ -39,6 +39,16 @@ impl Storage for StorageBackend {
 }
 struct CryptoBackend;
 impl Crypto for CryptoBackend {
+    canokey_platform_api::unsupported_crypto!(
+        p256_sign,
+        sha256,
+        aes256_cbc,
+        digest,
+        stream,
+        rewind_public,
+        aes192,
+        key_operation
+    );
     fn mac(&mut self, _: u8, _: &[u8], _: &[u8], _: &mut [u8; 64]) -> Result<(), CryptoError> {
         unreachable!()
     }
@@ -588,6 +598,15 @@ fn extended_nfc_source_is_bounded_releases_before_crypto_and_resets_old_chain() 
     use std::{cell::Cell, rc::Rc};
     struct Probe(Rc<Cell<bool>>, usize);
     impl Crypto for Probe {
+        canokey_platform_api::unsupported_crypto!(
+            p256_sign,
+            sha256,
+            aes256_cbc,
+            digest,
+            stream,
+            rewind_public,
+            aes192
+        );
         fn key_operation(
             &mut self,
             op: KeyOperation,

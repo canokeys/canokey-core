@@ -54,6 +54,15 @@ struct Stage;
 struct Erasure;
 struct Primitives(canokey_crypto_backend::CryptoBackend);
 impl Crypto for Primitives {
+    canokey_platform_api::unsupported_crypto!(
+        p256_sign,
+        sha256,
+        aes256_cbc,
+        digest,
+        stream,
+        rewind_public,
+        aes192
+    );
     fn key_operation(
         &mut self,
         op: KeyOperation,

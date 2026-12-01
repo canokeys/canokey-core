@@ -81,6 +81,16 @@ impl Storage for Stage {
 }
 struct NoCrypto;
 impl Crypto for NoCrypto {
+    canokey_platform_api::unsupported_crypto!(
+        p256_sign,
+        sha256,
+        aes256_cbc,
+        digest,
+        stream,
+        rewind_public,
+        aes192,
+        key_operation
+    );
     fn random(&mut self, _: &mut [u8]) -> Result<(), CryptoError> {
         panic!("staging must not request randomness")
     }

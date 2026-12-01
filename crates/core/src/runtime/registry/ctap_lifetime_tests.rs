@@ -12,6 +12,16 @@ impl Storage for NoIo {
     }
 }
 impl Crypto for NoIo {
+    canokey_platform_api::unsupported_crypto!(
+        p256_sign,
+        sha256,
+        aes256_cbc,
+        digest,
+        stream,
+        rewind_public,
+        aes192,
+        key_operation
+    );
     fn random(&mut self, _: &mut [u8]) -> Result<(), CryptoError> {
         panic!("response close must not generate keys")
     }
@@ -104,6 +114,15 @@ struct Abort {
     fail: bool,
 }
 impl Crypto for Abort {
+    canokey_platform_api::unsupported_crypto!(
+        p256_sign,
+        sha256,
+        aes256_cbc,
+        digest,
+        rewind_public,
+        aes192,
+        key_operation
+    );
     fn random(&mut self, _: &mut [u8]) -> Result<(), CryptoError> {
         unreachable!()
     }

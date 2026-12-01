@@ -82,6 +82,7 @@ impl Storage for Backend {
     }
 }
 impl Crypto for Backend {
+    canokey_platform_api::unsupported_crypto!(p256_sign, digest, stream, rewind_public, aes192);
     fn key_operation(
         &mut self,
         op: KeyOperation,

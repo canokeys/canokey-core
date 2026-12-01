@@ -103,6 +103,7 @@ struct Primitives {
     opens: usize,
 }
 impl Crypto for Primitives {
+    canokey_platform_api::unsupported_crypto!(aes256_cbc, rewind_public, aes192);
     fn sha256(&mut self, _: &[u8], out: &mut [u8; 32]) -> Result<(), CryptoError> {
         out.fill(0x31);
         Ok(())

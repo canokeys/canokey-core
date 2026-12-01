@@ -45,6 +45,7 @@ impl Storage for Fixture {
     }
 }
 impl Crypto for Fixture {
+    canokey_platform_api::unsupported_crypto!(sha256, aes256_cbc, aes192, key_operation);
     fn rewind_public(&mut self, _: &mut CryptoScratch) -> bool {
         if self.retained {
             self.events.borrow_mut().push("rewind");

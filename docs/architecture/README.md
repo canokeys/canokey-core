@@ -148,6 +148,12 @@ PASS and OATH roots select no crypto-backend applet and its record storage
 selects `platform-random` directly. Other compositions use the default
 `CallbackMac`, which calls `ck_platform_mac` and `ck_platform_hmac_sha1`.
 
+`Crypto` methods have no default bodies and crypto-backend compiles each one
+under the trait's own applet condition. An applet enabled in platform-api
+without the matching crypto-backend applet therefore fails to build instead
+of returning `Failure` at run time. Test doubles list the methods they do not
+support with `canokey_platform_api::unsupported_crypto!`.
+
 ## Product request limits
 
 `canokey-platform-api::RequestLimits` carries static logical CTAP and native HID MSG

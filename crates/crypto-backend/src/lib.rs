@@ -54,6 +54,9 @@ impl MacProvider for CallbackMac {
 }
 
 /// Native platform capability, created only at the serialized FFI boundary.
+/// Each `Crypto` method is compiled under the same applet condition as the
+/// trait method, so an applet enabled in platform-api without the matching
+/// crypto-backend applet fails to build instead of returning Failure.
 /// The marker prevents transferring a borrowed hardware session across threads.
 pub struct CryptoBackend<M: MacProvider = CallbackMac>(
     core::marker::PhantomData<(*mut (), fn() -> M)>,
@@ -186,7 +189,7 @@ impl<M: MacProvider> Crypto for CryptoBackend<M> {
         })
     }
 
-    #[cfg(feature = "platform-stream")]
+    #[cfg(any(feature = "piv", feature = "ctap"))]
     fn digest(
         &mut self,
         op: canokey_platform_api::DigestOperation,
@@ -207,7 +210,7 @@ impl<M: MacProvider> Crypto for CryptoBackend<M> {
             }
         })
     }
-    #[cfg(feature = "platform-stream")]
+    #[cfg(any(feature = "piv", feature = "ctap"))]
     fn stream(
         &mut self,
         op: canokey_platform_api::StreamOperation,
@@ -233,7 +236,7 @@ impl<M: MacProvider> Crypto for CryptoBackend<M> {
         rc_unit(unsafe { ck_crypto_aes192(key.as_ptr(), input.as_ptr(), out.as_mut_ptr()) })
     }
 
-    #[cfg(feature = "platform-key")]
+    #[cfg(any(feature = "openpgp", feature = "piv", feature = "ctap"))]
     fn key_operation(
         &mut self,
         op: canokey_platform_api::KeyOperation,

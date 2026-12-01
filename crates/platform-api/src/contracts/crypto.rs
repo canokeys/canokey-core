@@ -4,7 +4,10 @@ pub enum CryptoError {
     Failure,
     InvalidPadding,
 }
-/// Key primitive operation codes, mirrored by ck_key_operation in crypto_ops.h.
+/// Key primitive operations. The values are a stable byte ABI: platform-api
+/// codegen emits them as `ck_key_operation` in platform_abi.h for the C crypto
+/// fixtures, and stack-report diagnostics print them as `op=`. They stay with
+/// the trait so one generator owns every C projection of these contracts.
 #[derive(Clone, Copy)]
 #[repr(u8)]
 pub enum KeyOperation {
@@ -21,6 +24,8 @@ pub enum KeyOperation {
     Sm2MessageDigest = 9,
 }
 
+/// Streamed primitive steps; emitted as `ck_stream_operation` in platform_abi.h
+/// for the C crypto fixtures (see [`KeyOperation`]).
 #[derive(Clone, Copy)]
 #[repr(u8)]
 pub enum StreamOperation {
@@ -91,82 +96,69 @@ impl Default for CryptoScratch {
 }
 /// Primitive operations only: authorization, padding selection and APDU policy
 /// are decided by the caller. Persistence is explicitly encoded; the borrowed material has a checked native ABI.
+/// Methods have no default bodies, so a backend that lacks a method its
+/// enabled applets use fails to build. Test doubles that do not support a
+/// method say so with [`unsupported_crypto!`](crate::unsupported_crypto).
 pub trait Crypto {
     #[cfg(feature = "ctap")]
     fn p256_sign(
         &mut self,
-        _scalar: &[u8; 32],
-        _digest: &[u8; 32],
-        _out: &mut [u8; 64],
-    ) -> Result<(), CryptoError> {
-        Err(CryptoError::Failure)
-    }
+        scalar: &[u8; 32],
+        digest: &[u8; 32],
+        out: &mut [u8; 64],
+    ) -> Result<(), CryptoError>;
 
     #[cfg(feature = "ctap")]
-    fn sha256(&mut self, _input: &[u8], _out: &mut [u8; 32]) -> Result<(), CryptoError> {
-        Err(CryptoError::Failure)
-    }
+    fn sha256(&mut self, input: &[u8], out: &mut [u8; 32]) -> Result<(), CryptoError>;
     #[cfg(feature = "ctap")]
     fn aes256_cbc(
         &mut self,
-        _encrypt: bool,
-        _key: &[u8; 32],
-        _iv: &[u8; 16],
-        _data: &mut [u8],
-    ) -> Result<(), CryptoError> {
-        Err(CryptoError::Failure)
-    }
+        encrypt: bool,
+        key: &[u8; 32],
+        iv: &[u8; 16],
+        data: &mut [u8],
+    ) -> Result<(), CryptoError>;
 
     #[cfg(any(feature = "piv", feature = "ctap"))]
     fn digest(
         &mut self,
-        _op: DigestOperation,
-        _state: &mut HashState,
-        _input: &[u8],
-        _out: &mut [u8],
-    ) -> Result<(), CryptoError> {
-        Err(CryptoError::Failure)
-    }
+        op: DigestOperation,
+        state: &mut HashState,
+        input: &[u8],
+        out: &mut [u8],
+    ) -> Result<(), CryptoError>;
     #[cfg(any(feature = "piv", feature = "ctap"))]
     fn stream(
         &mut self,
-        _operation: StreamOperation,
-        _algorithm: u8,
-        _scratch: &mut CryptoScratch,
-        _input: &[u8],
-        _output: &mut [u8],
-    ) -> Result<usize, CryptoError> {
-        Err(CryptoError::Failure)
-    }
+        operation: StreamOperation,
+        algorithm: u8,
+        scratch: &mut CryptoScratch,
+        input: &[u8],
+        output: &mut [u8],
+    ) -> Result<usize, CryptoError>;
 
     /// Rewind a fully read ML-DSA public key retained in session RAM.
     /// Returning true guarantees that the primitive no longer owns hardware.
     #[cfg(feature = "ctap")]
-    fn rewind_public(&mut self, _scratch: &mut CryptoScratch) -> bool {
-        false
-    }
+    fn rewind_public(&mut self, scratch: &mut CryptoScratch) -> bool;
 
     #[cfg(feature = "piv")]
     fn aes192(
         &mut self,
-        _key: &[u8; 24],
-        _input: &[u8; 16],
-        _out: &mut [u8; 16],
-    ) -> Result<(), CryptoError> {
-        Err(CryptoError::Failure)
-    }
+        key: &[u8; 24],
+        input: &[u8; 16],
+        out: &mut [u8; 16],
+    ) -> Result<(), CryptoError>;
 
     #[cfg(any(feature = "openpgp", feature = "piv", feature = "ctap"))]
     fn key_operation(
         &mut self,
-        _op: KeyOperation,
-        _algorithm: u8,
-        _material: &mut KeyMaterial,
-        _input: &[u8],
-        _output: &mut [u8],
-    ) -> Result<usize, CryptoError> {
-        Err(CryptoError::Failure)
-    }
+        op: KeyOperation,
+        algorithm: u8,
+        material: &mut KeyMaterial,
+        input: &[u8],
+        output: &mut [u8],
+    ) -> Result<usize, CryptoError>;
     fn mac(
         &mut self,
         algorithm: u8,
@@ -270,7 +262,10 @@ pub mod key_layout {
 /// Encoded elliptic-curve point prefix, independent of applet wire tags.
 pub const EC_POINT_UNCOMPRESSED: u8 = 4;
 
-/// Workspace limits projected by platform-api codegen.
+/// Workspace limits projected by platform-api codegen. Core allocates these
+/// buffers in its session workspace, and the C facades check their layouts
+/// against the generated platform_abi.h, so they stay with the trait rather
+/// than with a backend.
 pub const CRYPTO_SCRATCH_BYTES: usize = 2400;
 // The native union occupies the aligned prefix. Rust owns the trailing state.
 pub const STREAM_DATA_ALIGN: usize = 8;

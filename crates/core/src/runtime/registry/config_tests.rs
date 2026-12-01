@@ -42,6 +42,16 @@ impl Device for Hardware {
     fn led(&mut self, _: bool) {}
 }
 impl Crypto for Hardware {
+    canokey_platform_api::unsupported_crypto!(
+        p256_sign,
+        sha256,
+        aes256_cbc,
+        digest,
+        stream,
+        rewind_public,
+        aes192,
+        key_operation
+    );
     fn random(&mut self, _: &mut [u8]) -> Result<(), CryptoError> {
         panic!("configuration cannot run crypto")
     }

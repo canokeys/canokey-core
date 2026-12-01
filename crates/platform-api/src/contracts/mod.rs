@@ -4,6 +4,7 @@ mod crypto;
 mod device;
 mod limits;
 mod storage;
+mod unsupported;
 pub use crypto::*;
 pub use device::*;
 pub use limits::*;

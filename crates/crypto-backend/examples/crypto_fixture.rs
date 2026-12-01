@@ -52,7 +52,7 @@ pub unsafe extern "C" fn ck_test_key(
     }
 }
 
-#[cfg(feature = "platform-stream")]
+#[cfg(any(feature = "piv", feature = "ctap"))]
 mod stream {
     use super::*;
     use canokey_platform_api::{CryptoScratch, StreamOperation};
