@@ -16,12 +16,11 @@ name = "host-regressions"
 path = "src/bin/regressions.rs"
 required-features = ["regression-binary"]
 [dependencies]
-canokey-crypto-backend = { path = "../crypto-backend", features = ["ctap", "piv", "platform-hmac"] }
+canokey-crypto-backend = { path = "../crypto-backend", features = ["ctap", "piv", "pass"] }
 canokey-protocol = { path = "../protocol" }
 canokey-core = { path = "../core", default-features = false }
 canokey-ffi = { path = "../ffi", default-features = false, features = ["static-backend", "usb-hid", "admin", "pass", "oath", "openpgp", "piv", "ndef"] }
-# Simulated contactless presence without disabling the UDP HID endpoint.
-canokey-platform-api = { path = "../platform-api", features = ["nfc"] }
+canokey-platform-api = { path = "../platform-api" }
 libc = { version = "=0.2.189", optional = true }
 [features]
 default = []

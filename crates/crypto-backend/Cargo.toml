@@ -9,16 +9,23 @@ publish = false
 canokey-platform-api = { path = "../platform-api", default-features = false }
 [features]
 default = []
-platform-hmac = ["canokey-platform-api/platform-hmac"]
-platform-key = ["canokey-platform-api/platform-key"]
+# The only map from applets to crypto primitives. Products that supply a
+# primitive themselves (CIU's MAC/HMAC) select the remaining primitives directly.
+pass = ["platform-hmac"]
+oath = ["platform-mac", "canokey-platform-api/oath"]
+openpgp = ["platform-random", "platform-rsa", "platform-x25519", "canokey-platform-api/openpgp"]
+piv = ["platform-random", "platform-stream", "platform-rsa", "platform-x25519", "canokey-platform-api/piv"]
+ctap = ["platform-mac", "platform-stream", "platform-key", "canokey-platform-api/ctap"]
+# Fixed 20-byte HMAC-SHA1 keys are used by PASS only.
+platform-hmac = []
+platform-key = []
 platform-rsa = ["platform-key"]
 platform-x25519 = ["platform-key"]
+# Randomness must not retain the MAC vtable implementation in PIV/OpenPGP.
+platform-random = []
+platform-mac = ["platform-random"]
+platform-stream = []
 stack-report = []
-platform-random = ["canokey-platform-api/platform-random"]
-platform-mac = ["platform-random", "canokey-platform-api/platform-mac"]
-platform-stream = ["canokey-platform-api/platform-stream"]
-ctap = ["platform-mac", "platform-stream", "platform-key", "canokey-platform-api/ctap"]
-piv = ["platform-random", "platform-stream", "platform-rsa", "platform-x25519", "canokey-platform-api/piv"]
 [lints]
 workspace = true
 

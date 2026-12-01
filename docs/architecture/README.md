@@ -127,12 +127,24 @@ remain binding; directory organization is not a resource optimization.
 
 Core depends on platform-api with default features disabled. Rust test compositions
 use capability contracts and depend directly on the `canokey-crypto-backend`
-crate for C primitives. Ports has no native adapter dependency. CIU selects
-crypto capabilities explicitly and implements device/storage traits in its own
-crate. The FFI
+crate for C primitives. Platform-api has no native adapter dependency. CIU
+implements device/storage traits in its own crate. The FFI
 device/storage fixture adapters compile only for `callback-provider`
-or unit-test substitution. Host and test-card compositions select their own
-native crypto capability without routing through a platform-api adapter.
+or unit-test substitution.
+
+Applet features are the only selection interface between crates; each crate
+maps applet names to what it compiles, exactly once:
+
+| Crate | Maps applets to |
+| --- | --- |
+| platform-api | the `storage-staging` contract |
+| crypto-backend | C crypto primitives (`platform-hmac`, `platform-mac`, `platform-key`, …) |
+| ffi | C-callback capabilities (`storage`, `platform-device`, `platform-serial`, `platform-stage`) |
+
+Consumers forward applet names, never another crate's capability features.
+The exception is a product that supplies a primitive itself: CIU implements
+MAC and HMAC-SHA1 in Rust, so its PASS and OATH roots select no crypto-backend
+applet and its record storage selects `platform-random` directly.
 
 ## Product request limits
 

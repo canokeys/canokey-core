@@ -21,20 +21,20 @@ minicbor = { version = "=2.3.0", path = "../../third_party/minicbor/minicbor", f
 # Declares the product NFC capability without installing the CTAP applet.
 ctap-nfc = []
 ctap-restrict-algorithms = ["ctap"]
-ndef = ["canokey-platform-api/ndef"]
-dynamic-backend = ["canokey-platform-api/dynamic-backend"]
-static-backend = ["canokey-platform-api/static-backend"]
-admin = ["canokey-platform-api/admin"]
-ctap = ["canokey-platform-api/ctap", "canokey-ctap/streaming"]
+dynamic-backend = []
+static-backend = []
+default = []
+# Applets forward only their names; each dependency maps names to its own needs.
+admin = []
+pass = []
+oath = ["canokey-platform-api/oath"]
 openpgp = ["canokey-platform-api/openpgp"]
 piv = ["canokey-platform-api/piv"]
-
-default = []
-pass = ["canokey-platform-api/pass"]
-oath = ["canokey-platform-api/oath"]
+ctap = ["canokey-platform-api/ctap", "canokey-ctap/streaming"]
+ndef = ["canokey-platform-api/ndef"]
 
 [dev-dependencies]
-canokey-platform-api = { path = "../platform-api", features = ["dynamic-backend"] }
+canokey-platform-api = { path = "../platform-api" }
 sha2 = "0.10.9"
 
 [lints]

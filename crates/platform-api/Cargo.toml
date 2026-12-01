@@ -6,28 +6,15 @@ edition = "2024"
 license = "Apache-2.0"
 publish = false
 [features]
-device-runtime = []
-nfc = []
-ndef = ["storage-staging"]
-dynamic-backend = []
 default = []
-static-backend = []
-storage = []
-storage-staging = ["storage"]
-platform-device = []
-platform-serial = []
-platform-hmac = []
-platform-key = []
-platform-random = []
-platform-mac = ["platform-random"]
-platform-stream = []
-platform-stage = []
-admin = ["storage", "platform-device"]
-ctap = ["storage-staging", "platform-device", "platform-serial", "platform-mac", "platform-stream", "platform-key", "platform-stage"]
-openpgp = ["storage-staging", "platform-device", "platform-serial", "platform-random", "platform-key"]
-piv = ["storage-staging", "platform-device", "platform-serial", "platform-random", "platform-stream", "platform-key", "platform-stage"]
-pass = ["storage", "platform-device", "platform-hmac"]
-oath = ["storage-staging", "platform-device", "platform-serial", "platform-mac"]
+# Applet contracts compiled into this crate. Applets that stage record updates
+# need the staging contract; ADMIN and PASS use no applet-gated contracts.
+oath = ["storage-staging"]
+openpgp = ["storage-staging"]
+piv = ["storage-staging"]
+ctap = ["storage-staging"]
+ndef = ["storage-staging"]
+storage-staging = []
 
 [lints]
 workspace = true
