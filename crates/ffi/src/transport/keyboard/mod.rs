@@ -7,7 +7,7 @@ use crate::entry::{Provider, engine};
 use crate::sys::ck_platform_now;
 use crate::sys::ck_platform_touched;
 use crate::transport::ccid::ck_ccid_scratch_busy;
-#[cfg(feature = "ctap")]
+#[cfg(feature = "usb-hid")]
 use crate::transport::hid::link::ck_hid_busy;
 use canokey_core::runtime::keyboard::Keyboard;
 static mut KEYBOARD: Keyboard = Keyboard::new();
@@ -49,7 +49,7 @@ impl<P: Provider> Io for Native<P> {
         false
     }
     fn competing(&mut self) -> bool {
-        #[cfg(feature = "ctap")]
+        #[cfg(feature = "usb-hid")]
         // SAFETY: The serialized keyboard loop owns the report and arbitrates with other transports before entering Core.
         if unsafe { ck_hid_busy() != 0 } {
             return true;

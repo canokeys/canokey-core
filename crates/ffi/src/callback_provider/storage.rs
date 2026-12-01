@@ -62,6 +62,14 @@ unsafe extern "C" {
 
 #[cfg(feature = "storage-fixture")]
 unsafe extern "C" {
+    // Used only by stage_target, which exists for staging applets.
+    #[cfg(any(
+        feature = "oath",
+        feature = "openpgp",
+        feature = "piv",
+        feature = "ctap",
+        feature = "ndef"
+    ))]
     fn ck_test_storage_bind(record: u8, total: u32) -> i32;
     #[cfg(any(feature = "openpgp", feature = "piv"))]
     fn ck_test_storage_parts(record: u8, parts: *const StoragePart, count: usize) -> i32;
