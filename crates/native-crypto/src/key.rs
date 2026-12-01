@@ -26,7 +26,7 @@ unsafe extern "C" {
     #[cfg(feature = "piv")]
     fn ck_sm2_exchange(key: *mut u8, input: *const u8, len: usize, out: *mut u8) -> i32;
     #[cfg(feature = "stack-report")]
-    fn ck_stack_context(op: u8, alg: u8);
+    fn ck_platform_stack_context(op: u8, alg: u8);
 }
 
 pub(super) fn operate(
@@ -41,7 +41,7 @@ pub(super) fn operate(
     }
     #[cfg(feature = "stack-report")]
     unsafe {
-        ck_stack_context(op as u8, algorithm)
+        ck_platform_stack_context(op as u8, algorithm)
     };
     if (alg::RSA2048..=alg::RSA4096).contains(&algorithm) {
         #[cfg(feature = "platform-rsa")]

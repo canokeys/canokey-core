@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-// Imported native crypto ABI, owned by canokey-native-crypto.
-#ifndef CK_RUST_CRYPTO_OPS_H
-#define CK_RUST_CRYPTO_OPS_H
+// Core-owned C crypto facades (crates/native-crypto/native) imported by
+// canokey-native-crypto. Product-supplied callbacks are in native_platform.h.
+#ifndef CK_NATIVE_CRYPTO_OPS_H
+#define CK_NATIVE_CRYPTO_OPS_H
 #include <stddef.h>
 #include <stdint.h>
 #include "port_abi.h"
@@ -31,7 +32,7 @@ int32_t ck_key_ec_sign(uint8_t alg, rsa_key_t *material, const uint8_t *input, s
                        size_t capacity);
 int32_t ck_key_ec_agree(uint8_t alg, rsa_key_t *material, const uint8_t *input, size_t length, uint8_t *output);
 int32_t ck_sm2_message_digest(ecc_key_t *key, const uint8_t *input, size_t length, uint8_t *output);
-int32_t ck_platform_aes192(const uint8_t *key, const uint8_t *input, uint8_t *output);
+int32_t ck_crypto_aes192(const uint8_t *key, const uint8_t *input, uint8_t *output);
 /* The caller owns the lifecycle and validates all lengths and offsets. */
 void ck_stream_abort(void *scratch, uint8_t alg, uint8_t signature);
 const uint8_t *ck_stream_output(const void *scratch, uint8_t alg, uint8_t signature);
@@ -53,5 +54,5 @@ int32_t ck_digest_final(void *state, uint8_t *output, size_t capacity);
 int32_t ck_digest_abort(void *state);
 /* Internal primitive adapter shared by key_crypto.c and piv_crypto.c. */
 int32_t ck_sm2_exchange(ecc_key_t *key, const uint8_t *input, size_t length, uint8_t *output);
-int32_t ck_platform_p256_sign(const uint8_t scalar[32], const uint8_t digest[32], uint8_t out[64]);
+int32_t ck_crypto_p256_sign(const uint8_t scalar[32], const uint8_t digest[32], uint8_t out[64]);
 #endif

@@ -93,8 +93,8 @@ progress and arbitration; credential policy and record interpretation stay in co
 
 Native callback imports and generated C contracts are in `crates/platform-api/include/`. Production
 entrypoints and their generated header belong to the platform. Native crypto
-imports and declarations are in `crates/native-crypto/include/`. C crypto
-facades live in `native/crypto/`, filesystem helpers in `native/storage/`, and
+imports and declarations are in `crates/native-crypto/include/`, and their C
+facades in `crates/native-crypto/native/`. Filesystem helpers live in `native/storage/`, and
 C support headers in `native/support/include/`. Host-only C callbacks, including
 the POSIX-cancellable PC/SC wait, are private to `crates/virtual-card/native/`.
 Cryptographic primitives and LittleFS remain

@@ -9,7 +9,7 @@ The eight product crates are `crates/protocol`, `crates/ctap`,
 `crates/core`, `crates/ffi` and `crates/virtual-card`. The test card is in `tests/card`.
 Native import headers and C contract projections are in `crates/platform-api/include`; imported crypto ABI is in
 `crates/native-crypto/include`, C support headers in `native/support/include`,
-crypto facades in `native/crypto`, and filesystem
+crypto facades in `crates/native-crypto/native`, and filesystem
 helpers in `native/storage`. Dependencies in `third_party/` are Git submodules;
 retain their gitlinks and pinned revisions when relocating them.
 

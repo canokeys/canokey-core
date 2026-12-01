@@ -4,7 +4,7 @@
 The `piv` feature implements the commands and algorithms in the C PIV applet
 (`applets/piv/piv.c`, `piv-attestation.c`, and `include/piv.h`). Rust owns command
 parsing, authorization, object/key storage, policy, and certificate encoding.
-`native/crypto/key_crypto.c` and `piv_crypto.c` expose cryptographic
+`crates/native-crypto/native/key_crypto.c` and `piv_crypto.c` expose cryptographic
 primitives only; the independent firmware does not link C applets or their
 dispatcher. NFCC support remains deferred for all independent Rust profiles.
 

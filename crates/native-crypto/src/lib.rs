@@ -55,11 +55,11 @@ unsafe extern "C" {
 mod stream;
 #[cfg(feature = "piv")]
 unsafe extern "C" {
-    fn ck_platform_aes192(key: *const u8, input: *const u8, out: *mut u8) -> i32;
+    fn ck_crypto_aes192(key: *const u8, input: *const u8, out: *mut u8) -> i32;
 }
 #[cfg(feature = "ctap")]
 unsafe extern "C" {
-    fn ck_platform_p256_sign(scalar: *const u8, digest: *const u8, out: *mut u8) -> i32;
+    fn ck_crypto_p256_sign(scalar: *const u8, digest: *const u8, out: *mut u8) -> i32;
     fn ck_platform_sha256(input: *const u8, length: usize, out: *mut u8);
     fn ck_platform_aes256(
         encrypt: u8,
@@ -95,9 +95,7 @@ impl Crypto for CryptoBackend {
         digest: &[u8; 32],
         out: &mut [u8; 64],
     ) -> Result<(), CryptoError> {
-        rc_unit(unsafe {
-            ck_platform_p256_sign(scalar.as_ptr(), digest.as_ptr(), out.as_mut_ptr())
-        })
+        rc_unit(unsafe { ck_crypto_p256_sign(scalar.as_ptr(), digest.as_ptr(), out.as_mut_ptr()) })
     }
 
     #[cfg(feature = "ctap")]
@@ -170,7 +168,7 @@ impl Crypto for CryptoBackend {
         input: &[u8; 16],
         out: &mut [u8; 16],
     ) -> Result<(), CryptoError> {
-        rc_unit(unsafe { ck_platform_aes192(key.as_ptr(), input.as_ptr(), out.as_mut_ptr()) })
+        rc_unit(unsafe { ck_crypto_aes192(key.as_ptr(), input.as_ptr(), out.as_mut_ptr()) })
     }
 
     #[cfg(feature = "platform-key")]

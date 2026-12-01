@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
-/* Native callback imports for explicit platform fixtures; no Core entrypoints. */
+/* Native callback imports for explicit platform fixtures; no Core entrypoints.
+ * Every ck_platform_* symbol is supplied by the product. Core-owned C crypto
+ * facades are declared in crates/native-crypto/include/crypto_ops.h. */
 #ifndef CANOKEY_NATIVE_PLATFORM_H
 #define CANOKEY_NATIVE_PLATFORM_H
 #include <stddef.h>
@@ -30,6 +32,13 @@ int32_t ck_platform_usage(uint32_t *used, uint32_t *total);
 int32_t ck_platform_mac(uint8_t algorithm, const uint8_t *key, size_t key_length, const uint8_t *input, size_t length,
                         uint8_t output[64]);
 int32_t ck_platform_random(uint8_t *output, size_t length);
+/* CTAP primitives. sha256 must complete or halt. aes256 is in-place CBC without
+ * padding over whole 16-byte blocks, leaves iv unchanged and returns 0 on success. */
+void ck_platform_sha256(const uint8_t *input, size_t length, uint8_t output[32]);
+int32_t ck_platform_aes256(uint8_t encrypt, const uint8_t key[32], const uint8_t iv[16], uint8_t *data, size_t length);
+/* Stack-report diagnostics only: names the key operation and algorithm whose
+ * call path the product is measuring. Not imported by ordinary builds. */
+void ck_platform_stack_context(uint8_t operation, uint8_t algorithm);
 void ck_platform_serial(uint8_t output[4]);
 /* Stable byte ABI, mirrored by StageOperation in crates/platform-api/src/contracts/storage.rs. */
 enum ck_stage_operation {

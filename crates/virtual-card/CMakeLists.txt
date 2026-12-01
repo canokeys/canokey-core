@@ -21,9 +21,9 @@ if(CANOKEY_VIRTUAL_CARD)
   endif()
   # Same native crypto facade as firmware; no C applet, dispatcher or USB stack.
   add_library(virtual-key-services STATIC
-    ${CANOKEY_ROOT}/native/crypto/key_crypto.c
-    ${CANOKEY_ROOT}/native/crypto/digest_crypto.c
-    ${CANOKEY_ROOT}/native/crypto/piv_crypto.c)
+    ${CANOKEY_ROOT}/crates/native-crypto/native/key_crypto.c
+    ${CANOKEY_ROOT}/crates/native-crypto/native/digest_crypto.c
+    ${CANOKEY_ROOT}/crates/native-crypto/native/piv_crypto.c)
   target_compile_definitions(virtual-key-services PRIVATE RUST_CORE_OPENPGP RUST_CORE_PIV RUST_CORE_CTAP)
   target_link_libraries(virtual-key-services PUBLIC canokey-crypto)
   target_include_directories(virtual-key-services PUBLIC "${CANOKEY_ROOT}/native/support/include" "${CANOKEY_ROOT}/crates/platform-api/include" "${CANOKEY_ROOT}/crates/native-crypto/include")

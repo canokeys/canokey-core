@@ -87,13 +87,11 @@ int32_t ck_key_ec_agree(uint8_t alg, rsa_key_t *material, const uint8_t *input, 
 }
 
 #include <aes.h>
-int32_t ck_platform_aes192(const uint8_t *key, const uint8_t *input, uint8_t *out) {
-  return aes192_enc(input, out, key);
-}
+int32_t ck_crypto_aes192(const uint8_t *key, const uint8_t *input, uint8_t *out) { return aes192_enc(input, out, key); }
 
 // Fixed-size P-256 signing avoids reserving the RSA workspace while a streamed
 // CTAP response retains its small framing bytes in the shared session scratch.
-int32_t ck_platform_p256_sign(const uint8_t scalar[32], const uint8_t digest[32], uint8_t out[64]) {
+int32_t ck_crypto_p256_sign(const uint8_t scalar[32], const uint8_t digest[32], uint8_t out[64]) {
   ecc_key_t key = {0};
   memcpy(key.pri, scalar, 32);
   int r = ecc_sign(SECP256R1, &key, digest, 32, out);
