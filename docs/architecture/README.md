@@ -143,8 +143,10 @@ maps applet names to what it compiles, exactly once:
 
 Consumers forward applet names, never another crate's capability features.
 The exception is a product that supplies a primitive itself: CIU implements
-MAC and HMAC-SHA1 in Rust, so its PASS and OATH roots select no crypto-backend
-applet and its record storage selects `platform-random` directly.
+MAC and HMAC-SHA1 in Rust as a `MacProvider` (`CryptoBackend<CiuMac>`), so its
+PASS and OATH roots select no crypto-backend applet and its record storage
+selects `platform-random` directly. Other compositions use the default
+`CallbackMac`, which calls `ck_platform_mac` and `ck_platform_hmac_sha1`.
 
 ## Product request limits
 

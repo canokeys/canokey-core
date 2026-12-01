@@ -3,9 +3,61 @@
 //! Cryptographic primitive adapter. Policy and protocol stay in safe Rust.
 use canokey_platform_api::{Crypto, CryptoError};
 
+/// MAC and HMAC-SHA1 for [`CryptoBackend`]. The default forwards to the
+/// product's `ck_platform_mac` / `ck_platform_hmac_sha1` callbacks; a product
+/// that implements them in Rust supplies its own type instead of wrapping the
+/// whole backend.
+pub trait MacProvider {
+    /// See [`Crypto::mac`].
+    fn mac(algorithm: u8, key: &[u8], input: &[u8], out: &mut [u8; 64]) -> Result<(), CryptoError>;
+    /// See [`Crypto::hmac_sha1`].
+    fn hmac_sha1(key: &[u8; 20], input: &[u8], out: &mut [u8; 20]);
+}
+
+/// MAC and HMAC-SHA1 through the product's C callbacks.
+pub struct CallbackMac;
+
+impl MacProvider for CallbackMac {
+    fn mac(algorithm: u8, key: &[u8], input: &[u8], out: &mut [u8; 64]) -> Result<(), CryptoError> {
+        #[cfg(feature = "platform-mac")]
+        {
+            rc_unit(unsafe {
+                ck_platform_mac(
+                    algorithm,
+                    key.as_ptr(),
+                    key.len(),
+                    input.as_ptr(),
+                    input.len(),
+                    out.as_mut_ptr(),
+                )
+            })
+        }
+        #[cfg(not(feature = "platform-mac"))]
+        {
+            let _ = (algorithm, key, input, out);
+            Err(CryptoError::Failure)
+        }
+    }
+    fn hmac_sha1(key: &[u8; 20], input: &[u8], out: &mut [u8; 20]) {
+        #[cfg(feature = "platform-hmac")]
+        unsafe {
+            ck_platform_hmac_sha1(key.as_ptr(), input.as_ptr(), input.len(), out.as_mut_ptr());
+        }
+        #[cfg(not(feature = "platform-hmac"))]
+        {
+            // Without a provider this infallible ABI leaves output untouched.
+            // Callers needing a digest must enable platform-hmac; there is no
+            // failure return value as there is for mac/random.
+            let _ = (key, input, out);
+        }
+    }
+}
+
 /// Native platform capability, created only at the serialized FFI boundary.
 /// The marker prevents transferring a borrowed hardware session across threads.
-pub struct CryptoBackend(core::marker::PhantomData<*mut ()>);
+pub struct CryptoBackend<M: MacProvider = CallbackMac>(
+    core::marker::PhantomData<(*mut (), fn() -> M)>,
+);
 
 impl CryptoBackend {
     /// # Safety
@@ -13,6 +65,16 @@ impl CryptoBackend {
     /// must remain serialized for this value's entire lifetime. Native global
     /// storage, crypto scratch and presence state are not independently locked.
     pub unsafe fn new() -> Self {
+        Self(core::marker::PhantomData)
+    }
+}
+
+impl<M: MacProvider> CryptoBackend<M> {
+    /// A backend whose MAC and HMAC-SHA1 come from `M`.
+    ///
+    /// # Safety
+    /// As for [`CryptoBackend::new`].
+    pub unsafe fn with_mac() -> Self {
         Self(core::marker::PhantomData)
     }
 }
@@ -87,7 +149,7 @@ fn rc_unit(n: i32) -> Result<(), CryptoError> {
     }
 }
 
-impl Crypto for CryptoBackend {
+impl<M: MacProvider> Crypto for CryptoBackend<M> {
     #[cfg(feature = "ctap")]
     fn p256_sign(
         &mut self,
@@ -190,24 +252,7 @@ impl Crypto for CryptoBackend {
         input: &[u8],
         out: &mut [u8; 64],
     ) -> Result<(), CryptoError> {
-        #[cfg(feature = "platform-mac")]
-        {
-            rc_unit(unsafe {
-                ck_platform_mac(
-                    algorithm,
-                    key.as_ptr(),
-                    key.len(),
-                    input.as_ptr(),
-                    input.len(),
-                    out.as_mut_ptr(),
-                )
-            })
-        }
-        #[cfg(not(feature = "platform-mac"))]
-        {
-            let _ = (algorithm, key, input, out);
-            Err(CryptoError::Failure)
-        }
+        M::mac(algorithm, key, input, out)
     }
     fn random(&mut self, out: &mut [u8]) -> Result<(), CryptoError> {
         #[cfg(feature = "platform-random")]
@@ -221,16 +266,6 @@ impl Crypto for CryptoBackend {
         }
     }
     fn hmac_sha1(&mut self, key: &[u8; 20], input: &[u8], out: &mut [u8; 20]) {
-        #[cfg(feature = "platform-hmac")]
-        unsafe {
-            ck_platform_hmac_sha1(key.as_ptr(), input.as_ptr(), input.len(), out.as_mut_ptr());
-        }
-        #[cfg(not(feature = "platform-hmac"))]
-        {
-            // Without a provider this infallible ABI leaves output untouched.
-            // Callers needing a digest must enable platform-hmac; there is no
-            // failure return value as there is for mac/random.
-            let _ = (key, input, out);
-        }
+        M::hmac_sha1(key, input, out);
     }
 }
