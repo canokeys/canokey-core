@@ -290,9 +290,10 @@ func TestOpenPGPApplet(t *testing.T) {
 			So(code, ShouldEqual, 0x9000)
 
 			verifyUser(0x81)
-			_, code, err = app.Send(append([]byte{0x00, 0x2A, 0x9E, 0x9A, 0x31}, make([]byte, 0x31)...))
+			sig, code, err := app.Send(append([]byte{0x00, 0x2A, 0x9E, 0x9A, 0x31}, make([]byte, 0x31)...))
 			So(err, ShouldBeNil)
-			So(code, ShouldEqual, 0x6700) // data too long for ECDSA
+			So(code, ShouldEqual, 0x9000)
+			So(len(sig), ShouldEqual, 64) // secp256k1 truncates the digest to 32 bytes.
 
 			// add a RSA key
 			verifyAdmin()
@@ -387,9 +388,10 @@ func TestOpenPGPApplet(t *testing.T) {
 			So(code, ShouldEqual, 0x9000)
 
 			verifyUser(0x82)
-			_, code, err = app.Send(append([]byte{0x00, 0x88, 0x00, 0x00, 0x31}, make([]byte, 0x31)...))
+			sig, code, err = app.Send(append([]byte{0x00, 0x88, 0x00, 0x00, 0x31}, make([]byte, 0x31)...))
 			So(err, ShouldBeNil)
-			So(code, ShouldEqual, 0x6700) // data too long for ECDSA
+			So(code, ShouldEqual, 0x9000)
+			So(len(sig), ShouldEqual, 96) // P-384 truncates the digest to 48 bytes.
 
 			// add a RSA key
 			verifyAdmin()
