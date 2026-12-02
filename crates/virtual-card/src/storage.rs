@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Host-only durable record image. This is not a LittleFS durability oracle.
-use canokey_platform_api::canokey::Record;
+use canokey_platform_api::Record;
 use canokey_platform_api::stage_operation as stage;
 use std::os::unix::fs::OpenOptionsExt;
 use std::{

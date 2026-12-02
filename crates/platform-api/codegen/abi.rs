@@ -4,14 +4,14 @@
 extern crate std;
 use std::{string::String, vec::Vec};
 #[cfg(not(test))]
-#[path = "../src/canokey.rs"]
-mod canokey;
-#[cfg(not(test))]
 #[path = "../src/contracts/device.rs"]
 mod device;
+#[cfg(not(test))]
+#[path = "../src/record.rs"]
+mod record;
 #[cfg(test)]
 use super::device;
-use crate::canokey::Record;
+use crate::record::Record;
 #[cfg(not(test))]
 #[allow(unused_imports)]
 #[path = "../src/contracts/crypto.rs"]

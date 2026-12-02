@@ -33,8 +33,9 @@ No native crypto algorithm or optimization flags changed. Direct calls do not
 establish on-device timing or total call-path stack usage; those still require
 CIU measurements.
 
-CanoKey persisted IDs and its 100-credential capacity live under
-`canokey_platform_api::canokey::Record`. The `Storage` service uses this product ABI;
-other products can use a path-based engine and their own resident limits.
-These IDs are not protocol-wide CTAP requirements. Moving the Rust namespace
-does not change any record number or generated C ABI value.
+CanoKey persisted IDs and its 100-credential capacity live in
+`canokey_platform_api::Record` (`src/record.rs`). The `Storage` trait is keyed
+by these IDs and every backend depends on them (table sizes from `COUNT`, NDEF
+handling, CTAP group files), so they belong to this platform contract rather
+than to core. Other products can use a path-based engine and their own
+resident limits; these IDs are not protocol-wide CTAP requirements.

@@ -2,7 +2,7 @@
 //! Host capabilities lock callback state per operation, never across Core entry.
 use super::{PKE_BYTES, ck_platform_now, host, progress, touched};
 use canokey_ffi::entry::{Provider, Staging, hid};
-use canokey_platform_api::canokey::Record;
+use canokey_platform_api::Record;
 use canokey_platform_api::{
     BackendTypes, Device, MemoryBackend, Platform, Storage, StorageError, stage_operation as stage,
 };

@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
-//! CanoKey product storage ABI; these limits are not shared CTAP constraints.
+//! CanoKey product storage ABI shared by core and every storage backend.
+//! Backends size their tables from `COUNT`, treat the NDEF records specially
+//! and map the CTAP groups to files, so the record set is part of the platform
+//! contract rather than private to core. These limits are not shared CTAP
+//! constraints.
 /// CanoKey persisted record IDs, including its product-specific CTAP capacity.
 /// Other products choose their own paths and resident-credential bounds.
 /// Backends name every record by its ID as two lower-case hex digits.

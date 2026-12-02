@@ -9,7 +9,7 @@
 #include <stdint.h>
 #include "platform_abi.h"
 /* Root-level two-digit lower-case hexadecimal filenames, IDs 0x00..0x6E.
- * Record assignments are defined in crates/platform-api/src/contracts/storage.rs.
+ * Record assignments are defined in crates/platform-api/src/record.rs.
  * File 0 = versioned slots, file 1 = versioned PIN,
  * file 2 = OATH metadata, file 3 = OATH records.
  * Files 4..13 are OpenPGP state, PW1/PW3/RC, SIG/DEC/AUT keys and certificates.

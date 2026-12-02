@@ -5,7 +5,7 @@ use canokey_ffi::{
     entry::{engine, hid},
     out_event, rx_can_accept,
 };
-use canokey_platform_api::{Storage, canokey::Record};
+use canokey_platform_api::{Record, Storage};
 use canokey_protocol::ctaphid as wire;
 use canokey_protocol::response::StatusWord;
 use canokey_test_card::transport::{self, Fake, SCRATCH_BYTES};

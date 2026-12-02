@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Native fixture storage projection for the imported ck_platform_* ABI.
 //! CIU and Rust host compositions own their storage adapters separately.
-use canokey_platform_api::canokey::Record;
+use canokey_platform_api::Record;
 use canokey_platform_api::{Storage, StorageError};
 
 #[cfg(any(

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #![forbid(unsafe_code)]
-use crate::canokey::Record;
+use crate::Record;
 
 /// Staged-record operation codes, also projected into platform_callbacks.h.
 pub mod stage_operation {

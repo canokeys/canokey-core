@@ -5,7 +5,7 @@ use canokey_ffi::{
     entry::{ccid, engine, hid, usb, webusb},
 };
 #[cfg(feature = "piv")]
-use canokey_platform_api::{Storage, canokey::Record};
+use canokey_platform_api::{Record, Storage};
 use canokey_protocol::{ccid as ccid_wire, ctaphid as hid_wire, usb as usb_wire};
 use canokey_test_card::transport::{self, SCRATCH_BYTES};
 use lifecycle_irq::Fake;

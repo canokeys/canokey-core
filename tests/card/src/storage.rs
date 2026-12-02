@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-use canokey_platform_api::{Storage, StorageError, canokey::Record};
+use canokey_platform_api::{Record, Storage, StorageError};
 
 // Match the historical in-memory fixture's record and unpublished-object limits.
 const RECORD_BYTES: usize = 32768;

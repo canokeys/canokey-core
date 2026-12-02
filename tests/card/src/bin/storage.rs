@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Real applets with the native LittleFS fault-injection fixture.
 use canokey_ffi::{CallbackProvider, entry::engine};
-use canokey_platform_api::canokey::Record;
+use canokey_platform_api::Record;
 use std::ffi::{CString, c_char};
 use std::io::{self, BufRead, Write};
 
