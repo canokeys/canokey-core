@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Compile supported applet profiles and every USB interface combination."""
+"""Compile supported applet profiles, interface combinations and their unit tests.
+
+Every combination builds the library and its unit tests: test-only helpers have
+their own feature gates and break independently of the product build."""
 import itertools
 import pathlib
 import subprocess
@@ -27,10 +30,10 @@ CROSS_APPLET_PROFILES = {
 }
 
 
-def check(name, features):
-    print(f"Checking {name}: {','.join(features)}", flush=True)
+def check(name, features, package="canokey-ffi"):
+    print(f"Checking {package} {name}: {','.join(features)}", flush=True)
     subprocess.run(
-        ["cargo", "check", "-p", "canokey-ffi", "--no-default-features",
+        ["cargo", "check", "-p", package, "--lib", "--tests", "--no-default-features",
          "--features", ",".join(features)], cwd=ROOT, check=True,
     )
 
@@ -48,12 +51,15 @@ def main():
     check("nfcc", ("static-backend", "device-runtime", "nfc", "usb-webusb",
                    "usb-hid", "usb-keyboard", *PROFILES["full"]))
     check("restricted", ("static-backend", "ctap-restrict-algorithms"))
-    # The keyboard pulls in the USB device runtime and arbitrates with HID only
-    # when that transport exists; the storage fixture builds without applets.
-    check("usb/ccid", ("static-backend", "usb-ccid"))
-    check("usb/keyboard", ("static-backend", "usb-keyboard"))
-    check("usb/keyboard-ctap", ("static-backend", "usb-keyboard", "ctap"))
-    check("storage-fixture", ("static-backend", "storage-fixture"))
+    # Each interface, fixture and runtime feature alone and with representative
+    # applet sets; transports and fixtures carry their own feature gates.
+    for feature in ("usb-ccid", "usb-hid", "usb-keyboard", "usb-webusb", "usb-device",
+                    "nfc", "device-runtime", "storage-fixture", "callback-provider"):
+        for applets in ((), ("ctap",), ("pass",), PROFILES["full"]):
+            check(f"interface/{feature}", ("static-backend", feature, *applets))
+    # crypto-backend compiles each Crypto method under the trait's applet gate.
+    for applet in ("pass", "oath", "openpgp", "piv", "ctap"):
+        check(f"applet/{applet}", (applet,), "canokey-crypto-backend")
 
 
 if __name__ == "__main__":
