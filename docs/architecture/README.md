@@ -141,12 +141,19 @@ maps applet names to what it compiles, exactly once:
 | crypto-backend | C crypto primitives (`platform-hmac`, `platform-mac`, `platform-key`, …) |
 | ffi | C-callback capabilities (`storage`, `platform-device`, `platform-serial`, `platform-stage`) |
 
-Consumers forward applet names, never another crate's capability features.
-The exception is a product that supplies a primitive itself: CIU implements
-MAC and HMAC-SHA1 in Rust as a `MacProvider` (`CryptoBackend<CiuMac>`), so its
-PASS and OATH roots select no crypto-backend applet and its record storage
-selects `platform-random` directly. Other compositions use the default
-`CallbackMac`, which calls `ck_platform_mac` and `ck_platform_hmac_sha1`.
+Consumers forward applet names, never another crate's capability features;
+CIU's record storage, which selects `platform-random` directly, is the one
+exception.
+
+MAC and HMAC-SHA1 are Rust (`crypto-backend/src/mac.rs`) over the product's
+canokey-crypto `sha1`/`sha256`/`sha512` functions, so products supply SHA,
+not HMAC. The Rust code reserves each SHA context on the stack: a product
+passes its exact context sizes and alignment as
+`CANOKEY_SHA{1,256,512}_CONTEXT_BYTES` and `CANOKEY_SHA_CONTEXT_ALIGN` to Cargo
+and as `CK_SHA*_CONTEXT_BYTES` and `CK_SHA_CONTEXT_ALIGN` to `c/mac_crypto.c`,
+which checks them against the C contexts. Without them both sides reserve
+`HASH_STATE_BYTES` with 8-byte alignment. `mac-crypto` tests the `mac-fixture`
+example against canokey-crypto's C HMAC and RFC vectors.
 
 `Crypto` methods have no default bodies and crypto-backend compiles each one
 under the trait's own applet condition. An applet enabled in platform-api

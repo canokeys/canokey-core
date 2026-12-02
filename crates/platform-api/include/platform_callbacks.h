@@ -19,19 +19,16 @@
  * callbacks must not return an uninitialized digest on hardware failure. */
 int32_t ck_platform_read(uint8_t file, uint8_t *output, size_t length);
 int32_t ck_platform_write(uint8_t file, const uint8_t *input, size_t length);
-void ck_platform_hmac_sha1(const uint8_t key[20], const uint8_t *input, size_t length, uint8_t output[20]);
 /* OATH capabilities. read_at/write_at return exact byte counts; write_at
  * atomically replaces the region while retaining other bytes. size returns
- * -1 for missing. MAC algorithms
- * 1/2/3 are SHA-1/256/512; mac/random return 0 on success. progress may send
- * transport keepalive but must never reenter Rust; 0 cancels presence wait. */
+ * -1 for missing. random returns 0 on success. progress may send transport
+ * keepalive but must never reenter Rust; 0 cancels presence wait. HMAC is
+ * computed in Rust over canokey-crypto SHA (crypto-backend src/mac.rs). */
 int32_t ck_platform_size(uint8_t file);
 int32_t ck_platform_resize(uint8_t file, uint32_t length);
 int32_t ck_platform_read_at(uint8_t file, uint32_t offset, uint8_t *output, size_t length);
 int32_t ck_platform_write_at(uint8_t file, uint32_t offset, const uint8_t *input, size_t length);
 int32_t ck_platform_usage(uint32_t *used, uint32_t *total);
-int32_t ck_platform_mac(uint8_t algorithm, const uint8_t *key, size_t key_length, const uint8_t *input, size_t length,
-                        uint8_t output[64]);
 int32_t ck_platform_random(uint8_t *output, size_t length);
 /* CTAP primitives. sha256 must complete or halt. aes256 is in-place CBC without
  * padding over whole 16-byte blocks, leaves iv unchanged and returns 0 on success. */

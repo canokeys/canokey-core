@@ -3,64 +3,12 @@
 //! Cryptographic primitive adapter. Policy and protocol stay in safe Rust.
 use canokey_platform_api::{Crypto, CryptoError};
 
-/// MAC and HMAC-SHA1 for [`CryptoBackend`]. The default forwards to the
-/// product's `ck_platform_mac` / `ck_platform_hmac_sha1` callbacks; a product
-/// that implements them in Rust supplies its own type instead of wrapping the
-/// whole backend.
-pub trait MacProvider {
-    /// See [`Crypto::mac`].
-    fn mac(algorithm: u8, key: &[u8], input: &[u8], out: &mut [u8; 64]) -> Result<(), CryptoError>;
-    /// See [`Crypto::hmac_sha1`].
-    fn hmac_sha1(key: &[u8; 20], input: &[u8], out: &mut [u8; 20]);
-}
-
-/// MAC and HMAC-SHA1 through the product's C callbacks.
-pub struct CallbackMac;
-
-impl MacProvider for CallbackMac {
-    fn mac(algorithm: u8, key: &[u8], input: &[u8], out: &mut [u8; 64]) -> Result<(), CryptoError> {
-        #[cfg(feature = "platform-mac")]
-        {
-            rc_unit(unsafe {
-                ck_platform_mac(
-                    algorithm,
-                    key.as_ptr(),
-                    key.len(),
-                    input.as_ptr(),
-                    input.len(),
-                    out.as_mut_ptr(),
-                )
-            })
-        }
-        #[cfg(not(feature = "platform-mac"))]
-        {
-            let _ = (algorithm, key, input, out);
-            Err(CryptoError::Failure)
-        }
-    }
-    fn hmac_sha1(key: &[u8; 20], input: &[u8], out: &mut [u8; 20]) {
-        #[cfg(feature = "platform-hmac")]
-        unsafe {
-            ck_platform_hmac_sha1(key.as_ptr(), input.as_ptr(), input.len(), out.as_mut_ptr());
-        }
-        #[cfg(not(feature = "platform-hmac"))]
-        {
-            // Without a provider this infallible ABI leaves output untouched.
-            // Callers needing a digest must enable platform-hmac; there is no
-            // failure return value as there is for mac/random.
-            let _ = (key, input, out);
-        }
-    }
-}
-
 /// Native platform capability, created only at the serialized FFI boundary.
 /// Each `Crypto` method is compiled under the same applet condition as the
 /// trait method, so an applet enabled in platform-api without the matching
 /// crypto-backend applet fails to build instead of returning Failure.
 /// The marker prevents transferring a borrowed hardware session across threads.
-pub struct CryptoBackend<M: MacProvider = CallbackMac>(
-    core::marker::PhantomData<(*mut (), fn() -> M)>,
-);
+pub struct CryptoBackend(core::marker::PhantomData<*mut ()>);
 
 impl CryptoBackend {
     /// # Safety
@@ -72,31 +20,8 @@ impl CryptoBackend {
     }
 }
 
-impl<M: MacProvider> CryptoBackend<M> {
-    /// A backend whose MAC and HMAC-SHA1 come from `M`.
-    ///
-    /// # Safety
-    /// As for [`CryptoBackend::new`].
-    pub unsafe fn with_mac() -> Self {
-        Self(core::marker::PhantomData)
-    }
-}
-
-#[cfg(feature = "platform-hmac")]
-unsafe extern "C" {
-    fn ck_platform_hmac_sha1(key: *const u8, input: *const u8, len: usize, out: *mut u8);
-}
-#[cfg(feature = "platform-mac")]
-unsafe extern "C" {
-    fn ck_platform_mac(
-        algorithm: u8,
-        key: *const u8,
-        key_len: usize,
-        input: *const u8,
-        len: usize,
-        out: *mut u8,
-    ) -> i32;
-}
+#[cfg(any(feature = "platform-mac", feature = "platform-hmac"))]
+mod mac;
 #[cfg(feature = "platform-random")]
 unsafe extern "C" {
     fn ck_platform_random(out: *mut u8, len: usize) -> i32;
@@ -141,7 +66,6 @@ mod key;
     feature = "piv",
     feature = "platform-rsa",
     feature = "platform-stream",
-    feature = "platform-mac",
     feature = "platform-random"
 ))]
 fn rc_unit(n: i32) -> Result<(), CryptoError> {
@@ -152,8 +76,13 @@ fn rc_unit(n: i32) -> Result<(), CryptoError> {
     }
 }
 
-impl<M: MacProvider> Crypto for CryptoBackend<M> {
+// Every method forwards to a module or C import. `#[inline]` keeps them
+// instantiated in the caller's crate, as the earlier generic impl was, so
+// callers reach `stream::operate`/`key::operate` directly instead of through a
+// wrapper with an extra stack argument (NFCC +24 bytes without it).
+impl Crypto for CryptoBackend {
     #[cfg(feature = "ctap")]
+    #[inline]
     fn p256_sign(
         &mut self,
         scalar: &[u8; 32],
@@ -164,6 +93,7 @@ impl<M: MacProvider> Crypto for CryptoBackend<M> {
     }
 
     #[cfg(feature = "ctap")]
+    #[inline]
     fn sha256(&mut self, input: &[u8], out: &mut [u8; 32]) -> Result<(), CryptoError> {
         unsafe {
             ck_platform_sha256(input.as_ptr(), input.len(), out.as_mut_ptr());
@@ -171,6 +101,7 @@ impl<M: MacProvider> Crypto for CryptoBackend<M> {
         Ok(())
     }
     #[cfg(feature = "ctap")]
+    #[inline]
     fn aes256_cbc(
         &mut self,
         encrypt: bool,
@@ -190,6 +121,7 @@ impl<M: MacProvider> Crypto for CryptoBackend<M> {
     }
 
     #[cfg(any(feature = "piv", feature = "ctap"))]
+    #[inline]
     fn digest(
         &mut self,
         op: canokey_platform_api::DigestOperation,
@@ -211,6 +143,7 @@ impl<M: MacProvider> Crypto for CryptoBackend<M> {
         })
     }
     #[cfg(any(feature = "piv", feature = "ctap"))]
+    #[inline]
     fn stream(
         &mut self,
         op: canokey_platform_api::StreamOperation,
@@ -222,11 +155,13 @@ impl<M: MacProvider> Crypto for CryptoBackend<M> {
         stream::operate(op, alg, scratch, input, out)
     }
     #[cfg(feature = "ctap")]
+    #[inline]
     fn rewind_public(&mut self, scratch: &mut canokey_platform_api::CryptoScratch) -> bool {
         stream::rewind_public(scratch)
     }
 
     #[cfg(feature = "piv")]
+    #[inline]
     fn aes192(
         &mut self,
         key: &[u8; 24],
@@ -237,6 +172,7 @@ impl<M: MacProvider> Crypto for CryptoBackend<M> {
     }
 
     #[cfg(any(feature = "openpgp", feature = "piv", feature = "ctap"))]
+    #[inline]
     fn key_operation(
         &mut self,
         op: canokey_platform_api::KeyOperation,
@@ -248,6 +184,7 @@ impl<M: MacProvider> Crypto for CryptoBackend<M> {
         key::operate(op, algorithm, key, input, out)
     }
 
+    #[inline]
     fn mac(
         &mut self,
         algorithm: u8,
@@ -255,8 +192,17 @@ impl<M: MacProvider> Crypto for CryptoBackend<M> {
         input: &[u8],
         out: &mut [u8; 64],
     ) -> Result<(), CryptoError> {
-        M::mac(algorithm, key, input, out)
+        #[cfg(feature = "platform-mac")]
+        {
+            mac::mac(algorithm, key, input, out)
+        }
+        #[cfg(not(feature = "platform-mac"))]
+        {
+            let _ = (algorithm, key, input, out);
+            Err(CryptoError::Failure)
+        }
     }
+    #[inline]
     fn random(&mut self, out: &mut [u8]) -> Result<(), CryptoError> {
         #[cfg(feature = "platform-random")]
         {
@@ -268,7 +214,16 @@ impl<M: MacProvider> Crypto for CryptoBackend<M> {
             Err(CryptoError::Failure)
         }
     }
+    #[inline]
     fn hmac_sha1(&mut self, key: &[u8; 20], input: &[u8], out: &mut [u8; 20]) {
-        M::hmac_sha1(key, input, out);
+        #[cfg(feature = "platform-hmac")]
+        mac::sha1(key, input, out);
+        #[cfg(not(feature = "platform-hmac"))]
+        {
+            // Without a provider this infallible ABI leaves output untouched.
+            // Callers needing a digest must enable platform-hmac; there is no
+            // failure return value as there is for mac/random.
+            let _ = (key, input, out);
+        }
     }
 }

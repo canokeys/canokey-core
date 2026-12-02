@@ -3,19 +3,8 @@
 #include "platform_callbacks.h"
 #include <assert.h>
 #include <string.h>
-#include <openssl/hmac.h>
+#include <openssl/evp.h>
 #include <openssl/rand.h>
-void ck_platform_hmac_sha1(const uint8_t key[20], const uint8_t *input, size_t n, uint8_t out[20]) {
-  unsigned len = 20;
-  assert(HMAC(EVP_sha1(), key, 20, input, n, out, &len));
-}
-int32_t ck_platform_mac(uint8_t alg, const uint8_t *key, size_t k, const uint8_t *input, size_t n, uint8_t out[64]) {
-  const EVP_MD *md = alg == 1 ? EVP_sha1() : alg == 2 ? EVP_sha256() : EVP_sha512();
-  unsigned len = 64;
-  memset(out, 0, 64);
-  assert(HMAC(md, key, (int)k, input, n, out, &len));
-  return 0;
-}
 int32_t ck_platform_random(uint8_t *out, size_t n) { return RAND_bytes(out, (int)n) == 1 ? 0 : -1; }
 void ck_platform_sha256(const uint8_t *input, size_t n, uint8_t out[32]) {
   unsigned length;

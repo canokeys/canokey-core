@@ -10,14 +10,20 @@ if(CANOKEY_APPLET_ADMIN OR CANOKEY_APPLET_PASS OR CANOKEY_APPLET_OATH OR
     target_compile_options(test-card-crypto-callbacks PRIVATE -fno-omit-frame-pointer -fsanitize=address,undefined)
   endif()
 endif()
-if(CANOKEY_APPLET_OPENPGP OR CANOKEY_APPLET_PIV OR CANOKEY_APPLET_CTAP)
+if(CANOKEY_APPLET_PASS OR CANOKEY_APPLET_OATH OR CANOKEY_APPLET_OPENPGP OR CANOKEY_APPLET_PIV OR CANOKEY_APPLET_CTAP)
   find_package(OpenSSL REQUIRED)
   set(USE_MBEDCRYPTO ON CACHE BOOL "" FORCE)
   if(NOT TARGET canokey-crypto)
     add_subdirectory("${CANOKEY_ROOT}/third_party/canokey-crypto" "${CMAKE_CURRENT_BINARY_DIR}/crypto")
   endif()
-  # Exercise the production adapters against host crypto primitives.
-  add_library(test-card-crypto-backend STATIC ${CANOKEY_ROOT}/crates/crypto-backend/c/key_crypto.c ${CANOKEY_ROOT}/crates/crypto-backend/c/digest_crypto.c)
+  # Exercise the production adapters against host crypto primitives. The Rust
+  # HMAC for PASS/OATH/CTAP runs over canokey-crypto SHA; mac_crypto.c checks
+  # the context reservation.
+  add_library(test-card-crypto-backend STATIC ${CANOKEY_ROOT}/crates/crypto-backend/c/mac_crypto.c)
+  if(CANOKEY_APPLET_OPENPGP OR CANOKEY_APPLET_PIV OR CANOKEY_APPLET_CTAP)
+    target_sources(test-card-crypto-backend PRIVATE
+      ${CANOKEY_ROOT}/crates/crypto-backend/c/key_crypto.c ${CANOKEY_ROOT}/crates/crypto-backend/c/digest_crypto.c)
+  endif()
   target_link_libraries(test-card-crypto-backend PUBLIC canokey-crypto)
   target_include_directories(test-card-crypto-backend PUBLIC "${CANOKEY_ROOT}/include" "${CANOKEY_ROOT}/crates/platform-api/include" "${CANOKEY_ROOT}/crates/crypto-backend/include")
   target_compile_definitions(test-card-crypto-backend PUBLIC

@@ -51,6 +51,23 @@ if(BUILD_TESTING)
       set_tests_properties(oath-normal PROPERTIES TIMEOUT 60)
     endif()
   endif()
+  if(CANOKEY_APPLET_PASS OR CANOKEY_APPLET_OATH OR CANOKEY_APPLET_CTAP)
+    # Rust HMAC through the Crypto contract over canokey-crypto (PSA) SHA.
+    find_package(Threads REQUIRED)
+    set(mac_fixture "${CMAKE_CURRENT_BINARY_DIR}/cargo-mac-fixture/release/examples/libmac_fixture.a")
+    add_custom_target(build-mac-fixture
+      COMMAND ${CARGO} +${CANOKEY_RUST_TOOLCHAIN} build --manifest-path "${CANOKEY_ROOT}/Cargo.toml"
+        -p canokey-crypto-backend --release --example mac-fixture --features pass,oath
+        --target-dir "${CMAKE_CURRENT_BINARY_DIR}/cargo-mac-fixture"
+      BYPRODUCTS "${mac_fixture}" VERBATIM)
+    add_executable(mac-crypto ${CANOKEY_ROOT}/tests/native/mac_crypto.c
+      ${CANOKEY_ROOT}/crates/crypto-backend/c/mac_crypto.c)
+    add_dependencies(mac-crypto build-mac-fixture)
+    target_include_directories(mac-crypto PRIVATE ${CANOKEY_ROOT}/crates/platform-api/include)
+    target_compile_options(mac-crypto PRIVATE -Wall -Wextra -Werror -UNDEBUG)
+    target_link_libraries(mac-crypto PRIVATE "${mac_fixture}" canokey-crypto Threads::Threads ${CMAKE_DL_LIBS} m)
+    add_test(NAME mac-crypto COMMAND mac-crypto)
+  endif()
   if(CANOKEY_APPLET_OPENPGP OR CANOKEY_APPLET_PIV OR CANOKEY_APPLET_CTAP)
     # canokey-crypto-backend maps applets to the primitives they need.
     set(fixture_features "")

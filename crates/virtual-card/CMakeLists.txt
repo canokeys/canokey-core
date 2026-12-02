@@ -23,7 +23,8 @@ if(CANOKEY_VIRTUAL_CARD)
   add_library(virtual-card-crypto-backend STATIC
     ${CANOKEY_ROOT}/crates/crypto-backend/c/key_crypto.c
     ${CANOKEY_ROOT}/crates/crypto-backend/c/digest_crypto.c
-    ${CANOKEY_ROOT}/crates/crypto-backend/c/piv_crypto.c)
+    ${CANOKEY_ROOT}/crates/crypto-backend/c/piv_crypto.c
+    ${CANOKEY_ROOT}/crates/crypto-backend/c/mac_crypto.c)
   target_compile_definitions(virtual-card-crypto-backend PRIVATE CANOKEY_APPLET_OPENPGP CANOKEY_APPLET_PIV CANOKEY_APPLET_CTAP)
   target_link_libraries(virtual-card-crypto-backend PUBLIC canokey-crypto)
   target_include_directories(virtual-card-crypto-backend PUBLIC "${CANOKEY_ROOT}/include" "${CANOKEY_ROOT}/crates/platform-api/include" "${CANOKEY_ROOT}/crates/crypto-backend/include")
