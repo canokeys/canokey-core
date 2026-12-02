@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
+use canokey_core::runtime::nfc::{Error, Event, Execution, Link};
 use canokey_protocol::nfc::{self, Block, Packet};
-use canokey_rust_core::runtime::nfc::{Error, Event, Execution, Link};
 #[test]
 fn literal_wire_lengths_and_optional_fields() {
     assert_eq!(
@@ -131,7 +131,7 @@ fn control_ack_cache_and_unsolicited_ack_preserve_input() {
     assert!(!link.dirty());
     let initial_ack = Event::Send(Packet::acknowledgement(1));
     assert_eq!(link.receive(&[0x13, 0, 0], &mut input), Ok(initial_ack));
-    for _ in 0..=canokey_rust_core::runtime::nfc::MAX_RETRANSMITS {
+    for _ in 0..=canokey_core::runtime::nfc::MAX_RETRANSMITS {
         // Repeated input ACKs do not consume the response-retransmit budget,
         // including a chained I-block whose accepted payload was empty.
         assert_eq!(link.receive(&[0x13, 0, 0], &mut input), Ok(initial_ack));
@@ -203,7 +203,7 @@ fn waiting_echo_wraparound_and_field_cancellation() {
 
 #[test]
 fn recovery_preserves_clean_activation_and_does_not_timeout_crypto() {
-    use canokey_rust_core::runtime::nfc::{HardwareAction, Recovery};
+    use canokey_core::runtime::nfc::{HardwareAction, Recovery};
     let mut r = Recovery::new(0);
     let config = r.poll(0, false, false).unwrap();
     assert_eq!(config.operation, HardwareAction::ConfigureInterrupts);
@@ -223,7 +223,7 @@ fn recovery_preserves_clean_activation_and_does_not_timeout_crypto() {
 }
 #[test]
 fn forced_recovery_retries_and_cannot_be_cancelled_by_field_irqs() {
-    use canokey_rust_core::runtime::nfc::{HardwareAction, Recovery};
+    use canokey_core::runtime::nfc::{HardwareAction, Recovery};
     let mut r = Recovery::new(0);
     r.fault();
     let silence = r.poll(1, false, false).unwrap();
@@ -251,7 +251,7 @@ fn forced_recovery_retries_and_cannot_be_cancelled_by_field_irqs() {
 }
 #[test]
 fn irq_error_priority_matches_native_register_contract() {
-    use canokey_rust_core::runtime::nfc::{Irq, irq};
+    use canokey_core::runtime::nfc::{Irq, irq};
     assert_eq!(
         irq([0x50, 0, 0]),
         Irq::Activity {
@@ -268,7 +268,7 @@ fn irq_error_priority_matches_native_register_contract() {
 
 mod registers {
     use super::*;
-    use canokey_rust_core::runtime::nfc_io::{Chip, Io};
+    use canokey_core::runtime::nfc_io::{Chip, Io};
     const MASKS: [u8; 2] = [
         nfc::FM_MAIN_IRQ_MASK,
         nfc::FM_FIFO_IRQ_MASK | nfc::FM_FIFO_WATER,
@@ -748,7 +748,7 @@ mod registers {
 }
 
 mod provisioning {
-    use canokey_rust_core::runtime::{
+    use canokey_core::runtime::{
         nfc_io::Chip,
         nfc_provision::{Provision, configure_for},
     };

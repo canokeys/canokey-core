@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! ADMIN protocol adapter. PASS remains a typed service without APDU knowledge.
 // Applet instruction bytes; P1/P2 and TLV tags have separate meanings.
-use canokey_ports::{Device as _, Memory as _};
+use canokey_platform_api::{Device as _, Memory as _};
 const INS_FACTORY_RESET: u8 = 0x50;
 #[cfg(feature = "openpgp")]
 const INS_RESET_OPENPGP: u8 = 0x03;
@@ -136,14 +136,17 @@ impl Admin {
             certificate: crate::applets::ctap::provision::Certificate::new(),
         }
     }
-    pub fn install(&mut self, p: &mut Platform<'_, impl crate::ports::Backends>) -> Result<(), Sw> {
+    pub fn install(
+        &mut self,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
+    ) -> Result<(), Sw> {
         auth::install(p).map_err(auth_error)
     }
     pub fn begin(
         &mut self,
         h: Header,
         grants: &Grants,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Sw> {
         let _ = (&h, &grants, &p);
         // Exact SELECT-by-name belongs to the global AID router.
@@ -165,13 +168,16 @@ impl Admin {
     pub fn cancel_command(
         &mut self,
         w: &mut Workspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) {
         self.abort_transaction(p);
         p.memory.wipe(w.input);
     }
     /// End external resources; the registry wipes its active workspace once.
-    pub(crate) fn abort_transaction(&mut self, p: &mut Platform<'_, impl crate::ports::Backends>) {
+    pub(crate) fn abort_transaction(
+        &mut self,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
+    ) {
         let _ = &p;
         #[cfg(feature = "ctap")]
         self.certificate.abort(p);
@@ -181,7 +187,7 @@ impl Admin {
         &mut self,
         data: &[u8],
         w: &mut Workspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Sw> {
         let _ = &p;
         #[cfg(feature = "ctap")]
@@ -201,7 +207,7 @@ impl Admin {
         le: u32,
         grants: &mut Grants,
         pass: Option<&mut Pass>,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
         w: &mut Workspace,
     ) -> Result<Action, Sw> {
         self.response_len = 0;
@@ -291,7 +297,7 @@ impl Admin {
         h: Header,
         grants: &mut Grants,
         pass: Option<&mut Pass>,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
         w: &mut Workspace,
     ) -> Result<Action, Sw> {
         #[cfg(feature = "ctap")]
@@ -368,7 +374,7 @@ impl Admin {
         h: Header,
         grants: &mut Grants,
         pass: Option<&mut Pass>,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
         w: &mut Workspace,
     ) -> Result<u32, Sw> {
         if h.ins == INS_VENDOR {
@@ -572,7 +578,7 @@ impl Admin {
         &mut self,
         h: Header,
         grants: &Grants,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
         w: &mut Workspace,
     ) -> Result<u32, Sw> {
         use crate::runtime::config;
@@ -660,7 +666,7 @@ impl Admin {
         &self,
         h: Header,
         w: &Workspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Sw> {
         if p.device.contactless() {
             return Err(Sw::CONDITIONS_NOT_SATISFIED);
@@ -682,7 +688,7 @@ impl Admin {
     pub fn close_response(
         &mut self,
         w: &mut Workspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) {
         crate::applets::close_response(p.memory, w.output, &mut self.response_len);
     }

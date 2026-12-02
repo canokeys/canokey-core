@@ -2,11 +2,11 @@
 //! Attestation material is provisioned by ADMIN, never synthesized at runtime.
 #[cfg(feature = "admin")]
 use crate::{
-    ports::{KeyOperation, Platform, Record, alg},
+    platform_api::{KeyOperation, Platform, Record, alg},
     runtime::workspace::Workspace,
 };
 #[cfg(feature = "admin")]
-use canokey_ports::{Crypto as _, Memory as _, Storage as _};
+use canokey_platform_api::{Crypto as _, Memory as _, Storage as _};
 #[cfg(feature = "admin")]
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Error {
@@ -25,7 +25,7 @@ pub(super) const AAGUID: [u8; 16] = [
 pub(crate) fn install_key(
     key: &mut [u8; 32],
     w: &mut Workspace,
-    p: &mut Platform<'_, impl crate::ports::Backends>,
+    p: &mut Platform<'_, impl crate::platform_api::Backends>,
 ) -> Result<(), Error> {
     w.clear(p.memory);
     w.key.bytes[..32].copy_from_slice(key);
@@ -46,15 +46,17 @@ pub(crate) fn install_key(
 #[cfg(feature = "admin")]
 pub(crate) struct Certificate(canokey_ctap::provision::Certificate);
 #[cfg(feature = "admin")]
-fn storage_error(error: crate::ports::StorageError) -> Error {
-    if error == crate::ports::StorageError::NoSpace {
+fn storage_error(error: crate::platform_api::StorageError) -> Error {
+    if error == crate::platform_api::StorageError::NoSpace {
         Error::NoSpace
     } else {
         Error::Storage
     }
 }
 #[cfg(feature = "admin")]
-fn stage_error(error: canokey_ctap::provision::StageError<crate::ports::StorageError>) -> Error {
+fn stage_error(
+    error: canokey_ctap::provision::StageError<crate::platform_api::StorageError>,
+) -> Error {
     use canokey_ctap::provision::StageError;
     match error {
         StageError::Source(error) => storage_error(error),
@@ -72,7 +74,7 @@ impl Certificate {
     }
     pub fn begin(
         &mut self,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Error> {
         self.0
             .begin(&mut super::adapter::CertificateStage(p.storage))
@@ -82,7 +84,7 @@ impl Certificate {
         &mut self,
         used: &mut usize,
         bytes: &[u8],
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Error> {
         self.0
             .append(
@@ -95,13 +97,13 @@ impl Certificate {
     }
     pub fn commit(
         &mut self,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Error> {
         self.0
             .commit(&mut super::adapter::CertificateStage(p.storage))
             .map_err(stage_error)
     }
-    pub fn abort(&mut self, p: &mut Platform<'_, impl crate::ports::Backends>) {
+    pub fn abort(&mut self, p: &mut Platform<'_, impl crate::platform_api::Backends>) {
         self.0
             .abort(&mut super::adapter::CertificateStage(p.storage));
     }

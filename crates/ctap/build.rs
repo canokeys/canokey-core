@@ -57,8 +57,8 @@ fn main() {
     }
     for (name, kind, algorithm) in [
         ("COSE_ED25519", 1, -8),
-        ("COSE_MLDSA65", 7, canokey_ports::mldsa::DSA65.cose),
-        ("COSE_MLDSA44", 7, canokey_ports::mldsa::DSA44.cose),
+        ("COSE_MLDSA65", 7, canokey_platform_api::mldsa::DSA65.cose),
+        ("COSE_MLDSA44", 7, canokey_platform_api::mldsa::DSA44.cose),
     ] {
         fragment(&mut out, name, |e| {
             e.map(if kind == 7 { 3 } else { 4 })?

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Fixed Core 80a497b4 certificate staging implementation. Only cfg/imports,
 // the Platform type and record-specific backend method names are projected.
-use canokey_ctap::ports::CertificateStage;
+use canokey_ctap::platform_api::CertificateStage;
 pub const CERT_LIMIT: usize = 1152;
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error { Length, Storage, NotActive }

@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Real USB, CCID, HID, WebUSB and applets with direct Rust capability fakes.
-#[cfg(feature = "piv")]
-use canokey_ports::{Storage, canokey::Record};
-use canokey_protocol::{ccid as ccid_wire, ctaphid as hid_wire, usb as usb_wire};
-use canokey_rust_ffi::{
+use canokey_ffi::{
     ck_hid_executing,
-    composition::{ccid, core, hid, usb, webusb},
+    entry::{ccid, engine, hid, usb, webusb},
 };
+#[cfg(feature = "piv")]
+use canokey_platform_api::{Record, Storage};
+use canokey_protocol::{ccid as ccid_wire, ctaphid as hid_wire, usb as usb_wire};
 use canokey_test_card::transport::{self, SCRATCH_BYTES};
 use lifecycle_irq::Fake;
 use std::cell::RefCell;
@@ -30,7 +30,7 @@ const APDU_RESPONSE_BYTES: usize = 256 + 2;
 // CCID header plus a maximum short APDU response and its two-byte status word.
 const RESPONSE_BYTES: usize = ccid_wire::HEADER + APDU_RESPONSE_BYTES;
 // Extended APDU header and Le surround the bounded standalone CTAP body.
-const EXTENDED_APDU_BYTES: usize = 7 + canokey_rust_core::config::CTAP_MAX_REQUEST + 2;
+const EXTENDED_APDU_BYTES: usize = 7 + canokey_core::config::CTAP_MAX_REQUEST + 2;
 // Delays exceed the removed session expiry and exercise wrapping ticks.
 const IDLE_GAP_MS: u32 = 3000;
 // SELECT ADMIN, verify factory PIN, query authorization and a one-byte config window.
@@ -380,7 +380,7 @@ fn hid_packet(cid: u32, command: u8, length: usize) -> [u8; PACKET_BYTES] {
     report
 }
 fn hid_send(cid: u32, command: u8, body: &[u8]) {
-    assert!(body.len() <= canokey_rust_core::config::CTAP_MAX_REQUEST);
+    assert!(body.len() <= canokey_core::config::CTAP_MAX_REQUEST);
     let mut report = hid_packet(cid, command, body.len());
     let first = body
         .len()
@@ -521,7 +521,7 @@ fn main() {
         return;
     }
     transport::device_hooks(now, progress);
-    assert_eq!(unsafe { core::install::<Fake>() }, 0);
+    assert_eq!(unsafe { engine::install::<Fake>() }, 0);
     configure();
     loops();
     if std::env::args().nth(1).as_deref() == Some("--ccid-wire") {
@@ -1098,7 +1098,7 @@ fn power_and_irq(cid: u32) {
     assert!(exercised > 0);
 }
 fn staging_and_presence(cid: u32) {
-    use canokey_rust_ffi::composition::Staging;
+    use canokey_ffi::entry::Staging;
     use canokey_test_card::transport::Scratch;
     let fragmented = hid_packet(cid, hid_wire::PING, 193);
     for command in [

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 extern crate std;
 use super::*;
-use crate::{ports::*, runtime::workspace::SessionWorkspace};
+use crate::{platform_api::*, runtime::workspace::SessionWorkspace};
 use sha2::{Digest, Sha256};
 use std::{cell::RefCell, vec, vec::Vec};
 
@@ -82,6 +82,7 @@ impl Storage for Backend {
     }
 }
 impl Crypto for Backend {
+    canokey_platform_api::unsupported_crypto!(p256_sign, digest, stream, rewind_public, aes192);
     fn key_operation(
         &mut self,
         op: KeyOperation,
@@ -278,7 +279,7 @@ fn change_refunds_before_new_pin_policy_and_stops_at_each_uncertain_write() {
             let response = session.execute(
                 &mut command,
                 &mut backing,
-                &mut Platform::<canokey_ports::BackendTypes<_, _, _, _>> {
+                &mut Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
                     storage: &mut storage,
                     crypto: &mut crypto,
                     device: &mut device,
@@ -415,7 +416,7 @@ fn lazy_decapsulation_generates_once_without_exporting_a_response() {
     let mut backing = SessionWorkspace::new();
     let mut crypto = Backend::default();
     let memory = Backend::default();
-    let mut p = Platform::<canokey_ports::BackendTypes<_, _, _, _>> {
+    let mut p = Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
         storage: &mut Backend::default(),
         crypto: &mut crypto,
         device: &mut Backend::default(),
@@ -435,7 +436,7 @@ fn lazy_decapsulation_generates_once_without_exporting_a_response() {
         (crypto.generated, crypto.exported, crypto.agreed),
         (1, 0, 2)
     );
-    let mut p = Platform::<canokey_ports::BackendTypes<_, _, _, _>> {
+    let mut p = Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
         storage: &mut Backend::default(),
         crypto: &mut crypto,
         device: &mut Backend::default(),
@@ -460,7 +461,7 @@ fn failed_lazy_key_generation_clears_command_workspace_and_authorization() {
     session.pin.start_token(0x20, session.pin.token().issued());
     let mut backing = SessionWorkspace::new();
     let memory = Backend::default();
-    let mut p = Platform::<canokey_ports::BackendTypes<_, _, _, _>> {
+    let mut p = Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
         storage: &mut Backend::default(),
         crypto: &mut Backend {
             fail_generate: true,
@@ -517,7 +518,7 @@ fn mac_verification_erases_primitive_output_and_preserves_failure_status() {
         for fail in [false, true] {
             for valid in [false, true] {
                 let memory = Backend::default();
-                let mut p = Platform::<canokey_ports::BackendTypes<_, _, _, _>> {
+                let mut p = Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
                     storage: &mut Backend::default(),
                     crypto: &mut Backend {
                         fail_mac: fail,
@@ -550,12 +551,14 @@ fn policy_reads_validate_the_full_record_and_never_cache_flags() {
     let mut crypto = Backend::default();
     let mut device = Backend::default();
     let mut read = |storage: &mut Backend| {
-        policy(&mut Platform::<canokey_ports::BackendTypes<_, _, _, _>> {
-            storage: storage,
-            crypto: &mut crypto,
-            device: &mut device,
-            memory: &memory,
-        })
+        policy(
+            &mut Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
+                storage: storage,
+                crypto: &mut crypto,
+                device: &mut device,
+                memory: &memory,
+            },
+        )
     };
     let empty = read(&mut storage).unwrap();
     assert_eq!(
@@ -689,7 +692,7 @@ fn cbc_and_rng_failures_preserve_durable_charge_and_erase_session_outputs() {
                 rp,
                 rp_len: 11,
             }));
-            let mut p = Platform::<canokey_ports::BackendTypes<_, _, _, _>> {
+            let mut p = Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
                 storage: &mut storage,
                 crypto: &mut crypto,
                 device: &mut device,
@@ -840,12 +843,13 @@ fn token_admission_preserves_primitive_order_and_refreshes_only_successful_use()
                                 ..Backend::default()
                             };
                             let mut storage = Backend::default();
-                            let mut platform = Platform::<canokey_ports::BackendTypes<_, _, _, _>> {
-                                storage: &mut storage,
-                                crypto: &mut crypto,
-                                device: &mut device,
-                                memory: &memory,
-                            };
+                            let mut platform =
+                                Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
+                                    storage: &mut storage,
+                                    crypto: &mut crypto,
+                                    device: &mut device,
+                                    memory: &memory,
+                                };
                             let admitted = matches!(protocol, wire::V1 | wire::V2)
                                 && length == wire::auth_bytes(protocol)
                                 && required != 0x00
@@ -906,7 +910,7 @@ fn public_generation_and_export_failures_do_not_publish_or_retain_authority() {
             let mut backing = SessionWorkspace::new();
             let workspace = backing.classic_with(&memory);
             workspace.output.fill(0xee);
-            let mut platform = Platform::<canokey_ports::BackendTypes<_, _, _, _>> {
+            let mut platform = Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
                 storage: &mut storage,
                 crypto: &mut crypto,
                 device: &mut device,
@@ -980,7 +984,7 @@ fn ecdh_failure_and_short_output_precede_internal_protocol_admission_and_kdf() {
             let mut backing = SessionWorkspace::new();
             let workspace = backing.classic_with(&memory);
             workspace.output.fill(0xee);
-            let mut platform = Platform::<canokey_ports::BackendTypes<_, _, _, _>> {
+            let mut platform = Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
                 storage: &mut storage,
                 crypto: &mut crypto,
                 device: &mut device,
@@ -1095,7 +1099,7 @@ fn parsed_point_rejection_never_reaches_kdf_decrypt_retry_or_token_commit() {
             let response = session.execute(
                 &mut command,
                 &mut backing,
-                &mut Platform::<canokey_ports::BackendTypes<_, _, _, _>> {
+                &mut Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
                     storage: &mut storage,
                     crypto: &mut crypto,
                     device: &mut device,
@@ -1180,7 +1184,7 @@ fn wrong_pin_retains_standard_token_but_third_mismatch_blocks_its_use() {
                 .start_token(PERMISSION_CONFIG, session.pin.token().issued());
             session.pin.bind_token_rp(Some([0x5a; 32]));
             let mut backing = SessionWorkspace::new();
-            let mut platform = Platform::<canokey_ports::BackendTypes<_, _, _, _>> {
+            let mut platform = Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
                 storage: &mut storage,
                 crypto: &mut crypto,
                 device: &mut device,

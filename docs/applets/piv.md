@@ -4,7 +4,7 @@
 The `piv` feature implements the commands and algorithms in the C PIV applet
 (`applets/piv/piv.c`, `piv-attestation.c`, and `include/piv.h`). Rust owns command
 parsing, authorization, object/key storage, policy, and certificate encoding.
-`native/crypto/key_crypto.c` and `piv_crypto.c` expose cryptographic
+`crates/crypto-backend/c/key_crypto.c` and `piv_crypto.c` expose cryptographic
 primitives only; the independent firmware does not link C applets or their
 dispatcher. NFCC support remains deferred for all independent Rust profiles.
 
@@ -180,7 +180,7 @@ and incremental hashing/ciphertext processing may precede touch; no final
 signature or shared secret is returned until the gesture succeeds. Parser and
 stream phases have named variants; persistent metadata uses named, stable byte
 offsets. Crypto operations have explicit ABI discriminants in Rust and matching
-C constants in `crates/native-crypto/include/crypto_ops.h`.
+C constants in `crates/crypto-backend/include/crypto_ops.h`.
 
 A single registry-owned `SessionWorkspace` has mutually exclusive classic,
 streaming-crypto and attestation views; OpenPGP uses the classic view. No applet

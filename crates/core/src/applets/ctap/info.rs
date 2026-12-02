@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! GetInfo's fixed schema lives in Flash; only card state is encoded at runtime.
 use super::{MAX_REQUEST, credential, credential_request, large_blob, pin, provision};
-use crate::ports::Record;
+use crate::platform_api::Record;
 use canokey_protocol::cbor::{EncodeError, Encoder};
 include!(concat!(env!("OUT_DIR"), "/ctap_info.rs"));
 pub(super) fn encode(

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! CanoKey product request policy; shared protocol code has no product budget.
-use canokey_ports::RequestLimits;
+use canokey_platform_api::RequestLimits;
 
 #[derive(Default)]
 pub struct CanoKeyLimits;

@@ -17,7 +17,7 @@ jobs:
         python3 -m venv "$RUNNER_TEMP/format"
         "$RUNNER_TEMP/format/bin/pip" install clang-format==23.1.5
         git ls-files -z 'crates/*.c' 'crates/*.h' 'native/*.c' 'native/*.h' \
-          'tests/*.c' 'tests/*.h' ':!crates/ports/include/port_abi.h' \
+          'tests/*.c' 'tests/*.h' ':!crates/platform-api/include/platform_abi.h' \
           | xargs -0 "$RUNNER_TEMP/format/bin/clang-format" --dry-run --Werror
     - name: Lint workspace style, complexity and safety
       shell: bash
@@ -47,8 +47,8 @@ jobs:
           "${layout[@]}" "${api[@]}" "${dispatch[@]}" "${fixtures[@]}"
     - name: Check transport integer conversions
       run: >-
-        cargo clippy --no-deps -p canokey-rust-ffi -p canokey-protocol
-        -p canokey-transport-runtime --all-targets --all-features --
+        cargo clippy --no-deps -p canokey-ffi -p canokey-protocol
+        -p canokey-transport --all-targets --all-features --
         -A clippy::all -D clippy::cast_possible_truncation
     - run: python3 tests/check_rust_profiles.py
 
@@ -59,18 +59,18 @@ jobs:
       fail-fast: false
       matrix:
         include:
-        - { package: canokey-rust-core, profile: none, features: "" }
-        - { package: canokey-rust-core, profile: admin, features: admin }
-        - { package: canokey-rust-core, profile: pass, features: pass }
-        - { package: canokey-rust-core, profile: oath, features: oath }
-        - { package: canokey-rust-core, profile: openpgp, features: openpgp }
-        - { package: canokey-rust-core, profile: piv, features: piv }
-        - { package: canokey-rust-core, profile: ctap, features: ctap }
-        - { package: canokey-rust-core, profile: ndef, features: ndef }
-        - { package: canokey-rust-core, profile: full, features: "admin,pass,oath,openpgp,piv,ctap,ndef" }
-        - { package: canokey-rust-ffi, profile: none, features: "" }
-        - { package: canokey-rust-ffi, profile: ctap, features: ctap }
-        - { package: canokey-rust-ffi, profile: full, features: "admin,pass,oath,openpgp,piv,ctap,ndef" }
+        - { package: canokey-core, profile: none, features: "" }
+        - { package: canokey-core, profile: admin, features: admin }
+        - { package: canokey-core, profile: pass, features: pass }
+        - { package: canokey-core, profile: oath, features: oath }
+        - { package: canokey-core, profile: openpgp, features: openpgp }
+        - { package: canokey-core, profile: piv, features: piv }
+        - { package: canokey-core, profile: ctap, features: ctap }
+        - { package: canokey-core, profile: ndef, features: ndef }
+        - { package: canokey-core, profile: full, features: "admin,pass,oath,openpgp,piv,ctap,ndef" }
+        - { package: canokey-ffi, profile: none, features: "" }
+        - { package: canokey-ffi, profile: ctap, features: ctap }
+        - { package: canokey-ffi, profile: full, features: "admin,pass,oath,openpgp,piv,ctap,ndef" }
         # CTAP exposes mechanism features rather than applet selectors.
         - { package: canokey-ctap, profile: none, features: "" }
         - { package: canokey-ctap, profile: ctap, features: streaming }

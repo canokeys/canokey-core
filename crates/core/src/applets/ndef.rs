@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Type-4 NDEF file policy. Payloads are read/written through bounded caller
 //! slices, never buffered as a second maximum-size NDEF object.
-use crate::ports::Memory as _;
+use crate::platform_api::Memory as _;
 use canokey_protocol::response::StatusWord as Sw;
 pub const AID: &[u8] = &[0xd2, 0x76, 0, 0, 0x85, 1, 1];
 /// Logical NDEF file size declared by the Capability Container (bytes).
@@ -48,7 +48,7 @@ impl ConfigurationError {
 }
 #[cfg(feature = "admin")]
 pub(crate) fn reset_persistent(
-    p: &mut crate::Platform<'_, impl crate::ports::Backends>,
+    p: &mut crate::Platform<'_, impl crate::platform_api::Backends>,
 ) -> Result<(), ConfigurationError> {
     Ndef::new()
         .install(true, p.storage)
@@ -57,7 +57,7 @@ pub(crate) fn reset_persistent(
 #[cfg(feature = "admin")]
 pub(crate) fn configure_read_only(
     value: u8,
-    p: &mut crate::Platform<'_, impl crate::ports::Backends>,
+    p: &mut crate::Platform<'_, impl crate::platform_api::Backends>,
 ) -> Result<(), ConfigurationError> {
     if value > 1 {
         return Err(ConfigurationError::Value);
@@ -68,7 +68,7 @@ pub(crate) fn configure_read_only(
 }
 #[cfg(feature = "admin")]
 pub(crate) fn configured_read_only(
-    p: &mut crate::Platform<'_, impl crate::ports::Backends>,
+    p: &mut crate::Platform<'_, impl crate::platform_api::Backends>,
 ) -> bool {
     Ndef::new().read_only(p.storage)
 }
@@ -281,10 +281,10 @@ impl Ndef {
     }
 }
 
-fn record(file: File) -> crate::ports::Record {
+fn record(file: File) -> crate::platform_api::Record {
     match file {
-        File::Capability => crate::ports::Record::NdefCapability,
-        File::Message => crate::ports::Record::NdefMessage,
+        File::Capability => crate::platform_api::Record::NdefCapability,
+        File::Message => crate::platform_api::Record::NdefMessage,
     }
 }
 fn storage_status(error: Failure) -> Sw {
@@ -294,19 +294,19 @@ fn storage_status(error: Failure) -> Sw {
         Sw::UNABLE_TO_PROCESS
     }
 }
-fn failure(error: crate::ports::StorageError) -> Failure {
+fn failure(error: crate::platform_api::StorageError) -> Failure {
     match error {
-        crate::ports::StorageError::Missing => Failure::Missing,
-        crate::ports::StorageError::NoSpace => Failure::NoSpace,
+        crate::platform_api::StorageError::Missing => Failure::Missing,
+        crate::platform_api::StorageError::NoSpace => Failure::NoSpace,
         _ => Failure::Io,
     }
 }
-impl<T: crate::ports::Storage + ?Sized> Store for T {
+impl<T: crate::platform_api::Storage + ?Sized> Store for T {
     fn write_message(&mut self, offset: usize, bytes: &[u8]) -> Result<(), Failure> {
         self.replace_ndef_at(offset as u32, bytes).map_err(failure)
     }
     fn size(&mut self, file: File) -> Result<usize, Failure> {
-        crate::ports::Storage::size(self, record(file))
+        crate::platform_api::Storage::size(self, record(file))
             .map(|n| n as usize)
             .map_err(failure)
     }
@@ -372,14 +372,14 @@ impl Applet {
     }
     pub fn install(
         reset: bool,
-        p: &mut crate::Platform<'_, impl crate::ports::Backends>,
+        p: &mut crate::Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Sw> {
         Ndef::new().install(reset, p.storage)
     }
     pub fn cancel(
         &mut self,
         w: &mut crate::runtime::workspace::Workspace<'_>,
-        memory: &(impl crate::ports::Memory + ?Sized),
+        memory: &(impl crate::platform_api::Memory + ?Sized),
     ) {
         memory.wipe(w.input);
         self.used = 0;
@@ -389,7 +389,7 @@ impl Applet {
         &mut self,
         h: canokey_protocol::apdu::Header,
         w: &mut crate::runtime::workspace::Workspace<'_>,
-        memory: &(impl crate::ports::Memory + ?Sized),
+        memory: &(impl crate::platform_api::Memory + ?Sized),
     ) -> Result<(), Sw> {
         self.cancel(w, memory);
         self.header = h;
@@ -412,7 +412,7 @@ impl Applet {
         &mut self,
         last: bool,
         w: &mut crate::runtime::workspace::Workspace<'_>,
-        p: &mut crate::Platform<'_, impl crate::ports::Backends>,
+        p: &mut crate::Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Sw> {
         if self.header.ins == INS_UPDATE_BINARY {
             let offset = u16::from_be_bytes([self.header.p1, self.header.p2]) as usize;
@@ -430,7 +430,7 @@ impl Applet {
         &mut self,
         le: u32,
         w: &mut crate::runtime::workspace::Workspace<'_>,
-        p: &mut crate::Platform<'_, impl crate::ports::Backends>,
+        p: &mut crate::Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(u32, Sw), Sw> {
         match self.header.ins {
             INS_SELECT => {
@@ -453,7 +453,7 @@ impl Applet {
         &mut self,
         offset: usize,
         out: &mut [u8],
-        p: &mut crate::Platform<'_, impl crate::ports::Backends>,
+        p: &mut crate::Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<usize, Sw> {
         if !canokey_protocol::response::checked_window(offset, out.len(), self.response_length) {
             return Err(Sw::WRONG_LENGTH);

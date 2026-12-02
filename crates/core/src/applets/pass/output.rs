@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Rust owns gesture interpretation and the lifetime of a password output job.
 #[cfg(test)]
-use crate::ports::Memory;
+use crate::platform_api::Memory;
 pub struct Output {
     // Up to 32 password bytes plus an optional Enter character.
     bytes: [u8; 33],
@@ -32,12 +32,12 @@ impl Output {
             pending: 0,
         }
     }
-    pub fn inhibit(&mut self, pressed: bool, memory: &(impl crate::ports::Memory + ?Sized)) {
+    pub fn inhibit(&mut self, pressed: bool, memory: &(impl crate::platform_api::Memory + ?Sized)) {
         self.reset(memory);
         self.suppressed = pressed;
     }
     /// Replace queued text; the transport completes any prior key release.
-    pub fn eject(&mut self, memory: &(impl crate::ports::Memory + ?Sized)) {
+    pub fn eject(&mut self, memory: &(impl crate::platform_api::Memory + ?Sized)) {
         self.reset(memory);
         self.suppressed = false;
         self.bytes[0] = canokey_protocol::usb::EJECT_SENTINEL;
@@ -46,7 +46,7 @@ impl Output {
     pub fn busy(&self) -> bool {
         self.used != 0 || self.draining || self.pending != 0
     }
-    pub fn reset(&mut self, memory: &(impl crate::ports::Memory + ?Sized)) {
+    pub fn reset(&mut self, memory: &(impl crate::platform_api::Memory + ?Sized)) {
         memory.wipe(&mut self.bytes);
         self.used = 0;
         self.position = 0;
@@ -59,7 +59,7 @@ impl Output {
         pressed: bool,
         now: u32,
         ready: bool,
-        memory: &(impl crate::ports::Memory + ?Sized),
+        memory: &(impl crate::platform_api::Memory + ?Sized),
         mut resolve: impl FnMut(u8, &mut [u8]) -> usize,
     ) -> Option<u8> {
         if ready {

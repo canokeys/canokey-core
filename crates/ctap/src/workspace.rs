@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Scoped loans of product-owned workspace; no payload allocation or callbacks.
-use canokey_ports::Memory;
+use canokey_platform_api::Memory;
 
 /// A mutable reservation stays provisional until its caller publishes it.
 /// Dropping an unpublished loan wipes its entire borrowed region, including

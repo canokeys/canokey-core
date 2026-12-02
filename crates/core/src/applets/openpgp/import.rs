@@ -8,8 +8,8 @@ use super::{
     repository,
 };
 use crate::Platform;
-use crate::ports::alg;
-use crate::ports::key_layout;
+use crate::platform_api::alg;
+use crate::platform_api::key_layout;
 use canokey_protocol::{response::StatusWord as Sw, tlv::length::read_prefix};
 fn length(b: &[u8], at: &mut usize) -> Result<Option<usize>, Sw> {
     match read_prefix(&b[*at..]).map_err(|_| Sw::WRONG_DATA)? {
@@ -87,7 +87,10 @@ impl Import {
     }
     // Reparse the bounded prefix after each byte: false means incomplete,
     // not invalid. No private component has been consumed when this returns true.
-    fn header(&mut self, p: &mut Platform<'_, impl crate::ports::Backends>) -> Result<bool, Sw> {
+    fn header(
+        &mut self,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
+    ) -> Result<bool, Sw> {
         let b = &self.prefix[..self.used];
         if b[0] != key_tag::IMPORT {
             return Err(Sw::WRONG_DATA);
@@ -193,8 +196,8 @@ impl Import {
     pub fn feed(
         &mut self,
         bytes: &[u8],
-        key: &mut [u8; crate::ports::key_layout::SIZE],
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        key: &mut [u8; crate::platform_api::key_layout::SIZE],
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Sw> {
         for &byte in bytes {
             self.received += 1;

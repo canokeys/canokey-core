@@ -3,11 +3,11 @@
 pub mod bos;
 pub mod descriptors;
 use canokey_protocol::usb::*;
-pub use canokey_transport_runtime::usb::ControlIn;
-use canokey_transport_runtime::usb::{Configuration as ControlConfiguration, Hid, Profile};
+pub use canokey_transport::usb::ControlIn;
+use canokey_transport::usb::{Configuration as ControlConfiguration, Hid, Profile};
 use descriptors::Configuration;
-pub type Reply = canokey_transport_runtime::usb::Reply<bos::Descriptor>;
-pub type Device = canokey_transport_runtime::usb::Device<CanoKey, CONTROL_BUFFER_BYTES>;
+pub type Reply = canokey_transport::usb::Reply<bos::Descriptor>;
+pub type Device = canokey_transport::usb::Device<CanoKey, CONTROL_BUFFER_BYTES>;
 
 pub struct CanoKey {
     idle: [u8; 2],

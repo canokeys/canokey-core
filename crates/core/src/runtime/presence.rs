@@ -20,7 +20,7 @@ const BLINK_SLOW_MS: u32 = 200;
 /// Five fresh short touches, each prompted within a two-second blink window.
 /// Delay after each release separates prompts; only raw transport progress runs.
 #[cfg(feature = "admin")]
-pub fn strong(device: &mut (impl crate::ports::Device + ?Sized)) -> bool {
+pub fn strong(device: &mut (impl crate::platform_api::Device + ?Sized)) -> bool {
     // Factory reset requires physical gestures and is forbidden over NFC.
     if device.contactless() {
         return false;
@@ -81,7 +81,7 @@ pub fn strong(device: &mut (impl crate::ports::Device + ?Sized)) -> bool {
 ))]
 mod tests {
     use super::*;
-    use crate::ports::Device;
+    use crate::platform_api::Device;
     use canokey_ctap::presence::Error;
     struct Held {
         ticks: u32,
@@ -248,7 +248,7 @@ mod tests {
 }
 
 #[cfg(feature = "ctap")]
-pub use canokey_ports::Polling;
+pub use canokey_platform_api::Polling;
 
 #[cfg(all(
     test,
@@ -262,7 +262,7 @@ mod contactless_tests {
         live: bool,
         up: bool,
     }
-    impl crate::ports::Device for Contactless {
+    impl crate::platform_api::Device for Contactless {
         fn serial(&mut self, _: &mut [u8; 4]) {}
         fn now(&mut self) -> u32 {
             panic!("contactless presence must not poll time")

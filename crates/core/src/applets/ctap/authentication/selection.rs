@@ -2,7 +2,7 @@
 //! Ordinary credential selection and product create/assert transaction adapter.
 use super::*;
 use canokey_ctap::selection::{self, Walk};
-pub(super) struct Operation<'a, 'p, B: crate::ports::Backends> {
+pub(super) struct Operation<'a, 'p, B: crate::platform_api::Backends> {
     pub session: &'a mut Session,
     pub params: &'a Parameters,
     pub workspace: &'a mut SessionWorkspace,
@@ -14,7 +14,7 @@ pub(super) struct Operation<'a, 'p, B: crate::ports::Backends> {
     pub user_slot: Option<u8>,
     pub count: u8,
 }
-impl<B: crate::ports::Backends> selection::Backend for Operation<'_, '_, B> {
+impl<B: crate::platform_api::Backends> selection::Backend for Operation<'_, '_, B> {
     type Error = Status;
     type Output = usize;
     #[inline(always)]
@@ -53,7 +53,7 @@ impl<B: crate::ports::Backends> selection::Backend for Operation<'_, '_, B> {
             self.user_slot = user_slot;
         }
         if !params.make && !params.list_present {
-            let mut next = crate::ports::Record::CTAP_CREDENTIALS;
+            let mut next = crate::platform_api::Record::CTAP_CREDENTIALS;
             let mut scan = resident::Scan::new();
             while let Some((index, id)) = scan.discover(&mut next, rp, self.uv, w.input, p)? {
                 self.count += 1;
@@ -146,7 +146,7 @@ impl<B: crate::ports::Backends> selection::Backend for Operation<'_, '_, B> {
     }
 }
 
-struct Registration<'a, 'p, B: crate::ports::Backends> {
+struct Registration<'a, 'p, B: crate::platform_api::Backends> {
     session: &'a mut Session,
     params: &'a Parameters,
     workspace: &'a mut SessionWorkspace,
@@ -156,7 +156,9 @@ struct Registration<'a, 'p, B: crate::ports::Backends> {
     min_pin_length: Option<u8>,
     algorithm: u8,
 }
-impl<B: crate::ports::Backends> canokey_ctap::registration::Backend for Registration<'_, '_, B> {
+impl<B: crate::platform_api::Backends> canokey_ctap::registration::Backend
+    for Registration<'_, '_, B>
+{
     type Error = Status;
     type Credential = credential::Id;
     type Publication = super::super::registration::Publication;
@@ -203,10 +205,10 @@ impl<B: crate::ports::Backends> canokey_ctap::registration::Backend for Registra
         // Stage the complete group while the ECC/PQ credential key is live.
         // Release this scratch before signing; only commit publishes the stage.
         // Unrelated record replacements use the separate platform temp file.
-        const COPY_OFFSET: usize =
-            crate::ports::key_layout::ECC_PUBLIC + crate::ports::key_layout::ECC_PUBLIC_BYTES;
+        const COPY_OFFSET: usize = crate::platform_api::key_layout::ECC_PUBLIC
+            + crate::platform_api::key_layout::ECC_PUBLIC_BYTES;
         const {
-            assert!(crate::ports::key_layout::SIZE - COPY_OFFSET >= resident::COPY_BYTES);
+            assert!(crate::platform_api::key_layout::SIZE - COPY_OFFSET >= resident::COPY_BYTES);
         }
         let record = resident::prepare(
             params,
@@ -219,7 +221,7 @@ impl<B: crate::ports::Backends> canokey_ctap::registration::Backend for Registra
             p,
         )?;
         super::super::registration::publication(record).map_err(|error| {
-            use canokey_ports::Storage as _;
+            use canokey_platform_api::Storage as _;
             p.storage.stage_abort();
             error
         })
@@ -234,7 +236,7 @@ impl<B: crate::ports::Backends> canokey_ctap::registration::Backend for Registra
     }
     #[inline(always)]
     fn abort(&mut self, _: &Self::Publication) {
-        use canokey_ports::Storage as _;
+        use canokey_platform_api::Storage as _;
         self.platform.storage.stage_abort();
     }
     #[inline(always)]

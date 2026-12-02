@@ -4,7 +4,7 @@
 #[path = "fixtures/stage_80a497b4.rs"]
 mod before;
 use canokey_ctap::{
-    ports::CertificateStage,
+    platform_api::CertificateStage,
     provision::{Certificate, StageError},
 };
 

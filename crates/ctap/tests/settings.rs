@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 use canokey_ctap::{
-    ports::Sm2Settings,
+    platform_api::Sm2Settings,
     settings::{self, Sm2, WriteError},
 };
-use canokey_ports::StorageError;
+use canokey_platform_api::StorageError;
 
 mod before {
     include!("fixtures/settings_dcf88037.rs");

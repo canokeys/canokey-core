@@ -15,13 +15,13 @@ const FIDO_EXTENDED: [u8; 11] = [
     0x03, 0x80, 0x10, 0x00, 0x00, 0x00, 0x00, 0x01, 0x04, 0x00, 0x00,
 ];
 struct Stage {
-    bytes: [u8; canokey_rust_core::config::CTAP_MAX_REQUEST],
+    bytes: [u8; canokey_core::config::CTAP_MAX_REQUEST],
     held: bool,
     writes: usize,
     closes: usize,
 }
 static mut STAGE: Stage = Stage {
-    bytes: [0; canokey_rust_core::config::CTAP_MAX_REQUEST],
+    bytes: [0; canokey_core::config::CTAP_MAX_REQUEST],
     held: false,
     writes: 0,
     closes: 0,
@@ -124,7 +124,7 @@ pub(super) unsafe fn dispatch<P: Provider>(request: &mut Request, buffer: *mut u
             // SAFETY: The transport fixture serializes this call and owns the fake controller state.
             let length = unsafe {
                 ck_core_exchange(
-                    canokey_rust_core::runtime::owners::OWNER_NFC,
+                    canokey_core::runtime::owners::OWNER_NFC,
                     pointer,
                     input.len(),
                     buffer,
@@ -291,7 +291,7 @@ pub(crate) unsafe fn ck_core_exchange(
     capacity: usize,
 ) -> i32 {
     assert_eq!(controller().masked, 0);
-    assert_eq!(owner, canokey_rust_core::runtime::owners::OWNER_NFC);
+    assert_eq!(owner, canokey_core::runtime::owners::OWNER_NFC);
     assert_eq!(out, crate::transport::ccid::ck_ccid_response_buffer());
     assert_eq!(capacity, apdu::SHORT_REPLY_BYTES);
     controller().calls += 1;
@@ -387,13 +387,13 @@ pub(crate) unsafe fn ck_core_exchange(
 }
 fn poll() {
     // SAFETY: The transport fixture serializes this call and owns the fake controller state.
-    unsafe { super::poll::<crate::platform::Native>() };
+    unsafe { super::poll::<crate::callback_provider::CallbackProvider>() };
     if controller().flags[0] & wire::FM_MAIN_TX_DONE != 0 {
         // Complete the RF send before the fixture advances its clock.
         // SAFETY: The fixture owns the serialized NFC runtime and controller.
         unsafe {
             nfc_handler();
-            super::poll::<crate::platform::Native>();
+            super::poll::<crate::callback_provider::CallbackProvider>();
         }
     }
 }
@@ -407,7 +407,7 @@ fn nfc_up_expires_and_is_rearmed_only_at_boot() {
         ck_nfc_set_mode(0);
         assert!(!take_up());
         ck_nfc_set_mode(1);
-        init::<crate::platform::Native>();
+        init::<crate::callback_provider::CallbackProvider>();
         activate();
         poll();
         controller().now = NFC_UP_LIMIT_MS - 1;
@@ -436,7 +436,7 @@ fn nfc_link_chaining_wtx_reset_and_fido_aggregation() {
     let _guard = crate::TRANSPORT_TEST_LOCK.lock().unwrap();
     *controller() = Controller::new();
     // SAFETY: The transport fixture serializes this call and owns the fake controller state.
-    unsafe { init::<crate::platform::Native>() };
+    unsafe { init::<crate::callback_provider::CallbackProvider>() };
     // SAFETY: The transport fixture serializes this call and owns the fake controller state.
     assert_ne!(unsafe { is_nfc() }, 0);
     assert_eq!(controller().resets, 1);
@@ -611,7 +611,7 @@ fn large_requests_finite_le_remainder_and_staged_reset() {
     ] {
         *controller() = Controller::new();
         // SAFETY: The transport fixture serializes this call and owns the fake controller state.
-        unsafe { init::<crate::platform::Native>() };
+        unsafe { init::<crate::callback_provider::CallbackProvider>() };
         controller().fido = true;
         controller().response_total = 700;
         controller().response_chunk = 256;
@@ -663,7 +663,7 @@ fn large_requests_finite_le_remainder_and_staged_reset() {
     }
     *controller() = Controller::new();
     // SAFETY: The transport fixture serializes this call and owns the fake controller state.
-    unsafe { init::<crate::platform::Native>() };
+    unsafe { init::<crate::callback_provider::CallbackProvider>() };
     controller().fido = true;
     let mut packet = std::vec![0x12, 0x80, 0x10, 0, 0, 0, 0x03, 0x00];
     packet.extend_from_slice(&[0x5a; 20]);

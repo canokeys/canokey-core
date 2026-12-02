@@ -58,10 +58,10 @@ pub(crate) unsafe fn ck_platform_now() -> u32 {
 pub(crate) unsafe fn ck_device_delay(ms: i32) {
     controller().now += ms as u32;
 }
-pub(crate) unsafe fn ck_hid_reset<P: crate::composition::Provider>() {
+pub(crate) unsafe fn ck_hid_reset<P: crate::entry::Provider>() {
     controller().resets += 1;
 }
-pub(crate) unsafe fn ck_hid_poll<P: crate::composition::Provider>(
+pub(crate) unsafe fn ck_hid_poll<P: crate::entry::Provider>(
     input: *const [u8; DATA_PACKET_BYTES],
     tick: u32,
     now: u32,
@@ -149,7 +149,7 @@ fn packet(bytes: &[u8; DATA_PACKET_BYTES]) {
 }
 fn poll() {
     // SAFETY: The transport fixture serializes this call and owns the fake controller state.
-    unsafe { super::poll::<crate::platform::Native>() };
+    unsafe { super::poll::<crate::callback_provider::CallbackProvider>() };
 }
 fn empty_mailbox() -> bool {
     // SAFETY: The transport fixture serializes this call and owns the fake controller state.

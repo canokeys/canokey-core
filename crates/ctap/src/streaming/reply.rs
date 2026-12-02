@@ -6,7 +6,7 @@ use crate::response::{
     credential::{self as reply, Body, Fields},
 };
 use crate::signing::DIGEST_BYTES;
-use canokey_ports::mldsa::SEED_BYTES;
+use canokey_platform_api::mldsa::SEED_BYTES;
 
 // The largest supported ML-DSA COSE prefix fits this existing local buffer.
 const COSE_PREFIX_BYTES: usize = 32;
@@ -115,7 +115,8 @@ pub fn assertion<C: Construction>(
     auth_len: usize,
 ) -> Result<(Pending, usize), C::Error> {
     let fields = C::fields(request);
-    let params = canokey_ports::mldsa::parameters(fields.algorithm).ok_or_else(C::invalid)?;
+    let params =
+        canokey_platform_api::mldsa::parameters(fields.algorithm).ok_or_else(C::invalid)?;
     let Buffers { key, input, output } = C::buffers(workspace);
     let capacity = output.len();
     let has_blob_key = fields.blob_key;
@@ -182,7 +183,8 @@ pub fn make<C: Construction>(
     auth_prefix: usize,
 ) -> Result<(Pending, usize), C::Error> {
     let fields = C::fields(request);
-    let params = canokey_ports::mldsa::parameters(fields.algorithm).ok_or_else(C::invalid)?;
+    let params =
+        canokey_platform_api::mldsa::parameters(fields.algorithm).ok_or_else(C::invalid)?;
     let cert_len = C::certificate(platform)?;
     // Extensions are encoded once for classic and streamed keys. The large
     // public key is spliced between the COSE header and these extension bytes.

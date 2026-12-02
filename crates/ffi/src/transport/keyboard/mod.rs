@@ -3,13 +3,13 @@
 use self::io::{
     ck_keyboard_io_configured, ck_keyboard_io_epoch, ck_keyboard_io_idle, ck_keyboard_io_send,
 };
-use crate::composition::{Provider, core as core_ops};
+use crate::entry::{Provider, engine};
 use crate::sys::ck_platform_now;
 use crate::sys::ck_platform_touched;
 use crate::transport::ccid::ck_ccid_scratch_busy;
-#[cfg(feature = "ctap")]
+#[cfg(feature = "usb-hid")]
 use crate::transport::hid::link::ck_hid_busy;
-use canokey_rust_core::runtime::keyboard::Keyboard;
+use canokey_core::runtime::keyboard::Keyboard;
 static mut KEYBOARD: Keyboard = Keyboard::new();
 static mut REPORT: [u8; 8] = [0; 8];
 static mut EPOCH: u32 = 0;
@@ -49,7 +49,7 @@ impl<P: Provider> Io for Native<P> {
         false
     }
     fn competing(&mut self) -> bool {
-        #[cfg(feature = "ctap")]
+        #[cfg(feature = "usb-hid")]
         // SAFETY: The serialized keyboard loop owns the report and arbitrates with other transports before entering Core.
         if unsafe { ck_hid_busy() != 0 } {
             return true;
@@ -79,14 +79,14 @@ impl<P: Provider> Io for Native<P> {
     }
     fn cancel(&mut self, pressed: u8) {
         // SAFETY: The serialized main loop owns Core, and this call uses the installed Provider.
-        unsafe { core_ops::output_cancel::<P>(pressed) }
+        unsafe { engine::output_cancel::<P>(pressed) }
     }
     fn sample(&mut self, pressed: u8, now: u32, ready: bool) -> i32 {
         // SAFETY: The serialized main loop owns Core, and this call uses the installed Provider.
-        unsafe { core_ops::output_sample::<P>(pressed, now, u8::from(ready)) }
+        unsafe { engine::output_sample::<P>(pressed, now, u8::from(ready)) }
     }
     fn usage(&mut self, ch: u8) -> i32 {
-        core_ops::keyboard_usage::<P>(ch)
+        engine::keyboard_usage::<P>(ch)
     }
     unsafe fn send(&mut self, report: *const u8, length: u8, epoch: u32) -> bool {
         // SAFETY: The serialized keyboard loop owns the report and arbitrates with other transports before entering Core.

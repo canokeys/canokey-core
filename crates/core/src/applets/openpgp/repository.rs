@@ -7,9 +7,9 @@ use super::{domain::Algorithm, pin};
 use crate::mechanisms::key_storage;
 use crate::{
     Platform,
-    ports::{Record, StorageError},
+    platform_api::{Record, StorageError},
 };
-use canokey_ports::Storage as _;
+use canokey_platform_api::Storage as _;
 // Byte offsets shared by the fixed disk record and the RAM view.
 // *_END values are exclusive. NAME/LOGIN/LANGUAGE/SEX/URL point to a one-byte
 // length followed by a fixed-capacity value; *_MAX excludes that length byte.
@@ -87,7 +87,7 @@ const FIELDS: [(u16, usize, usize); 5] = [
     (tag::URL, state_layout::URL, state_layout::URL_MAX),
 ];
 pub fn state(
-    p: &mut Platform<'_, impl crate::ports::Backends>,
+    p: &mut Platform<'_, impl crate::platform_api::Backends>,
     b: &mut [u8; STATE_LEN],
 ) -> Result<(), Error> {
     let n = p.storage.load(Record::PgpState, b).map_err(io)?;
@@ -110,7 +110,7 @@ fn validate_state(b: &mut [u8; STATE_LEN], n: usize) -> Result<(), Error> {
     Ok(())
 }
 pub fn save_state(
-    p: &mut Platform<'_, impl crate::ports::Backends>,
+    p: &mut Platform<'_, impl crate::platform_api::Backends>,
     b: &[u8; STATE_LEN],
 ) -> Result<(), Error> {
     p.storage
@@ -118,7 +118,7 @@ pub fn save_state(
         .map_err(space)
 }
 pub fn meta(
-    p: &mut Platform<'_, impl crate::ports::Backends>,
+    p: &mut Platform<'_, impl crate::platform_api::Backends>,
     role: usize,
 ) -> Result<[u8; META_LEN], Error> {
     // Check the leading discriminator before interpreting a metadata footer.
@@ -151,7 +151,7 @@ pub fn meta(
     Ok(b)
 }
 pub fn put_meta(
-    p: &mut Platform<'_, impl crate::ports::Backends>,
+    p: &mut Platform<'_, impl crate::platform_api::Backends>,
     role: usize,
     b: &[u8; META_LEN],
 ) -> Result<(), Error> {
@@ -166,7 +166,7 @@ pub fn put_meta(
         .map_err(io)
 }
 pub fn empty_key(
-    p: &mut Platform<'_, impl crate::ports::Backends>,
+    p: &mut Platform<'_, impl crate::platform_api::Backends>,
     role: usize,
     m: &[u8; META_LEN],
 ) -> Result<(), Error> {
@@ -175,9 +175,9 @@ pub fn empty_key(
     p.storage.replace(KEYS[role], &record).map_err(space)
 }
 pub fn load_key(
-    p: &mut Platform<'_, impl crate::ports::Backends>,
+    p: &mut Platform<'_, impl crate::platform_api::Backends>,
     role: usize,
-    b: &mut [u8; crate::ports::key_layout::SIZE],
+    b: &mut [u8; crate::platform_api::key_layout::SIZE],
 ) -> Result<Algorithm, Error> {
     let m = meta(p, role)?;
     if m[key_meta::ORIGIN] == key_meta::ORIGIN_ABSENT {
@@ -196,10 +196,10 @@ pub fn load_key(
     Ok(a)
 }
 pub fn save_key(
-    p: &mut Platform<'_, impl crate::ports::Backends>,
+    p: &mut Platform<'_, impl crate::platform_api::Backends>,
     role: usize,
     origin: u8,
-    b: &[u8; crate::ports::key_layout::SIZE],
+    b: &[u8; crate::platform_api::key_layout::SIZE],
 ) -> Result<(), Error> {
     let mut m = meta(p, role)?;
     m[key_meta::ORIGIN] = origin;
@@ -218,7 +218,7 @@ pub fn save_key(
     )
     .map_err(space)
 }
-pub fn reset(p: &mut Platform<'_, impl crate::ports::Backends>) -> Result<(), Error> {
+pub fn reset(p: &mut Platform<'_, impl crate::platform_api::Backends>) -> Result<(), Error> {
     let mut s = [0; STATE_LEN];
     s[state_layout::VERSION] = FORMAT_VERSION;
     s[state_layout::TERMINATED] = 1;
@@ -229,7 +229,7 @@ pub fn reset(p: &mut Platform<'_, impl crate::ports::Backends>) -> Result<(), Er
     for i in 0..key_role::COUNT {
         let mut m = [0; META_LEN];
         m[key_meta::VERSION] = FORMAT_VERSION;
-        m[key_meta::ALGORITHM] = crate::ports::alg::RSA2048;
+        m[key_meta::ALGORITHM] = crate::platform_api::alg::RSA2048;
         empty_key(p, i, &m)?;
         p.storage.replace(CERTS[i], &[]).map_err(space)?;
     }
@@ -238,7 +238,7 @@ pub fn reset(p: &mut Platform<'_, impl crate::ports::Backends>) -> Result<(), Er
     s[state_layout::TERMINATED] = 0;
     save_state(p, &s)
 }
-pub fn install(p: &mut Platform<'_, impl crate::ports::Backends>) -> Result<(), Error> {
+pub fn install(p: &mut Platform<'_, impl crate::platform_api::Backends>) -> Result<(), Error> {
     let mut s = [0; STATE_LEN];
     crate::mechanisms::storage::load_or_else(
         p,
@@ -250,7 +250,7 @@ pub fn install(p: &mut Platform<'_, impl crate::ports::Backends>) -> Result<(), 
     )
 }
 
-pub fn terminated(p: &mut Platform<'_, impl crate::ports::Backends>) -> Result<bool, Error> {
+pub fn terminated(p: &mut Platform<'_, impl crate::platform_api::Backends>) -> Result<bool, Error> {
     let mut bytes = [0; 2];
     p.storage
         .read_at(Record::PgpState, 0, &mut bytes)

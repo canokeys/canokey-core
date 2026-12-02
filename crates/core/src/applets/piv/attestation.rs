@@ -3,16 +3,16 @@
 //! retained; issuer/validity stay in storage and PQ public keys are regenerated.
 use super::wire::object_tlv;
 use super::{codec, repository as repo};
-use crate::ports::{
+use crate::platform_api::{
     DigestOperation, EC_POINT_UNCOMPRESSED, HASH_STATE_BYTES, RSA_OUTPUT_BYTES, StreamOperation,
     alg, key_layout,
 };
 use crate::runtime::workspace::OUTPUT_BYTES;
 use crate::{
     Platform,
-    ports::{CryptoScratch, HashState, KeyMaterial, KeyOperation},
+    platform_api::{CryptoScratch, HashState, KeyMaterial, KeyOperation},
 };
-use canokey_ports::{Crypto as _, Device as _, Memory as _, Storage as _};
+use canokey_platform_api::{Crypto as _, Device as _, Memory as _, Storage as _};
 use canokey_protocol::response::StatusWord as Sw;
 const DER_INTEGER: u8 = 0x02;
 const DER_BIT_STRING: u8 = 0x03;
@@ -40,7 +40,7 @@ const P256_SIGNATURE_CAPACITY: usize = P256_SIGNATURE_BYTES + 9;
 const HASH_CHUNK_BYTES: usize = 64;
 // DER AlgorithmIdentifier for ecdsa-with-SHA256 (OID 1.2.840.10045.4.3.2).
 const SIGNATURE_ALGORITHM: &[u8] = b"\x30\x0a\x06\x08\x2a\x86\x48\xce\x3d\x04\x03\x02";
-// NIST AlgorithmIdentifier OIDs, ordered by the consecutive ports::alg IDs.
+// NIST AlgorithmIdentifier OIDs, ordered by the consecutive platform_api::alg IDs.
 const PQ_OIDS: [[u8; 9]; 4] = [
     *b"\x60\x86\x48\x01\x65\x03\x04\x04\x02", // ML-KEM-768
     *b"\x60\x86\x48\x01\x65\x03\x04\x03\x12", // ML-DSA-65
@@ -83,7 +83,7 @@ impl Public {
             bytes: [0; OUTPUT_BYTES],
         }
     }
-    fn clear(&mut self, memory: &(impl crate::ports::Memory + ?Sized)) {
+    fn clear(&mut self, memory: &(impl crate::platform_api::Memory + ?Sized)) {
         match self {
             Self::Classic { key, bytes } => {
                 memory.wipe(&mut key.bytes);
@@ -101,7 +101,10 @@ impl Public {
         }
     }
     #[inline(never)]
-    fn classic(&mut self, memory: &(impl crate::ports::Memory + ?Sized)) -> &mut KeyMaterial {
+    fn classic(
+        &mut self,
+        memory: &(impl crate::platform_api::Memory + ?Sized),
+    ) -> &mut KeyMaterial {
         if !matches!(self, Self::Classic { .. }) {
             self.clear(memory);
             // No const template: the enum-sized rodata copy costs more Flash
@@ -126,7 +129,7 @@ impl Attestation {
             algorithm: 0,
         }
     }
-    pub(crate) fn clear(&mut self, memory: &(impl crate::ports::Memory + ?Sized)) {
+    pub(crate) fn clear(&mut self, memory: &(impl crate::platform_api::Memory + ?Sized)) {
         memory.wipe(&mut self.encoded);
         self.public.clear(memory);
         self.segments.fill(0);
@@ -290,7 +293,7 @@ impl Attestation {
     pub fn prepare(
         &mut self,
         id: usize,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Sw> {
         let (issuer, validity) = parse_cert(p)?;
         let mut m = [0; repo::META];
@@ -364,7 +367,7 @@ impl Attestation {
     fn pq_public(
         &mut self,
         id: usize,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<usize, Sw> {
         self.public.clear(p.memory);
         // In-place init: a const CryptoScratch template would duplicate its
@@ -375,7 +378,7 @@ impl Attestation {
         };
         super::protocol::init_public_stream(id, self.algorithm as u8, s, p)
     }
-    fn abort_pq(&mut self, p: &mut Platform<'_, impl crate::ports::Backends>) {
+    fn abort_pq(&mut self, p: &mut Platform<'_, impl crate::platform_api::Backends>) {
         if let Public::Pq(s) = &mut self.public {
             let _ = p.crypto.stream(
                 StreamOperation::Abort,
@@ -391,7 +394,7 @@ impl Attestation {
         &mut self,
         id: usize,
         m: &[u8; repo::META],
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<usize, Sw> {
         self.public.classic(p.memory);
         let Public::Classic { key, bytes } = &mut self.public else {
@@ -421,7 +424,7 @@ impl Attestation {
     fn hash(
         &mut self,
         digest: &mut [u8; SHA256_BYTES],
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Sw> {
         let mut state = HashState {
             bytes: [0; HASH_STATE_BYTES],
@@ -453,7 +456,7 @@ impl Attestation {
         &mut self,
         offset: usize,
         out: &mut [u8],
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<usize, Sw> {
         if !canokey_protocol::response::checked_window(offset, out.len(), self.total) {
             return Err(Sw::UNABLE_TO_PROCESS);
@@ -498,7 +501,7 @@ impl Attestation {
         }
         Ok(count)
     }
-    pub fn close(&mut self, p: &mut Platform<'_, impl crate::ports::Backends>) {
+    pub fn close(&mut self, p: &mut Platform<'_, impl crate::platform_api::Backends>) {
         if repo::pq(self.algorithm as u8) {
             self.abort_pq(p);
         }
@@ -514,7 +517,7 @@ fn sign(
     m: &[u8; repo::META],
     digest: &[u8; SHA256_BYTES],
     signature: &mut [u8; P256_SIGNATURE_CAPACITY],
-    p: &mut Platform<'_, impl crate::ports::Backends>,
+    p: &mut Platform<'_, impl crate::platform_api::Backends>,
 ) -> Result<usize, Sw> {
     let result = (|| {
         repo::load(repo::ATTESTATION_KEY, m, &mut key.bytes, p)?;
@@ -542,7 +545,7 @@ struct Tlv {
 fn tlv(
     off: usize,
     end: usize,
-    p: &mut Platform<'_, impl crate::ports::Backends>,
+    p: &mut Platform<'_, impl crate::platform_api::Backends>,
 ) -> Result<Tlv, Sw> {
     let error = Sw::REFERENCE_NOT_FOUND;
     if off + 2 > end {
@@ -593,7 +596,7 @@ type FileSpan = (usize, usize);
 // Return the signer's subject and validity spans. The new certificate uses
 // this subject as its issuer, not the issuer field of the signer's certificate.
 fn parse_cert(
-    p: &mut Platform<'_, impl crate::ports::Backends>,
+    p: &mut Platform<'_, impl crate::platform_api::Backends>,
 ) -> Result<(FileSpan, FileSpan), Sw> {
     let e = Sw::REFERENCE_NOT_FOUND;
     let size = p

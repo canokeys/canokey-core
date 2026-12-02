@@ -7,6 +7,8 @@ extern crate std;
     test,
     any(feature = "usb-ccid", feature = "usb-hid", feature = "usb-keyboard")
 ))]
+// Each user has its own narrower feature gate; some profiles have none.
+#[allow(dead_code)]
 static TRANSPORT_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 // Runtime entrypoints use the same serialized, lazy BSS initialization
 // pattern. Keeping it in one macro prevents the READY flag and constructor
@@ -38,14 +40,14 @@ macro_rules! lazy_state {
         }
     };
 }
-pub mod composition;
 #[cfg(any(
-    feature = "native-platform",
+    feature = "callback-provider",
     all(test, any(feature = "usb-ccid", feature = "usb-hid"))
 ))]
-mod platform;
-#[cfg(feature = "native-platform")]
-pub use platform::Native;
+mod callback_provider;
+pub mod entry;
+#[cfg(feature = "callback-provider")]
+pub use callback_provider::CallbackProvider;
 mod runtime;
 mod sys;
 mod transport;
@@ -57,4 +59,4 @@ pub use transport::hid::{
 #[cfg(feature = "nfc")]
 pub use transport::nfc::{ck_nfc_configure, ck_nfc_set_mode, ck_nfc_silence};
 // Platform adapters and generated product bindings share one port namespace.
-pub use canokey_rust_core::{Core, Platform, Reply, ports};
+pub use canokey_core::{Core, Platform, Reply, platform_api};

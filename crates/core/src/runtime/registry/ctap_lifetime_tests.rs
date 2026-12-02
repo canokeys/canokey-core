@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::*;
-use crate::ports::{Crypto, CryptoError, Device, Memory, Record, Storage, StorageError};
+use crate::platform_api::{Crypto, CryptoError, Device, Memory, Record, Storage, StorageError};
 
 struct NoIo;
 impl Storage for NoIo {
@@ -12,6 +12,16 @@ impl Storage for NoIo {
     }
 }
 impl Crypto for NoIo {
+    canokey_platform_api::unsupported_crypto!(
+        p256_sign,
+        sha256,
+        aes256_cbc,
+        digest,
+        stream,
+        rewind_public,
+        aes192,
+        key_operation
+    );
     fn random(&mut self, _: &mut [u8]) -> Result<(), CryptoError> {
         panic!("response close must not generate keys")
     }
@@ -53,7 +63,7 @@ fn iso_response_close_erases_classic_backing() {
     let mut storage = NoIo;
     let mut crypto = NoIo;
     let mut device = NoIo;
-    let mut platform = Platform::<canokey_ports::BackendTypes<_, _, _, _>> {
+    let mut platform = Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
         storage: &mut storage,
         crypto: &mut crypto,
         device: &mut device,
@@ -81,7 +91,7 @@ fn unselected_ctap_close_does_not_erase_another_applets_workspace() {
     let mut storage = NoIo;
     let mut crypto = NoIo;
     let mut device = NoIo;
-    let mut platform = Platform::<canokey_ports::BackendTypes<_, _, _, _>> {
+    let mut platform = Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
         storage: &mut storage,
         crypto: &mut crypto,
         device: &mut device,
@@ -104,6 +114,15 @@ struct Abort {
     fail: bool,
 }
 impl Crypto for Abort {
+    canokey_platform_api::unsupported_crypto!(
+        p256_sign,
+        sha256,
+        aes256_cbc,
+        digest,
+        rewind_public,
+        aes192,
+        key_operation
+    );
     fn random(&mut self, _: &mut [u8]) -> Result<(), CryptoError> {
         unreachable!()
     }
@@ -115,13 +134,16 @@ impl Crypto for Abort {
     }
     fn stream(
         &mut self,
-        operation: crate::ports::StreamOperation,
+        operation: crate::platform_api::StreamOperation,
         _: u8,
-        scratch: &mut crate::ports::CryptoScratch,
+        scratch: &mut crate::platform_api::CryptoScratch,
         _: &[u8],
         _: &mut [u8],
     ) -> Result<usize, CryptoError> {
-        assert!(matches!(operation, crate::ports::StreamOperation::Abort));
+        assert!(matches!(
+            operation,
+            crate::platform_api::StreamOperation::Abort
+        ));
         // The opaque primitive must be released while its handle is intact.
         assert!(scratch.bytes().iter().all(|byte| *byte == 0xc7));
         self.calls += 1;
@@ -141,13 +163,13 @@ fn iso_stream_close_aborts_before_erasing_even_when_abort_fails() {
         let mut storage = NoIo;
         let mut crypto = Abort { calls: 0, fail };
         let mut device = NoIo;
-        let mut platform = Platform::<canokey_ports::BackendTypes<_, _, _, _>> {
+        let mut platform = Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
             storage: &mut storage,
             crypto: &mut crypto,
             device: &mut device,
             memory: &Wipe,
         };
-        let mut scratch = crate::ports::CryptoScratch::new();
+        let mut scratch = crate::platform_api::CryptoScratch::new();
         scratch.bytes_mut().fill(0xc7);
         let super::super::workspace::SessionWorkspace::Working(working) = &mut registry.workspace
         else {

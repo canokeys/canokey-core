@@ -9,7 +9,7 @@ pub mod client_pin;
 pub mod config;
 pub mod credential;
 pub mod extensions;
-pub mod ports;
+pub mod platform_api;
 pub mod presence;
 pub mod provision;
 pub mod registration;

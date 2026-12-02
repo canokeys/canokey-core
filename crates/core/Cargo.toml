@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 [package]
-name = "canokey-rust-core"
+name = "canokey-core"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
@@ -8,12 +8,12 @@ publish = false
 build = "build.rs"
 [dependencies]
 canokey-ctap = { path = "../ctap" }
-canokey-transport-runtime = { path = "../transport-runtime" }
-canokey-ports = { path = "../ports", default-features = false }
+canokey-transport = { path = "../transport" }
+canokey-platform-api = { path = "../platform-api", default-features = false }
 canokey-protocol = { path = "../protocol" }
 [build-dependencies]
 canokey-ctap = { path = "../ctap", features = ["schema"] }
-canokey-ports = { path = "../ports", default-features = false }
+canokey-platform-api = { path = "../platform-api", default-features = false }
 canokey-protocol = { path = "../protocol" }
 cfg_aliases = "0.2.1"
 minicbor = { version = "=2.3.0", path = "../../third_party/minicbor/minicbor", features = ["std"] }
@@ -21,20 +21,20 @@ minicbor = { version = "=2.3.0", path = "../../third_party/minicbor/minicbor", f
 # Declares the product NFC capability without installing the CTAP applet.
 ctap-nfc = []
 ctap-restrict-algorithms = ["ctap"]
-ndef = ["canokey-ports/ndef"]
-dynamic-backend = ["canokey-ports/dynamic-backend"]
-static-backend = ["canokey-ports/static-backend"]
-admin = ["canokey-ports/admin"]
-ctap = ["canokey-ports/ctap", "canokey-ctap/streaming"]
-openpgp = ["canokey-ports/openpgp"]
-piv = ["canokey-ports/piv"]
-
+dynamic-backend = []
+static-backend = []
 default = []
-pass = ["canokey-ports/pass"]
-oath = ["canokey-ports/oath"]
+# Applets forward only their names; each dependency maps names to its own needs.
+admin = []
+pass = []
+oath = ["canokey-platform-api/oath"]
+openpgp = ["canokey-platform-api/openpgp"]
+piv = ["canokey-platform-api/piv"]
+ctap = ["canokey-platform-api/ctap", "canokey-ctap/streaming"]
+ndef = ["canokey-platform-api/ndef"]
 
 [dev-dependencies]
-canokey-ports = { path = "../ports", features = ["dynamic-backend"] }
+canokey-platform-api = { path = "../platform-api" }
 sha2 = "0.10.9"
 
 [lints]

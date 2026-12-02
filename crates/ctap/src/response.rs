@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Certificate windows borrow product backing only for the synchronous read.
-use crate::ports::Certificate;
+use crate::platform_api::Certificate;
 
 pub mod auth_data;
 pub mod credential;

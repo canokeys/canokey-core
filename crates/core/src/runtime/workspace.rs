@@ -3,7 +3,7 @@
 //! Key material, crypto input and result are simultaneously live at the crypto
 //! boundary. Certificates and encoded import messages never occupy this area.
 #[cfg(any(crypto_applet, feature = "admin"))]
-use crate::ports::KeyMaterial;
+use crate::platform_api::KeyMaterial;
 /// Byte offsets in retained SM2 exchange state, separate from the primitive
 /// input packet: our ephemeral scalar, our ephemeral/static public X||Y,
 /// then our length-prefixed identity. No SEC1 04 point prefixes are stored.
@@ -37,7 +37,7 @@ pub struct Workspace<'a> {
 }
 impl Workspace<'_> {
     #[cfg_attr(all(not(crypto_applet), not(feature = "ndef")), expect(dead_code))]
-    pub fn clear(&mut self, memory: &(impl crate::ports::Memory + ?Sized)) {
+    pub fn clear(&mut self, memory: &(impl crate::platform_api::Memory + ?Sized)) {
         clear_classic(
             #[cfg(any(crypto_applet, feature = "admin"))]
             self.key,
@@ -67,7 +67,7 @@ impl Classic {
             input: [0; INPUT_BYTES],
         }
     }
-    pub(crate) fn clear(&mut self, memory: &(impl crate::ports::Memory + ?Sized)) {
+    pub(crate) fn clear(&mut self, memory: &(impl crate::platform_api::Memory + ?Sized)) {
         clear_classic(
             #[cfg(any(crypto_applet, feature = "admin"))]
             &mut self.key,
@@ -82,7 +82,7 @@ fn clear_classic(
     #[cfg(any(crypto_applet, feature = "admin"))] key: &mut KeyMaterial,
     input: &mut [u8; INPUT_BYTES],
     #[cfg(feature = "piv")] agreement: &mut [u8; agreement_layout::SIZE],
-    memory: &(impl crate::ports::Memory + ?Sized),
+    memory: &(impl crate::platform_api::Memory + ?Sized),
 ) {
     #[cfg(feature = "piv")]
     memory.wipe(agreement);
@@ -97,7 +97,7 @@ fn clear_classic(
 macro_rules! workspace_view {
     ($(#[$attr:meta])* $with:ident, $plain:ident, $variant:ident, $ty:ty, $reuse:expr) => {
         $(#[$attr])*
-        pub fn $with(&mut self, memory: &(impl crate::ports::Memory + ?Sized)) -> &mut $ty {
+        pub fn $with(&mut self, memory: &(impl crate::platform_api::Memory + ?Sized)) -> &mut $ty {
             if !$reuse || !matches!(self, Self::$variant(_)) {
                 self.wipe_active(memory);
                 *self = Self::$variant(<$ty>::new());
@@ -107,7 +107,7 @@ macro_rules! workspace_view {
         }
         $(#[$attr])*
         pub fn $plain(&mut self) -> &mut $ty {
-            let memory = canokey_ports::default_memory();
+            let memory = canokey_platform_api::default_memory();
             self.$with(&memory)
         }
     };
@@ -116,7 +116,7 @@ macro_rules! workspace_view {
 pub(crate) enum Primitive {
     Classic(Classic),
     #[cfg(feature = "ctap")]
-    Ctap(crate::ports::CryptoScratch),
+    Ctap(crate::platform_api::CryptoScratch),
 }
 /// Response bytes survive the classic-to-PQ primitive transition in place.
 pub struct Working {
@@ -136,7 +136,7 @@ impl Working {
             output: [0; OUTPUT_BYTES],
         }
     }
-    fn clear(&mut self, memory: &(impl crate::ports::Memory + ?Sized)) {
+    fn clear(&mut self, memory: &(impl crate::platform_api::Memory + ?Sized)) {
         match &mut self.primitive {
             Primitive::Classic(c) => c.clear(memory),
             #[cfg(feature = "ctap")]
@@ -161,7 +161,7 @@ pub enum SessionWorkspace {
     #[cfg(feature = "ctap")]
     U2fRequest(crate::applets::ctap::u2f::Request),
     #[cfg(feature = "piv")]
-    Stream(crate::ports::CryptoScratch),
+    Stream(crate::platform_api::CryptoScratch),
     #[cfg(feature = "piv")]
     Attestation(crate::applets::piv::attestation::Attestation),
 }
@@ -169,7 +169,7 @@ impl SessionWorkspace {
     pub const fn new() -> Self {
         Self::Working(Working::new())
     }
-    pub(crate) fn wipe_active(&mut self, memory: &(impl crate::ports::Memory + ?Sized)) {
+    pub(crate) fn wipe_active(&mut self, memory: &(impl crate::platform_api::Memory + ?Sized)) {
         match self {
             Self::Working(w) => w.clear(memory),
             #[cfg(feature = "ctap")]
@@ -185,7 +185,10 @@ impl SessionWorkspace {
         }
     }
     #[inline(never)]
-    pub fn classic_with(&mut self, memory: &(impl crate::ports::Memory + ?Sized)) -> Workspace<'_> {
+    pub fn classic_with(
+        &mut self,
+        memory: &(impl crate::platform_api::Memory + ?Sized),
+    ) -> Workspace<'_> {
         if !matches!(
             self,
             Self::Working(Working {
@@ -221,11 +224,14 @@ impl SessionWorkspace {
     #[cfg(any(feature = "piv", feature = "ctap"))]
     #[inline(never)]
     pub fn classic(&mut self) -> Workspace<'_> {
-        let memory = canokey_ports::default_memory();
+        let memory = canokey_platform_api::default_memory();
         self.classic_with(&memory)
     }
     #[cfg(feature = "ctap")]
-    pub(crate) fn wipe_classic_key(&mut self, memory: &(impl crate::ports::Memory + ?Sized)) {
+    pub(crate) fn wipe_classic_key(
+        &mut self,
+        memory: &(impl crate::platform_api::Memory + ?Sized),
+    ) {
         if let Self::Working(Working {
             primitive: Primitive::Classic(classic),
             ..
@@ -257,7 +263,7 @@ impl SessionWorkspace {
     #[cfg(feature = "ctap")]
     pub fn cancel_ctap_request(&mut self) {
         if let Self::CtapRequest(request) = self {
-            let memory = canokey_ports::default_memory();
+            let memory = canokey_platform_api::default_memory();
             request.clear(&memory);
             *request = crate::applets::ctap::Request::new();
         }
@@ -268,7 +274,7 @@ impl SessionWorkspace {
         stream_with,
         stream,
         Stream,
-        crate::ports::CryptoScratch,
+        crate::platform_api::CryptoScratch,
         false
     );
     workspace_view!(

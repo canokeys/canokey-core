@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::*;
 use crate::transport::webusb::{block_competitor, try_preempt};
-use canokey_rust_core::runtime::webusb::{
+use canokey_core::runtime::webusb::{
     RESPONSE_LIMIT, STATUS_HOLD, STATUS_IDLE, STATUS_PROCESSING, STATUS_RESPONSE,
 };
 
@@ -51,7 +51,7 @@ pub(crate) fn web_feed(bytes: &[u8]) {
 pub(crate) unsafe fn web_finish(owner: u8, out: *mut u8, capacity: usize) -> i32 {
     let input = policy().input.clone();
     let length = input.len();
-    assert_eq!(owner, canokey_rust_core::runtime::owners::OWNER_WEBUSB);
+    assert_eq!(owner, canokey_core::runtime::owners::OWNER_WEBUSB);
     assert_eq!(capacity, RESPONSE_LIMIT);
     assert!(matches!(length, 5 | 261 | 288));
     let input = input.as_slice();
@@ -140,7 +140,7 @@ pub(super) fn scenario() {
             setup(DEVICE_IN, GET_CONFIGURATION, 0, 0, 1);
             assert_eq!(read_control(&mut bytes), 1);
             assert_eq!(bytes[0], 1);
-            crate::transport::webusb::poll::<crate::platform::Native>();
+            crate::transport::webusb::poll::<crate::callback_provider::CallbackProvider>();
             assert_eq!(policy().exchanges, exchanges);
             assert!(!block_competitor());
             assert!(service_complete(service_generation()));
@@ -160,7 +160,7 @@ pub(super) fn scenario() {
         setup(INTERFACE_OUT, SET_INTERFACE, 0, interface, 0);
         status();
         assert_eq!(ck_ccid_io_generation(), epoch);
-        crate::transport::webusb::poll::<crate::platform::Native>();
+        crate::transport::webusb::poll::<crate::callback_provider::CallbackProvider>();
         for hid_busy in [false, true] {
             policy().ccid_idle = hid_busy;
             policy().hid_busy = hid_busy;
@@ -180,7 +180,7 @@ pub(super) fn scenario() {
                 0
             );
             assert!(block_competitor());
-            crate::transport::webusb::poll::<crate::platform::Native>();
+            crate::transport::webusb::poll::<crate::callback_provider::CallbackProvider>();
             assert!(!block_competitor());
             assert!(controller().halted[1]);
             assert_eq!(policy().resets, before);
@@ -199,7 +199,7 @@ pub(super) fn scenario() {
             ck_usb_out(0, SELECT.as_ptr(), u16::try_from(SELECT.len()).unwrap()),
             0
         );
-        crate::transport::webusb::poll::<crate::platform::Native>();
+        crate::transport::webusb::poll::<crate::callback_provider::CallbackProvider>();
         assert_eq!(policy().exchanges, 1);
         setup(VENDOR_INTERFACE_IN, 2, 0, interface, 1);
         assert_eq!(read_control(&mut bytes), 1);
@@ -214,15 +214,21 @@ pub(super) fn scenario() {
         assert_eq!(read_control(&mut bytes), 1);
         assert_eq!(bytes[0], STATUS_HOLD);
         let before = policy().resets;
-        assert!(!try_preempt::<crate::platform::Native>(true, false));
+        assert!(!try_preempt::<crate::callback_provider::CallbackProvider>(
+            true, false
+        ));
         policy().preemptable = true;
-        assert!(!try_preempt::<crate::platform::Native>(false, false));
+        assert!(!try_preempt::<crate::callback_provider::CallbackProvider>(
+            false, false
+        ));
         assert_eq!(policy().resets, before);
-        assert!(try_preempt::<crate::platform::Native>(true, false));
+        assert!(try_preempt::<crate::callback_provider::CallbackProvider>(
+            true, false
+        ));
         assert_eq!(policy().resets, before + 1);
         assert!(!block_competitor());
         controller().now += 2000;
-        crate::transport::webusb::poll::<crate::platform::Native>();
+        crate::transport::webusb::poll::<crate::callback_provider::CallbackProvider>();
         assert_eq!(policy().resets, before + 1);
         policy().preemptable = false;
         setup(VENDOR_INTERFACE_IN, 2, 0, interface, 1);
@@ -237,7 +243,7 @@ pub(super) fn scenario() {
             ck_usb_out(0, fragment.as_ptr(), u16::try_from(fragment.len()).unwrap()),
             0
         );
-        crate::transport::webusb::poll::<crate::platform::Native>();
+        crate::transport::webusb::poll::<crate::callback_provider::CallbackProvider>();
         for offset in (EP0_PACKET_BYTES..261).step_by(EP0_PACKET_BYTES) {
             let count = (261 - offset).min(EP0_PACKET_BYTES);
             for (i, byte) in fragment.iter_mut().enumerate() {
@@ -250,16 +256,16 @@ pub(super) fn scenario() {
                 ck_usb_out(0, fragment.as_ptr(), u16::try_from(count).unwrap()),
                 0
             );
-            crate::transport::webusb::poll::<crate::platform::Native>();
+            crate::transport::webusb::poll::<crate::callback_provider::CallbackProvider>();
         }
         // The mock execution issues a new SETUP after the final packet.
-        crate::transport::webusb::poll::<crate::platform::Native>();
+        crate::transport::webusb::poll::<crate::callback_provider::CallbackProvider>();
         assert_eq!(policy().exchanges, 2);
         setup(VENDOR_INTERFACE_IN, 1, 0, interface, 2);
         assert_eq!(read_control(&mut bytes), 2);
         assert_eq!(&bytes[..2], &[0, 1]);
         controller().now += 2000;
-        crate::transport::webusb::poll::<crate::platform::Native>();
+        crate::transport::webusb::poll::<crate::callback_provider::CallbackProvider>();
         let resets = policy().resets;
         assert!(block_competitor());
         assert_eq!(policy().resets, resets);
@@ -267,7 +273,7 @@ pub(super) fn scenario() {
         setup(VENDOR_INTERFACE_IN, 2, 0, interface, 1);
         assert_eq!(read_control(&mut bytes), 1);
         assert_eq!(bytes[0], STATUS_IDLE);
-        crate::transport::webusb::poll::<crate::platform::Native>();
+        crate::transport::webusb::poll::<crate::callback_provider::CallbackProvider>();
         assert_eq!(policy().exchanges, 2);
         policy().exchange_error = true;
         setup(
@@ -281,7 +287,7 @@ pub(super) fn scenario() {
             ck_usb_out(0, SELECT.as_ptr(), u16::try_from(SELECT.len()).unwrap()),
             0
         );
-        crate::transport::webusb::poll::<crate::platform::Native>();
+        crate::transport::webusb::poll::<crate::callback_provider::CallbackProvider>();
         assert_eq!(policy().exchanges, 3);
         setup(
             VENDOR_INTERFACE_IN,
@@ -293,7 +299,7 @@ pub(super) fn scenario() {
         assert_eq!(read_control(&mut bytes), 2);
         assert_eq!(&bytes[..2], &[0x6f, 0]);
         controller().now += 2000;
-        crate::transport::webusb::poll::<crate::platform::Native>();
+        crate::transport::webusb::poll::<crate::callback_provider::CallbackProvider>();
         policy().exchange_error = false;
         policy().reset_during_exchange = true;
         setup(
@@ -307,13 +313,13 @@ pub(super) fn scenario() {
             ck_usb_out(0, SELECT.as_ptr(), u16::try_from(SELECT.len()).unwrap()),
             0
         );
-        crate::transport::webusb::poll::<crate::platform::Native>();
+        crate::transport::webusb::poll::<crate::callback_provider::CallbackProvider>();
         assert_eq!(policy().exchanges, 4);
         assert!(!controller().ready);
-        crate::transport::webusb::poll::<crate::platform::Native>();
+        crate::transport::webusb::poll::<crate::callback_provider::CallbackProvider>();
         policy().reset_during_exchange = false;
         configure();
-        crate::transport::webusb::poll::<crate::platform::Native>();
+        crate::transport::webusb::poll::<crate::callback_provider::CallbackProvider>();
         setup(
             VENDOR_INTERFACE_OUT,
             0,
@@ -328,14 +334,14 @@ pub(super) fn scenario() {
         bus_reset();
         assert!(!controller().ready);
         assert_eq!(ck_usb_configured(), 0);
-        crate::transport::webusb::poll::<crate::platform::Native>();
+        crate::transport::webusb::poll::<crate::callback_provider::CallbackProvider>();
         assert_eq!(policy().exchanges, 4);
         assert!(!block_competitor());
         setup(DEVICE_OUT, SET_ADDRESS, u16::from(ADDRESS), 0, 0);
         status();
         setup(DEVICE_OUT, SET_CONFIGURATION, 1, 0, 0);
         status();
-        crate::transport::webusb::service_reset::<crate::platform::Native>();
+        crate::transport::webusb::service_reset::<crate::callback_provider::CallbackProvider>();
         assert!(service_complete(service_generation()));
         setup(VENDOR_INTERFACE_IN, 2, 0, interface, 1);
         assert_eq!(read_control(&mut bytes), 1);
@@ -354,7 +360,7 @@ pub(super) fn scenario() {
             ck_usb_out(0, SELECT.as_ptr(), u16::try_from(SELECT.len()).unwrap()),
             0
         );
-        crate::transport::webusb::poll::<crate::platform::Native>();
+        crate::transport::webusb::poll::<crate::callback_provider::CallbackProvider>();
         setup(VENDOR_INTERFACE_IN, 1, 0, interface, 2);
         assert_eq!(read_control(&mut bytes), 2);
         let exchanges = policy().exchanges;
@@ -375,7 +381,7 @@ pub(super) fn scenario() {
             ),
             0
         );
-        crate::transport::webusb::poll::<crate::platform::Native>();
+        crate::transport::webusb::poll::<crate::callback_provider::CallbackProvider>();
         assert_eq!(policy().exchanges, exchanges);
         assert_eq!(policy().resets, resets);
         setup(VENDOR_INTERFACE_IN, 1, 0, interface, 2);
@@ -402,7 +408,7 @@ fn retained_lifecycle() {
                     ck_usb_out(0, SELECT.as_ptr(), u16::try_from(SELECT.len()).unwrap()),
                     0
                 );
-                crate::transport::webusb::poll::<crate::platform::Native>();
+                crate::transport::webusb::poll::<crate::callback_provider::CallbackProvider>();
                 if hold {
                     setup(VENDOR_INTERFACE_IN, 1, 0, interface, 2);
                     assert_eq!(read_control(&mut bytes), 2);
@@ -436,7 +442,7 @@ fn retained_lifecycle() {
                     );
                     assert!(controller().halted[0] && controller().halted[1]);
                 }
-                crate::transport::webusb::poll::<crate::platform::Native>();
+                crate::transport::webusb::poll::<crate::callback_provider::CallbackProvider>();
                 assert_eq!(policy().exchanges, exchanges);
                 assert!(service_complete(service_generation()));
                 setup(VENDOR_INTERFACE_IN, 2, 0, interface, 1);

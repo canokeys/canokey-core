@@ -5,12 +5,11 @@
 CanoKey Core is a Rust workspace. See [README](README.md),
 [architecture](docs/architecture/README.md) and [testing](docs/testing/README.md).
 The eight product crates are `crates/protocol`, `crates/ctap`,
-`crates/transport-runtime`, `crates/ports`, `crates/native-crypto`,
-`crates/core`, `crates/ffi` and `crates/host`. The test card is in `tests/card`.
-Native import headers and C contract projections are in `crates/ports/include`; imported crypto ABI is in
-`crates/native-crypto/include`, C support headers in `native/support/include`,
-crypto facades in `native/crypto`, and filesystem
-helpers in `native/storage`. Dependencies in `third_party/` are Git submodules;
+`crates/transport`, `crates/platform-api`, `crates/crypto-backend`,
+`crates/core`, `crates/ffi` and `crates/virtual-card`. The test card is in `tests/card`.
+Platform callback headers and C contract projections are in `crates/platform-api/include`;
+the crypto facade ABI is in `crates/crypto-backend/include`, its C facades in
+`crates/crypto-backend/c`, and C support headers for platform code in `include`. Dependencies in `third_party/` are Git submodules;
 retain their gitlinks and pinned revisions when relocating them.
 
 ## Boundaries
@@ -18,21 +17,21 @@ retain their gitlinks and pinned revisions when relocating them.
 - `core` is `no_std` and forbids unsafe code. Keep applet policy, authorization,
   wire adapters, record codecs and repositories here; shared mechanisms must
   not depend on applets. Cross-applet orchestration belongs in `flows`.
-- `protocol` owns wire encoding and parsing. `transport-runtime` owns the
+- `protocol` owns wire encoding and parsing. `transport` owns the
   transport engine and the CCID, CTAPHID, NFC and USB state machines.
 - `crates/ctap` owns product-independent request parsing, schemas, streaming
   and session contracts. `crates/core/src/applets/ctap` owns applet policy,
   storage and response backing.
-- `ports/contracts` contains safe capability contracts; `binding.rs` selects
+- `platform-api/contracts` contains safe capability contracts; `binding.rs` selects
   outer static production or injectable test bindings; generic `Platform`
-  families carry capability types through core routing. `native-crypto` owns
+  families carry capability types through core routing. `crypto-backend` owns
   reusable C crypto imports; device/storage C calls belong to the outer platform or
-  `ffi/platform` native fixture projection. Presence policy stays portable.
+  the `ffi/callback_provider` fixture projection. Presence policy stays portable.
   Do not re-export native adapters through core. Keep safe default erasure
   available through the binding API for workspace cleanup.
-- `ffi/runtime`, `ffi/transport` and `ffi/platform` own lifecycle integration,
-  hardware-facing transport facades and native fixture bindings. Product C
-  entrypoints belong to the platform; PC/SC exports belong to host.
+- `ffi/runtime`, `ffi/transport` and `ffi/callback_provider` own lifecycle integration,
+  hardware-facing transport facades and C-callback fixture bindings. Product C
+  entrypoints belong to the platform; PC/SC exports belong to virtual-card.
   Validate raw pointer/length pairs and preserve alias-safe in-place APDUs.
 - Only serialized main-loop execution may enter the core. Interrupts queue
   events; no callback may reenter an active mutable runtime borrow.

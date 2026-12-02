@@ -5,7 +5,7 @@ The explicit ADMIN + PASS + OATH composition runs through the independent Rust
 core and USB CCID. No legacy C applet, dispatcher or session manager is linked.
 `core/src/applets/oath/` groups the APDU-free domain/authentication modules,
 record codec, protocol adapter and repository. The adapter uses common APDU and
-byte-TLV primitives; repository and MAC borrow disjoint storage/crypto ports.
+byte-TLV primitives; repository and MAC borrow disjoint storage/crypto capabilities.
 The safe core is allocation-free `no_std`; FFI lives in a separate crate.
 CTAP/PIV/OpenPGP/NFC remain absent.
 

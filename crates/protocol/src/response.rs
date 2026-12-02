@@ -21,6 +21,7 @@ impl StatusWord {
             None => None,
         }
     }
+    #[allow(clippy::cast_possible_truncation)]
     pub const fn value(self) -> u16 {
         // Only `new` constructs the value, so it always fits in 16 bits.
         self.0.get() as u16

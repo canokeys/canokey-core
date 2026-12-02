@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! FIDO SELECT and APDU command envelope over the shared CTAP applet.
 use super::{Applet, Request, Response};
-use crate::{ports::Platform, runtime::workspace::SessionWorkspace};
+use crate::{platform_api::Platform, runtime::workspace::SessionWorkspace};
 use canokey_protocol::{
     apdu::{Header, fido},
     response::StatusWord as Sw,
@@ -15,7 +15,7 @@ impl Applet {
     pub fn select(
         &mut self,
         w: &mut SessionWorkspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> u32 {
         self.close(w, p);
         self.response = Response::Constant(VERSION);
@@ -27,7 +27,7 @@ impl Applet {
         &mut self,
         header: Header,
         w: &mut SessionWorkspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Sw> {
         self.close(w, p);
         if header.cla == 0 {
@@ -52,7 +52,7 @@ impl Applet {
         &mut self,
         header: Header,
         w: &mut SessionWorkspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<u32, Sw> {
         if header.cla != 0x00 {
             fido::finish_message(header)?;
@@ -65,7 +65,7 @@ impl Applet {
     fn finish_apdu_command(
         &mut self,
         w: &mut SessionWorkspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Sw> {
         if let SessionWorkspace::U2fRequest(request) = w {
             let request = core::mem::replace(request, super::u2f::Request::new(request.header));

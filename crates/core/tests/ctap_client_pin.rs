@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #![cfg(feature = "ctap")]
-use canokey_rust_core::{Core, applets::ctap::Request};
+use canokey_core::{Core, applets::ctap::Request};
 mod support;
 
 fn reply(parts: &[&[u8]]) -> Vec<u8> {
@@ -80,10 +80,7 @@ fn agreement_survives_response_cleanup_but_not_session_reset() {
     support::with_platform(&mut crypto, |p| {
         for _ in 0..2 {
             core.begin_ctap(p);
-            let n = core.execute_ctap(
-                Ok(canokey_rust_core::applets::ctap::Command::GetKeyAgreement),
-                p,
-            );
+            let n = core.execute_ctap(Ok(canokey_core::applets::ctap::Command::GetKeyAgreement), p);
             let mut bytes = vec![0; n];
             for (index, chunk) in bytes.chunks_mut(13).enumerate() {
                 core.read_ctap(index * 13, chunk, p).unwrap();
@@ -99,10 +96,7 @@ fn agreement_survives_response_cleanup_but_not_session_reset() {
         }
         core.reset(p);
         core.begin_ctap(p);
-        core.execute_ctap(
-            Ok(canokey_rust_core::applets::ctap::Command::GetKeyAgreement),
-            p,
-        );
+        core.execute_ctap(Ok(canokey_core::applets::ctap::Command::GetKeyAgreement), p);
     });
     assert_eq!(crypto.generated, 2);
 }
@@ -146,7 +140,7 @@ fn unknown_integer_keys_keep_full_width_order_across_fragments() {
 
 #[test]
 fn pin_read_failures_never_advertise_unconfigured_state_or_reset_retries() {
-    use canokey_rust_core::{applets::ctap::Command, ports::*};
+    use canokey_core::{applets::ctap::Command, platform_api::*};
     struct PinStore {
         result: Result<usize, StorageError>,
         retries: u8,
@@ -178,7 +172,7 @@ fn pin_read_failures_never_advertise_unconfigured_state_or_reset_retries() {
         (Ok(20), 6, false),
     ] {
         let mut store = PinStore { result, retries };
-        let mut p = Platform::<canokey_ports::BackendTypes<_, _, _, _>> {
+        let mut p = Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
             storage: &mut store,
             crypto: &mut support::Backend::default(),
             device: &mut support::Backend::default(),

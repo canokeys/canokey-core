@@ -38,14 +38,14 @@ unsafe extern "C" {
     #[cfg_attr(test, allow(dead_code))]
     pub(crate) fn ck_device_delay(milliseconds: i32);
     #[cfg(all(
-        feature = "native-platform",
+        feature = "callback-provider",
         feature = "device-runtime",
         feature = "storage",
         not(test)
     ))]
     pub(crate) fn ck_storage_init() -> i32;
     #[cfg(all(
-        feature = "native-platform",
+        feature = "callback-provider",
         feature = "device-runtime",
         feature = "storage",
         not(test)
@@ -123,7 +123,7 @@ unsafe extern "C" {
 #[cfg(all(
     feature = "ctap",
     any(
-        feature = "native-platform",
+        feature = "callback-provider",
         all(test, any(feature = "usb-ccid", feature = "usb-hid"))
     )
 ))]

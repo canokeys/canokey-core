@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Reset IRQs inside real Core erasure, without reentering the active Core borrow.
 use super::*;
-use canokey_ports::{BackendTypes, Memory, MemoryBackend, Platform};
-use canokey_rust_core::runtime::webusb as web_wire;
-use canokey_rust_ffi::composition::Provider;
+use canokey_core::runtime::webusb as web_wire;
+use canokey_ffi::entry::Provider;
+use canokey_platform_api::{BackendTypes, Memory, MemoryBackend, Platform};
 use std::cell::Cell;
 
 const ADDRESS: u16 = 17;
@@ -24,7 +24,7 @@ pub struct InterruptibleMemory;
 impl Provider for Fake {
     type Backends = BackendTypes<
         canokey_test_card::storage::Records,
-        canokey_native_crypto::CryptoBackend,
+        canokey_crypto_backend::CryptoBackend,
         transport::Clock,
         InterruptibleMemory,
     >;

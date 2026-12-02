@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Main-loop presence mechanisms over synchronous transport-only Device access.
 //! No request payload, storage capability or callback into an application is held.
-use crate::ports::Presence;
+use crate::platform_api::Presence;
 
 const LONG_TOUCH_MS: u32 = 500;
 pub const TIMEOUT_MS: u32 = 30_000;

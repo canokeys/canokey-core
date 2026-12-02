@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "canokey-platform-api"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+[features]
+default = []
+# Applet contracts compiled into this crate. Applets that stage record updates
+# need the staging contract; ADMIN and PASS use no applet-gated contracts.
+oath = ["storage-staging"]
+openpgp = ["storage-staging"]
+piv = ["storage-staging"]
+ctap = ["storage-staging"]
+ndef = ["storage-staging"]
+storage-staging = []
+
+[lints]
+workspace = true

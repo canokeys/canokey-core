@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
-use canokey_protocol::usb::Setup;
-use canokey_rust_core::runtime::{
+use canokey_core::runtime::{
     usb::bos::Descriptor,
     webusb::{Request, Transport},
 };
+use canokey_protocol::usb::Setup;
 fn setup(kind: u8, request: u8, value: u16, index: u16, length: u16) -> Setup {
     Setup {
         kind,
@@ -170,7 +170,7 @@ fn incomplete_and_malformed_packets_never_queue_execution() {
 
 #[test]
 fn webusb_composition_preserves_native_interface_order() {
-    use canokey_rust_core::runtime::usb::{
+    use canokey_core::runtime::usb::{
         Device, Reply,
         descriptors::{Configuration, Interfaces},
     };
@@ -228,7 +228,7 @@ fn webusb_composition_preserves_native_interface_order() {
 
 #[test]
 fn landing_setting_changes_only_bos_index_and_survives_usb_reset() {
-    use canokey_rust_core::runtime::usb::{
+    use canokey_core::runtime::usb::{
         Device, Reply,
         descriptors::{Configuration, Interfaces},
     };
@@ -278,7 +278,7 @@ fn landing_setting_changes_only_bos_index_and_survives_usb_reset() {
 
 #[test]
 fn completed_hold_expiry_uses_last_setup_and_wrapping_strict_boundary() {
-    use canokey_rust_core::runtime::webusb::{STATUS_HOLD, STATUS_IDLE};
+    use canokey_core::runtime::webusb::{STATUS_HOLD, STATUS_IDLE};
     for start in [0, u32::MAX - 1000] {
         let mut t = Transport::new();
         assert!(t.command(5, start, true));
@@ -299,7 +299,7 @@ fn completed_hold_expiry_uses_last_setup_and_wrapping_strict_boundary() {
 
 #[test]
 fn status_keepalive_extends_only_completed_hold() {
-    use canokey_rust_core::runtime::webusb::{STATUS_HOLD, STATUS_IDLE};
+    use canokey_core::runtime::webusb::{STATUS_HOLD, STATUS_IDLE};
     let mut t = Transport::new();
     assert!(t.command(0, 0, true));
     assert_eq!(t.execute(), Some(0));

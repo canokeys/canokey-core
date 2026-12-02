@@ -1,6 +1,6 @@
 # Shared CCID short-APDU card contract
 
-CanoKey and vLEI use `canokey_transport_runtime::ccid::ShortApdu`, including
+CanoKey and vLEI use `canokey_transport::ccid::ShortApdu`, including
 card identity, slot/control-envelope validation, automatic voltage selection,
 read-only parameters, success bError and logical slot activation. Their ingress
 backing and asynchronous application execution remain separate capabilities.

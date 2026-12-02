@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Full HID framing and applet execution with direct Rust capability fakes.
-use canokey_ports::{Storage, canokey::Record};
-use canokey_protocol::ctaphid as wire;
-use canokey_protocol::response::StatusWord;
-use canokey_rust_ffi::{
+use canokey_ffi::{
     ck_hid_executing, ck_hid_packet_reset, ck_hid_progress,
-    composition::{core, hid},
+    entry::{engine, hid},
     out_event, rx_can_accept,
 };
+use canokey_platform_api::{Record, Storage};
+use canokey_protocol::ctaphid as wire;
+use canokey_protocol::response::StatusWord;
 use canokey_test_card::transport::{self, Fake, SCRATCH_BYTES};
 use std::cell::RefCell;
 const REPORT_BYTES: usize = 64;
@@ -240,7 +240,7 @@ const MSG_INFO: &[u8] = &[0x80, 0x10, 0, 0, 0, 0, 1, 4, 0, 0];
 const MORE: &[u8] = &[0, 0xc0, 0, 0, 0, 0, 0, 0, 0];
 fn main() {
     transport::device_hooks(|| ck_platform_now(), progress);
-    assert_eq!(unsafe { core::install::<Fake>() }, 0);
+    assert_eq!(unsafe { engine::install::<Fake>() }, 0);
     reset();
     let nonce = [1, 2, 3, 4, 5, 6, 7, 8];
     command(wire::BROADCAST, wire::INIT, &nonce);
@@ -257,7 +257,7 @@ fn main() {
         1024,
         1033,
         1288,
-        canokey_rust_core::config::CTAP_MAX_REQUEST,
+        canokey_core::config::CTAP_MAX_REQUEST,
     ] {
         clear_output();
         let leases = transport::scratch(|s| s.leases);
@@ -273,7 +273,7 @@ fn main() {
     feed(&packet(
         cid,
         wire::PING,
-        canokey_rust_core::config::CTAP_MAX_REQUEST + 1,
+        canokey_core::config::CTAP_MAX_REQUEST + 1,
     ));
     drain();
     assert_eq!(response(cid, wire::ERROR), [3]);

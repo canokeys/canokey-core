@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Serialized test composition shared by APDU fixtures, replay and fuzzing.
-use canokey_ports::{Device, MemoryBackend, Platform};
-use canokey_rust_core::Core;
+use canokey_core::Core;
+use canokey_platform_api::{Device, MemoryBackend, Platform};
 pub mod storage;
 #[cfg(feature = "transport-hid")]
 pub mod transport;
@@ -9,7 +9,7 @@ pub const CCID_OWNER: u8 = 1;
 pub struct Clock {
     ticks: u32,
     #[cfg(feature = "ctap")]
-    polling: canokey_ports::Polling,
+    polling: canokey_platform_api::Polling,
 }
 impl Clock {
     fn pressed(&self) -> bool {
@@ -22,12 +22,12 @@ impl Clock {
 }
 impl Device for Clock {
     fn information(&mut self, kind: u8, output: &mut [u8]) -> usize {
-        use canokey_ports::board_info_kind;
+        use canokey_platform_api::board_info_kind;
         let bytes: &[u8] = match kind {
             board_info_kind::FIRMWARE => b"0.0.0",
             board_info_kind::PRODUCT => b"CanoKey Rust Virtual Card",
             board_info_kind::CORE => b"unknown",
-            _ => &[0; canokey_ports::CHIP_ID_BYTES],
+            _ => &[0; canokey_platform_api::CHIP_ID_BYTES],
         };
         let n = bytes.len().min(output.len());
         output[..n].copy_from_slice(&bytes[..n]);
@@ -58,9 +58,9 @@ impl Device for Clock {
         self.polling.wink(self.ticks);
     }
 }
-pub type Backend = canokey_ports::BackendTypes<
+pub type Backend = canokey_platform_api::BackendTypes<
     storage::Records,
-    canokey_native_crypto::CryptoBackend,
+    canokey_crypto_backend::CryptoBackend,
     Clock,
     MemoryBackend,
 >;
@@ -68,7 +68,7 @@ pub struct Card {
     core: Core,
     pub records: storage::Records,
     pub clock: Clock,
-    crypto: canokey_native_crypto::CryptoBackend,
+    crypto: canokey_crypto_backend::CryptoBackend,
     memory: MemoryBackend,
 }
 impl Card {
@@ -81,9 +81,9 @@ impl Card {
             clock: Clock {
                 ticks: 0,
                 #[cfg(feature = "ctap")]
-                polling: canokey_ports::Polling::new(),
+                polling: canokey_platform_api::Polling::new(),
             },
-            crypto: unsafe { canokey_native_crypto::CryptoBackend::new() },
+            crypto: unsafe { canokey_crypto_backend::CryptoBackend::new() },
             memory: MemoryBackend,
         }
     }

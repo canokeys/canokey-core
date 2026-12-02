@@ -2,11 +2,11 @@
 //! Serialized CCID entrypoint. IRQs operate only the platform packet mailbox.
 #[cfg(all(feature = "ctap", feature = "usb-hid"))]
 use crate::transport::hid::link::ck_hid_busy;
+use canokey_core::runtime::ccid::{Backend, Transport};
 use canokey_protocol::ccid::HEADER;
-use canokey_rust_core::runtime::ccid::{Backend, Transport};
 
-use crate::composition::{Provider, core as core_ops};
-use canokey_rust_core::runtime::owners::OWNER_CCID;
+use crate::entry::{Provider, engine};
+use canokey_core::runtime::owners::OWNER_CCID;
 
 crate::lazy_state!(
     CCID,
@@ -19,11 +19,11 @@ crate::lazy_state!(
 static mut GENERATION: u32 = u32::MAX;
 // Endpoint-owned bytes are outside Transport. Polling/timeout may mutably
 // borrow Transport while the USB IRQ reads this buffer through its TX lease.
-const RESPONSE_BYTES: usize = HEADER + canokey_rust_core::runtime::ccid::REPLY;
+const RESPONSE_BYTES: usize = HEADER + canokey_core::runtime::ccid::REPLY;
 // With WebUSB, its 288-byte command limit covers both its envelope and the
 // smaller CCID header plus short APDU reply. Otherwise only that reply fits.
 #[cfg(feature = "usb-webusb")]
-pub(crate) const SHARED_IO_BYTES: usize = canokey_rust_core::runtime::webusb::COMMAND_LIMIT;
+pub(crate) const SHARED_IO_BYTES: usize = canokey_core::runtime::webusb::COMMAND_LIMIT;
 #[cfg(not(feature = "usb-webusb"))]
 pub(crate) const SHARED_IO_BYTES: usize = RESPONSE_BYTES;
 const _: () = assert!(SHARED_IO_BYTES >= RESPONSE_BYTES);
@@ -38,8 +38,8 @@ static mut RESPONSE: SharedIo = SharedIo {
 };
 // Passive status/parameter replies and refused commands remain live while
 // WebUSB owns SharedIo. Endpoint completion protects this small TX lease too.
-static mut CONTROL_RESPONSE: [u8; canokey_rust_core::runtime::ccid::CONTROL_REPLY] =
-    [0; canokey_rust_core::runtime::ccid::CONTROL_REPLY];
+static mut CONTROL_RESPONSE: [u8; canokey_core::runtime::ccid::CONTROL_REPLY] =
+    [0; canokey_core::runtime::ccid::CONTROL_REPLY];
 use self::io::{
     ck_ccid_io_arm, ck_ccid_io_disarm, ck_ccid_io_generation, ck_ccid_io_idle, ck_ccid_io_peek,
     ck_ccid_io_pending, ck_ccid_io_submit, ck_ccid_io_take,
@@ -75,7 +75,7 @@ impl<P: Provider> Backend for Platform<P> {
     }
     fn reset(&mut self) {
         // SAFETY: The serialized main loop owns Core, and this call uses the installed Provider.
-        unsafe { core_ops::reset::<P>() }
+        unsafe { engine::reset::<P>() }
     }
     fn slot_power(&mut self) -> bool {
         // SAFETY: The serialized CCID loop owns the engine and uses the installed Provider for applet calls.
@@ -88,7 +88,7 @@ impl<P: Provider> Backend for Platform<P> {
             {
                 return false;
             }
-            core_ops::slot_power::<P>();
+            engine::slot_power::<P>();
             true
         }
     }
@@ -96,7 +96,7 @@ impl<P: Provider> Backend for Platform<P> {
         let input = request;
         // SAFETY: The serialized CCID loop owns the engine and uses the installed Provider for applet calls.
         let n = unsafe {
-            core_ops::exchange::<P>(
+            engine::exchange::<P>(
                 OWNER_CCID,
                 input.as_ptr(),
                 input.len(),
@@ -142,7 +142,7 @@ pub unsafe extern "C" fn ck_ccid_idle() -> u8 {
                 && ck_ccid_io_pending() == 0
                 && ck_ccid_io_idle() != 0
                 && ccid().completed_transaction()
-                && core_ops::can_preempt(),
+                && engine::can_preempt(),
         )
     }
 }
@@ -246,7 +246,7 @@ pub unsafe fn poll<P: Provider>() {
         } else {
             (
                 core::ptr::addr_of_mut!(CONTROL_RESPONSE).cast::<u8>(),
-                canokey_rust_core::runtime::ccid::CONTROL_REPLY,
+                canokey_core::runtime::ccid::CONTROL_REPLY,
             )
         };
         if transport.queued() {

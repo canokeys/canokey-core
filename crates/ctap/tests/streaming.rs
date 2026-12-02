@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #![cfg(feature = "streaming")]
 use canokey_ctap::streaming::{FRAMING_BYTES, Framing, Mode, Pending, Profile, Stream};
-use canokey_ports::canokey::Record;
-use canokey_ports::{
+use canokey_platform_api::Record;
+use canokey_platform_api::{
     BackendTypes, Crypto, CryptoError, CryptoScratch, Device, DigestOperation as Hash, HashState,
     Memory, Platform, Storage, StorageError, StreamOperation as Op, mldsa,
 };
@@ -45,6 +45,7 @@ impl Storage for Fixture {
     }
 }
 impl Crypto for Fixture {
+    canokey_platform_api::unsupported_crypto!(sha256, aes256_cbc, aes192, key_operation);
     fn rewind_public(&mut self, _: &mut CryptoScratch) -> bool {
         if self.retained {
             self.events.borrow_mut().push("rewind");

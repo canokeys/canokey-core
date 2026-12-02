@@ -8,7 +8,7 @@ use crate::{
         service::Pass,
     },
 };
-use canokey_ports::{Device as _, Memory as _};
+use canokey_platform_api::{Device as _, Memory as _};
 use canokey_protocol::{apdu::Header, response::StatusWord as Sw};
 
 pub(super) fn matches(h: Header) -> bool {
@@ -23,7 +23,7 @@ pub(super) fn execute(
     h: Header,
     data: &[u8],
     pass: Option<&mut Pass>,
-    p: &mut Platform<'_, impl crate::ports::Backends>,
+    p: &mut Platform<'_, impl crate::platform_api::Backends>,
     output: &mut [u8],
 ) -> Result<usize, Sw> {
     if h.p2 != 0x00 {

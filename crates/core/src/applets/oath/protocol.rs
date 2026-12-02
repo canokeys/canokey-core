@@ -21,7 +21,7 @@ use crate::{
     applets::oath::repository::{Mac, Store},
     applets::pass::service::Pass,
 };
-use canokey_ports::Memory as _;
+use canokey_platform_api::Memory as _;
 use canokey_protocol::{apdu::Header, response::StatusWord as Sw, tlv::ByteCursor};
 mod paging;
 include!(concat!(env!("OUT_DIR"), "/oath_version.rs"));
@@ -143,7 +143,10 @@ impl State {
             presence: crate::runtime::presence::Request::new(),
         }
     }
-    pub fn install(&mut self, p: &mut Platform<'_, impl crate::ports::Backends>) -> Result<(), Sw> {
+    pub fn install(
+        &mut self,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
+    ) -> Result<(), Sw> {
         let mut store = Store::new(p.storage, p.memory);
         let mut mac = Mac::new(p.crypto, p.memory);
         match store.install() {
@@ -153,7 +156,7 @@ impl State {
         }
         auth::install(&mut store, &mut mac).map_err(status)
     }
-    pub fn reset(&mut self, p: &mut Platform<'_, impl crate::ports::Backends>) {
+    pub fn reset(&mut self, p: &mut Platform<'_, impl crate::platform_api::Backends>) {
         p.memory.wipe(&mut self.response);
         self.length = 0;
         self.page = Page::None;
@@ -162,7 +165,10 @@ impl State {
         self.challenge_len = 0;
         self.session.reset(&mut Mac::new(p.crypto, p.memory));
     }
-    pub fn select(&mut self, p: &mut Platform<'_, impl crate::ports::Backends>) -> Result<u32, Sw> {
+    pub fn select(
+        &mut self,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
+    ) -> Result<u32, Sw> {
         self.reset(p);
         let selected = self
             .session
@@ -199,7 +205,7 @@ impl State {
             self.length = algorithm_at + 3;
         }
     }
-    pub fn close_response(&mut self, p: &mut Platform<'_, impl crate::ports::Backends>) {
+    pub fn close_response(&mut self, p: &mut Platform<'_, impl crate::platform_api::Backends>) {
         crate::applets::close_response(p.memory, &mut self.response, &mut self.length);
     }
     pub fn read_response(&self, offset: usize, out: &mut [u8]) -> Result<(), Sw> {
@@ -211,10 +217,14 @@ impl State {
         mut c: &mut ByteCursor<'_>,
         store: &mut Store<
             '_,
-            impl crate::ports::Storage + ?Sized,
-            impl crate::ports::Memory + ?Sized,
+            impl crate::platform_api::Storage + ?Sized,
+            impl crate::platform_api::Memory + ?Sized,
         >,
-        mac: &mut Mac<'_, impl crate::ports::Crypto + ?Sized, impl crate::ports::Memory + ?Sized>,
+        mac: &mut Mac<
+            '_,
+            impl crate::platform_api::Crypto + ?Sized,
+            impl crate::platform_api::Memory + ?Sized,
+        >,
     ) -> Result<(), Sw> {
         let name = name(&mut c)?;
         let key = bounded_field(
@@ -266,7 +276,7 @@ impl State {
         h: Header,
         mut c: &mut ByteCursor<'_>,
         pass: Option<&mut Pass>,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Sw> {
         let mut store = Store::new(p.storage, p.memory);
         let mut mac = Mac::new(p.crypto, p.memory);
@@ -294,10 +304,14 @@ impl State {
         mut c: &mut ByteCursor<'_>,
         store: &mut Store<
             '_,
-            impl crate::ports::Storage + ?Sized,
-            impl crate::ports::Memory + ?Sized,
+            impl crate::platform_api::Storage + ?Sized,
+            impl crate::platform_api::Memory + ?Sized,
         >,
-        mac: &mut Mac<'_, impl crate::ports::Crypto + ?Sized, impl crate::ports::Memory + ?Sized>,
+        mac: &mut Mac<
+            '_,
+            impl crate::platform_api::Crypto + ?Sized,
+            impl crate::platform_api::Memory + ?Sized,
+        >,
     ) -> Result<(), Sw> {
         let key = if data.is_empty() {
             &[][..]
@@ -338,10 +352,14 @@ impl State {
         mut c: &mut ByteCursor<'_>,
         store: &mut Store<
             '_,
-            impl crate::ports::Storage + ?Sized,
-            impl crate::ports::Memory + ?Sized,
+            impl crate::platform_api::Storage + ?Sized,
+            impl crate::platform_api::Memory + ?Sized,
         >,
-        mac: &mut Mac<'_, impl crate::ports::Crypto + ?Sized, impl crate::ports::Memory + ?Sized>,
+        mac: &mut Mac<
+            '_,
+            impl crate::platform_api::Crypto + ?Sized,
+            impl crate::platform_api::Memory + ?Sized,
+        >,
     ) -> Result<(), Sw> {
         let response = field(&mut c, tag::RESPONSE)?
             .try_into()
@@ -366,7 +384,7 @@ impl State {
         &mut self,
         h: Header,
         mut c: &mut ByteCursor<'_>,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Sw> {
         let mut store = Store::new(p.storage, p.memory);
         let mut mac = Mac::new(p.crypto, p.memory);
@@ -405,7 +423,7 @@ impl State {
         h: Header,
         mut c: &mut ByteCursor<'_>,
         pass: Option<&mut Pass>,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Sw> {
         // P1=1/2 selects a PASS slot (one-based); P2=0/1 controls
         // the trailing Enter key. NAME binds an HOTP credential.
@@ -428,7 +446,7 @@ impl State {
         le: u32,
         data: &[u8],
         pass: Option<&mut Pass>,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<Sw, Sw> {
         if h.ins != INS_SEND_REMAINING {
             self.page = Page::None;
@@ -540,14 +558,20 @@ impl Oath {
             state: State::new(),
         }
     }
-    pub fn install(&mut self, p: &mut Platform<'_, impl crate::ports::Backends>) -> Result<(), Sw> {
+    pub fn install(
+        &mut self,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
+    ) -> Result<(), Sw> {
         self.state.install(p)
     }
-    pub fn reset(&mut self, p: &mut Platform<'_, impl crate::ports::Backends>) {
+    pub fn reset(&mut self, p: &mut Platform<'_, impl crate::platform_api::Backends>) {
         self.cancel_command(p);
         self.state.reset(p);
     }
-    pub fn select(&mut self, p: &mut Platform<'_, impl crate::ports::Backends>) -> Result<u32, Sw> {
+    pub fn select(
+        &mut self,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
+    ) -> Result<u32, Sw> {
         self.cancel_command(p);
         self.state.select(p)
     }
@@ -555,7 +579,7 @@ impl Oath {
     pub fn take_presence_attempt(&mut self) -> bool {
         self.state.presence.take_attempt()
     }
-    pub fn cancel_command(&mut self, p: &mut Platform<'_, impl crate::ports::Backends>) {
+    pub fn cancel_command(&mut self, p: &mut Platform<'_, impl crate::platform_api::Backends>) {
         p.memory.wipe(&mut self.command);
         self.used = 0;
     }
@@ -567,7 +591,7 @@ impl Oath {
     pub fn read_response(&self, offset: usize, out: &mut [u8]) -> Result<(), Sw> {
         self.state.read_response(offset, out)
     }
-    pub fn close_response(&mut self, p: &mut Platform<'_, impl crate::ports::Backends>) {
+    pub fn close_response(&mut self, p: &mut Platform<'_, impl crate::platform_api::Backends>) {
         self.state.close_response(p);
     }
     // Keep OATH temporaries out of unrelated asymmetric-crypto call paths.
@@ -577,7 +601,7 @@ impl Oath {
         h: Header,
         le: u32,
         pass: Option<&mut Pass>,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(u32, Sw), Sw> {
         self.state.length = 0;
         // Preserve one local state base at this call boundary. On CIU, LTO's
@@ -603,7 +627,7 @@ impl Oath {
 #[cfg(test)]
 mod parameter_tests {
     use super::*;
-    use crate::ports::{CryptoError, Device, Memory, Record, Storage, StorageError};
+    use crate::platform_api::{CryptoError, Device, Memory, Record, Storage, StorageError};
 
     struct MetadataOnly {
         locked: bool,
@@ -626,7 +650,17 @@ mod parameter_tests {
         }
     }
     struct NoMac;
-    impl crate::ports::Crypto for NoMac {
+    impl crate::platform_api::Crypto for NoMac {
+        canokey_platform_api::unsupported_crypto!(
+            p256_sign,
+            sha256,
+            aes256_cbc,
+            digest,
+            stream,
+            rewind_public,
+            aes192,
+            key_operation
+        );
         fn mac(&mut self, _: u8, _: &[u8], _: &[u8], _: &mut [u8; 64]) -> Result<(), CryptoError> {
             panic!("parameter rejection must precede MAC operations")
         }
@@ -761,7 +795,7 @@ mod parameter_tests {
                         h,
                         &mut ByteCursor::new(&wire[..2 + name.len()]),
                         Some(&mut pass),
-                        &mut Platform::<canokey_ports::BackendTypes<_, _, _, _>> {
+                        &mut Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
                             storage: &mut storage,
                             crypto: &mut NoMac,
                             device: &mut NoPresence,
@@ -812,7 +846,7 @@ mod parameter_tests {
                     },
                     &mut ByteCursor::new(&[tag::NAME, 1, name]),
                     Some(&mut pass),
-                    &mut Platform::<canokey_ports::BackendTypes<_, _, _, _>> {
+                    &mut Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
                         storage: &mut storage,
                         crypto: &mut NoMac,
                         device: &mut NoPresence,
@@ -837,15 +871,17 @@ mod parameter_tests {
             let mut device = NoPresence;
             let mut state = State::new();
             state
-                .select(&mut Platform::<canokey_ports::BackendTypes<_, _, _, _>> {
-                    storage: &mut storage,
-                    crypto: &mut crypto,
-                    device: &mut device,
-                    memory: &Wipe,
-                })
+                .select(
+                    &mut Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
+                        storage: &mut storage,
+                        crypto: &mut crypto,
+                        device: &mut device,
+                        memory: &Wipe,
+                    },
+                )
                 .unwrap();
             storage.selecting = false;
-            let mut p = Platform::<canokey_ports::BackendTypes<_, _, _, _>> {
+            let mut p = Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
                 storage: &mut storage,
                 crypto: &mut crypto,
                 device: &mut device,

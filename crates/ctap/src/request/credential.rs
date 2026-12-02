@@ -176,7 +176,7 @@ impl<E: Error, const ALGORITHMS: usize, const LIMIT: u16> Parser<E, ALGORITHMS, 
         self.decoder
             .consume(bytes, &mut |event, _| fields.event(event));
     }
-    pub fn clear(&mut self, memory: &(impl canokey_ports::Memory + ?Sized)) {
+    pub fn clear(&mut self, memory: &(impl canokey_platform_api::Memory + ?Sized)) {
         let p = &mut self.fields.params;
         memory.wipe(&mut p.client_hash);
         memory.wipe(&mut p.rp);
@@ -197,7 +197,7 @@ impl<E: Error, const ALGORITHMS: usize, const LIMIT: u16> Parser<E, ALGORITHMS, 
     #[inline(always)]
     pub fn finish_with<T>(
         &mut self,
-        memory: &(impl canokey_ports::Memory + ?Sized),
+        memory: &(impl canokey_platform_api::Memory + ?Sized),
         publish: impl FnOnce(Parameters<ALGORITHMS>) -> T,
     ) -> Result<T, E> {
         self.decoder.finish()?;
@@ -633,7 +633,10 @@ mod tests {
             Parameters<{ REQUEST_BYTES / crate::config::ALGORITHM_WIRE_BUDGET_BYTES }>,
             Status,
         > {
-            self.finish_with(&canokey_ports::default_memory(), core::convert::identity)
+            self.finish_with(
+                &canokey_platform_api::default_memory(),
+                core::convert::identity,
+            )
         }
     }
     use canokey_protocol::cbor::Encoder;
@@ -686,7 +689,7 @@ mod tests {
             );
             assert!(matches!(parser.finish(), Err(Status::MissingParameter)));
             // The command still owns the original bytes after parser cleanup.
-            parser.clear(&canokey_ports::default_memory());
+            parser.clear(&canokey_platform_api::default_memory());
             assert_eq!(params.auth, [0x72; 32]);
         }
     }

@@ -1,0 +1,43 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "canokey-crypto-backend"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+[dependencies]
+canokey-platform-api = { path = "../platform-api", default-features = false }
+[features]
+default = []
+# The only map from applets to crypto primitives.
+pass = ["platform-hmac"]
+oath = ["platform-mac", "canokey-platform-api/oath"]
+openpgp = ["platform-random", "platform-rsa", "platform-x25519", "canokey-platform-api/openpgp"]
+piv = ["platform-random", "platform-stream", "platform-rsa", "platform-x25519", "canokey-platform-api/piv"]
+ctap = ["platform-mac", "platform-stream", "platform-key", "canokey-platform-api/ctap"]
+# HMAC runs in Rust (src/mac.rs) over the product's canokey-crypto SHA
+# functions; products also compile c/mac_crypto.c. Fixed 20-byte HMAC-SHA1
+# keys are used by PASS only.
+platform-hmac = []
+platform-key = []
+platform-rsa = ["platform-key"]
+platform-x25519 = ["platform-key"]
+# Randomness must not retain the MAC vtable implementation in PIV/OpenPGP.
+platform-random = []
+platform-mac = ["platform-random"]
+platform-stream = []
+stack-report = []
+[lints]
+workspace = true
+
+[[example]]
+name = "crypto-fixture"
+path = "examples/crypto_fixture.rs"
+crate-type = ["staticlib"]
+required-features = ["platform-key"]
+
+[[example]]
+name = "mac-fixture"
+path = "examples/mac_fixture.rs"
+crate-type = ["staticlib"]
+required-features = ["pass", "oath"]

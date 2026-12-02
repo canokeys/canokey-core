@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Length-delimited credential record shared by ADMIN and OpenPGP.
 use super::{Credential, Error};
-use crate::{Platform, ports::Record};
-use canokey_ports::{Memory as _, Storage as _};
+use crate::{Platform, platform_api::Record};
+use canokey_platform_api::{Memory as _, Storage as _};
 const PIN_CAPACITY: usize = 64;
 const FORMAT_VERSION: u8 = 1;
 const VERSION: usize = 0;
@@ -44,7 +44,7 @@ impl RecordPin {
     fn load(
         &self,
         b: &mut [u8; SIZE],
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Error> {
         let n = p.storage.load(self.id, b).map_err(|_| Error::Persistence)?;
         if n < VALUE || n != VALUE + b[LENGTH] as usize {
@@ -53,7 +53,7 @@ impl RecordPin {
         self.valid(b)
     }
     #[inline(never)]
-    fn with_record<T, B: crate::ports::Backends>(
+    fn with_record<T, B: crate::platform_api::Backends>(
         &self,
         p: &mut Platform<'_, B>,
         f: impl FnOnce(&mut [u8; SIZE], &mut Platform<'_, B>) -> Result<T, Error>,
@@ -67,7 +67,7 @@ impl RecordPin {
         &self,
         value: &[u8],
         limit: u8,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Error> {
         if value.len() < self.stored_min as usize || value.len() > PIN_CAPACITY {
             return Err(Error::Length);
@@ -87,7 +87,7 @@ impl RecordPin {
             .storage
             .replace(self.id, &b[..VALUE + value.len()])
             .map_err(|error| {
-                if error == canokey_ports::StorageError::NoSpace {
+                if error == canokey_platform_api::StorageError::NoSpace {
                     Error::NoSpace
                 } else {
                     Error::Persistence
@@ -101,7 +101,7 @@ impl RecordPin {
         &self,
         default: &[u8],
         limit: u8,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Error> {
         let mut b = [0; SIZE];
         let result = crate::mechanisms::storage::load_or_else(
@@ -123,7 +123,7 @@ impl RecordPin {
     }
     pub(crate) fn info(
         &self,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<PinInfo, Error> {
         self.with_record(p, |b, _| {
             Ok(PinInfo {
@@ -138,7 +138,7 @@ impl RecordPin {
         &self,
         input: &[u8],
         min: usize,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Error> {
         self.with_record(p, |b, p| {
             // OpenPGP checks blocking before input length; ADMIN prechecks length.
@@ -170,7 +170,7 @@ impl RecordPin {
         &self,
         value: &[u8],
         min: usize,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Error> {
         if value.len() < min || value.len() > PIN_CAPACITY {
             return Err(Error::Length);
@@ -182,7 +182,7 @@ impl RecordPin {
     pub(crate) fn retry_limit(
         &self,
         limit: u8,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Error> {
         if limit == 0 || self.fixed_limit.is_some_and(|n| n != limit) {
             return Err(Error::Persistence);

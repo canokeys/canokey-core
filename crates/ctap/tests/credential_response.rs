@@ -231,7 +231,10 @@ fn staged_materialized_user_and_complete_envelopes_match() {
 // DER byte string, including its header, before the x5c field.
 #[test]
 fn pq_markers_reconstruct_both_profiles_and_reject_every_short_framing() {
-    for params in [canokey_ports::mldsa::DSA44, canokey_ports::mldsa::DSA65] {
+    for params in [
+        canokey_platform_api::mldsa::DSA44,
+        canokey_platform_api::mldsa::DSA65,
+    ] {
         for make in [false, true] {
             for with_user in [false, true] {
                 for with_blob in [false, true] {

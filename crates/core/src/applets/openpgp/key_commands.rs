@@ -6,8 +6,8 @@ use super::{
     encoding::BufferRange,
     wire::{ins::*, key_tag},
 };
-use crate::ports::EC_POINT_UNCOMPRESSED;
-use crate::ports::alg;
+use crate::platform_api::EC_POINT_UNCOMPRESSED;
+use crate::platform_api::alg;
 use crate::{Platform, runtime::workspace::Workspace};
 use canokey_protocol::{apdu::Header, response::StatusWord as Sw};
 const RSA_MODULUS_TLV_BYTES: usize = 4;
@@ -20,7 +20,7 @@ impl OpenPgp {
         &mut self,
         h: Header,
         w: &mut Workspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<u32, Sw> {
         let b = &w.input[..self.used];
 
@@ -79,7 +79,7 @@ impl OpenPgp {
         &mut self,
         h: Header,
         w: &mut Workspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<u32, Sw> {
         let b = &w.input[..self.used];
         let tag = u16::from_be_bytes([h.p1, h.p2]);

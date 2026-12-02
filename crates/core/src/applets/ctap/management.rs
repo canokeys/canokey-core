@@ -6,18 +6,18 @@ use super::{
     resident,
 };
 use crate::{
-    ports::{KeyOperation, Platform, Record},
+    platform_api::{KeyOperation, Platform, Record},
     runtime::workspace::Workspace,
 };
 use canokey_ctap::resident::{rp, scan};
-use canokey_ports::{Crypto as _, Memory as _};
+use canokey_platform_api::{Crypto as _, Memory as _};
 use canokey_protocol::cbor::Encoder;
 #[cfg(test)]
 use canokey_protocol::cbor::SliceDecoder;
 mod parser;
 pub(super) use parser::{Parsed, Parser};
 
-const PUBLIC_KEY_OFFSET: usize = crate::ports::key_layout::P;
+const PUBLIC_KEY_OFFSET: usize = crate::platform_api::key_layout::P;
 use super::wire::management as cm;
 const CREDENTIAL_MANAGEMENT_PERMISSION: u8 = super::wire::pin_protocol::PERMISSION_CREDENTIALS;
 const VISITED_BYTES: usize = rp::bitmap_bytes(Record::CTAP_CREDENTIALS);
@@ -155,7 +155,7 @@ fn text_key<'a>(
 fn credential_count(
     rp: Option<&[u8; 32]>,
     buffer: &mut [u8],
-    p: &mut Platform<'_, impl crate::ports::Backends>,
+    p: &mut Platform<'_, impl crate::platform_api::Backends>,
 ) -> Result<u8, Status> {
     let mut scan = resident::Scan::new();
     canokey_ctap::resident::scan::count(Record::CTAP_CREDENTIALS, |index| {
@@ -168,12 +168,12 @@ fn credential_count(
 }
 // The read-only group cache belongs to one synchronous collection pass. It is
 // reset before each batch and dropped before key derivation or response work.
-struct RpReader<'a, 'p, B: crate::ports::Backends> {
+struct RpReader<'a, 'p, B: crate::platform_api::Backends> {
     scan: resident::Scan,
     buffer: &'a mut [u8],
     platform: &'a mut Platform<'p, B>,
 }
-impl<B: crate::ports::Backends> rp::Reader for RpReader<'_, '_, B> {
+impl<B: crate::platform_api::Backends> rp::Reader for RpReader<'_, '_, B> {
     type Error = Status;
     fn begin_pass(&mut self) {
         self.scan = resident::Scan::new();
@@ -190,8 +190,8 @@ impl<B: crate::ports::Backends> rp::Reader for RpReader<'_, '_, B> {
 fn collect_rps(
     cursor: &mut Cursor,
     buffer: &mut [u8],
-    hashes: &mut [u8; crate::ports::key_layout::SIZE],
-    p: &mut Platform<'_, impl crate::ports::Backends>,
+    hashes: &mut [u8; crate::platform_api::key_layout::SIZE],
+    p: &mut Platform<'_, impl crate::platform_api::Backends>,
 ) -> Result<u8, Status> {
     let (hashes, _) = hashes.as_chunks_mut::<{ resident::RP_HASH_BYTES }>();
     let mut visited = [0x00; VISITED_BYTES];
@@ -210,7 +210,7 @@ fn collect_rps(
 fn next_rp(
     cursor: &mut Cursor,
     buffer: &mut [u8],
-    p: &mut Platform<'_, impl crate::ports::Backends>,
+    p: &mut Platform<'_, impl crate::platform_api::Backends>,
 ) -> Result<Option<(u8, usize)>, Status> {
     rp::next_representative(
         Record::CTAP_CREDENTIALS,
@@ -225,7 +225,7 @@ impl Session {
         &mut self,
         params: &Parameters,
         w: &mut Workspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<usize, Status> {
         let result = self.manage_inner(params, w, p);
         p.memory.wipe(&mut w.key.bytes);
@@ -245,7 +245,7 @@ impl Session {
         &mut self,
         params: &Parameters,
         w: &mut Workspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<usize, Status> {
         let fields = params.management.fields(&params.message)?;
         let request = canokey_ctap::management::Request::new(
@@ -266,14 +266,16 @@ impl Session {
         )
     }
 }
-struct Operation<'a, 'r, 'w, 'p, B: crate::ports::Backends> {
+struct Operation<'a, 'r, 'w, 'p, B: crate::platform_api::Backends> {
     session: &'a mut Session,
     params: &'r Parameters,
     fields: Fields<'r>,
     w: &'a mut Workspace<'w>,
     p: &'a mut Platform<'p, B>,
 }
-impl<B: crate::ports::Backends> canokey_ctap::management::Backend for Operation<'_, '_, '_, '_, B> {
+impl<B: crate::platform_api::Backends> canokey_ctap::management::Backend
+    for Operation<'_, '_, '_, '_, B>
+{
     type Error = Status;
     type Output = usize;
     type Authenticated = canokey_ctap::client_pin::token::VerifiedRequest;
@@ -380,7 +382,7 @@ impl<B: crate::ports::Backends> canokey_ctap::management::Backend for Operation<
                 let id = entry.id;
                 let algorithm =
                     credential::open(id, self.session.sm2, &self.session.management.rp, w.key, p)?;
-                let pq_public = crate::ports::mldsa::parameters(algorithm).is_some()
+                let pq_public = crate::platform_api::mldsa::parameters(algorithm).is_some()
                     && !self.session.management.metadata_only;
                 let public_len = if self.session.management.metadata_only || pq_public {
                     0
@@ -547,20 +549,30 @@ mod tests {
     struct Mac {
         calls: usize,
     }
-    impl crate::ports::Crypto for Mac {
+    impl crate::platform_api::Crypto for Mac {
+        canokey_platform_api::unsupported_crypto!(
+            p256_sign,
+            sha256,
+            aes256_cbc,
+            digest,
+            stream,
+            rewind_public,
+            aes192,
+            key_operation
+        );
         fn mac(
             &mut self,
             algorithm: u8,
             _: &[u8],
             _: &[u8],
             out: &mut [u8; 64],
-        ) -> Result<(), crate::ports::CryptoError> {
+        ) -> Result<(), crate::platform_api::CryptoError> {
             assert_eq!(algorithm, 0x02);
             self.calls += 1;
             out.fill(0xa5);
             Ok(())
         }
-        fn random(&mut self, _: &mut [u8]) -> Result<(), crate::ports::CryptoError> {
+        fn random(&mut self, _: &mut [u8]) -> Result<(), crate::platform_api::CryptoError> {
             panic!("management mutation must not request entropy");
         }
         fn hmac_sha1(&mut self, _: &[u8; 20], _: &[u8], _: &mut [u8; 20]) {
@@ -571,7 +583,7 @@ mod tests {
         expire_on_resolution: bool,
         queries: usize,
     }
-    impl crate::ports::Device for Clock {
+    impl crate::platform_api::Device for Clock {
         fn now(&mut self) -> u32 {
             self.queries += 1;
             if self.expire_on_resolution && self.queries > 1 {
@@ -620,11 +632,11 @@ mod tests {
                 expire_on_resolution: case == 4,
                 queries: 0,
             };
-            let mut platform = Platform::<canokey_ports::BackendTypes<_, _, _, _>> {
+            let mut platform = Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
                 storage: &mut storage,
                 crypto: &mut crypto,
                 device: &mut device,
-                memory: &canokey_ports::default_memory(),
+                memory: &canokey_platform_api::default_memory(),
             };
             let mut session = Session::new();
             session.pin.start_token(CREDENTIAL_MANAGEMENT_PERMISSION, 1);
@@ -666,15 +678,15 @@ mod tests {
             storage.records = (0..Record::CTAP_CREDENTIALS)
                 .map(|i| resident(i, i % distinct, 1))
                 .collect();
-            let mut p = Platform::<canokey_ports::BackendTypes<_, _, _, _>> {
+            let mut p = Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
                 storage: &mut storage,
                 crypto: &mut Records::default(),
                 device: &mut Records::default(),
-                memory: &canokey_ports::default_memory(),
+                memory: &canokey_platform_api::default_memory(),
             };
             let mut cursor = Cursor::new();
             let mut out = [0; resident::MAX_BYTES];
-            let mut hashes = [0; crate::ports::key_layout::SIZE];
+            let mut hashes = [0; crate::platform_api::key_layout::SIZE];
             assert_eq!(
                 collect_rps(&mut cursor, &mut out, &mut hashes, &mut p),
                 Ok(distinct)
@@ -700,11 +712,11 @@ mod tests {
         let duplicate = resident(99, 7, 1);
         let mut storage = Records::default();
         storage.records = [first, second, duplicate].into();
-        let mut p = Platform::<canokey_ports::BackendTypes<_, _, _, _>> {
+        let mut p = Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
             storage: &mut storage,
             crypto: &mut Records::default(),
             device: &mut Records::default(),
-            memory: &canokey_ports::default_memory(),
+            memory: &canokey_platform_api::default_memory(),
         };
         let mut cursor = Cursor::new();
         let mut out = [0; resident::MAX_BYTES];
@@ -713,7 +725,7 @@ mod tests {
             collect_rps(
                 &mut cursor,
                 &mut out,
-                &mut [0; crate::ports::key_layout::SIZE],
+                &mut [0; crate::platform_api::key_layout::SIZE],
                 &mut p
             ),
             Ok(2)
@@ -727,12 +739,12 @@ mod tests {
             10
         );
         assert_eq!(next_rp(&mut cursor, &mut out, &mut p).unwrap(), None);
-        p.storage.fail = Some(crate::ports::StorageError::Unavailable);
+        p.storage.fail = Some(crate::platform_api::StorageError::Unavailable);
         assert_eq!(
             collect_rps(
                 &mut Cursor::new(),
                 &mut out,
-                &mut [0; crate::ports::key_layout::SIZE],
+                &mut [0; crate::platform_api::key_layout::SIZE],
                 &mut p
             ),
             Err(Status::Other)

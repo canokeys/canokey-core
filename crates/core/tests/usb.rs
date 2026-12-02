@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
+use canokey_core::runtime::usb::{
+    ControlIn, Device, Reply,
+    descriptors::{Configuration, Interfaces},
+};
 use canokey_protocol::usb::{
     CLEAR_FEATURE, CONTROL_BUFFER_BYTES, DEVICE_OUT, ENDPOINT_OUT, EP_CCID, EP_CCID_IN, EP_HID,
     EP_HID_IN, EP_KEYBOARD, EP_KEYBOARD_IN, SET_CONFIGURATION, SET_FEATURE, Setup,
-};
-use canokey_rust_core::runtime::usb::{
-    ControlIn, Device, Reply,
-    descriptors::{Configuration, Interfaces},
 };
 fn request(kind: u8, request: u8, value: u16, index: u16, length: u16) -> Setup {
     Setup {

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 extern crate std;
 use super::*;
-use crate::ports::*;
+use crate::platform_api::*;
 use crate::runtime::workspace::SessionWorkspace;
 use canokey_ctap::attestation::Backend as _;
 use std::{cell::RefCell, vec, vec::Vec};
@@ -59,6 +59,14 @@ struct Primitives {
     signs: usize,
 }
 impl Crypto for Primitives {
+    canokey_platform_api::unsupported_crypto!(
+        p256_sign,
+        aes256_cbc,
+        digest,
+        stream,
+        rewind_public,
+        aes192
+    );
     fn sha256(&mut self, _: &[u8], out: &mut [u8; 32]) -> Result<(), CryptoError> {
         out.fill(0x31);
         Ok(())
@@ -188,7 +196,7 @@ fn classic_material_owner_admits_certificate_before_reading_key_and_erases_tempo
             let result = ClassicResponse {
                 request: &request,
                 workspace: &mut workspace,
-                platform: &mut Platform::<canokey_ports::BackendTypes<_, _, _, _>> {
+                platform: &mut Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
                     storage: &mut store,
                     crypto: &mut crypto,
                     device: &mut device,
@@ -333,7 +341,7 @@ fn actual_credential_failure_never_signs_or_publishes_and_erases_all_caller_work
         let response = session.execute(
             &mut Ok(super::super::Command::Credential(params)),
             &mut backing,
-            &mut Platform::<canokey_ports::BackendTypes<_, _, _, _>> {
+            &mut Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
                 storage: &mut store,
                 crypto: &mut crypto,
                 device: &mut device,

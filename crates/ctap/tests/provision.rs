@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 use canokey_ctap::{
-    ports::Attestation,
+    platform_api::Attestation,
     provision::{self, CertificatePolicy, PRIVATE_KEY_BYTES, ReadError},
 };
 

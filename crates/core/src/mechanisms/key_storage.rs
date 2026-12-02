@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Persist only active RSA limbs; expand into the fixed native workspace on load.
-use crate::ports::key_layout as layout;
-use crate::ports::{Record, Storage, StorageError};
+use crate::platform_api::key_layout as layout;
+use crate::platform_api::{Record, Storage, StorageError};
 
 const RECORD_HEADER_BYTES: usize = 1;
 // The leading byte distinguishes compact RSA/EC/PQ records from legacy layouts.
@@ -61,7 +61,7 @@ pub fn load(
     mut offset: u32,
     rsa: bool,
     width: usize,
-    key: &mut [u8; crate::ports::key_layout::SIZE],
+    key: &mut [u8; crate::platform_api::key_layout::SIZE],
 ) -> Result<(), StorageError> {
     if width > layout::RSA_LIMB_BYTES {
         return Err(StorageError::Unavailable);
@@ -86,7 +86,7 @@ pub fn stage(
     record: Record,
     rsa: bool,
     width: usize,
-    key: &[u8; crate::ports::key_layout::SIZE],
+    key: &[u8; crate::platform_api::key_layout::SIZE],
     metadata: &[u8],
 ) -> Result<(), StorageError> {
     if width > layout::RSA_LIMB_BYTES {

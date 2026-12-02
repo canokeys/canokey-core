@@ -107,7 +107,7 @@ int main(void) {
   public_key(SECP384R1);
   public_key(SECP521R1);
   public_key(ED25519);
-#if defined(RUST_CORE_OPENPGP) || defined(RUST_CORE_PIV)
+#if defined(CANOKEY_APPLET_OPENPGP) || defined(CANOKEY_APPLET_PIV)
   public_key(X25519);
 #else
   rejected_key(X25519);
@@ -115,12 +115,12 @@ int main(void) {
   rejected_key(RSA3072);
   rejected_key(RSA4096);
 #endif
-#if defined(RUST_CORE_CTAP) || defined(RUST_CORE_PIV)
+#if defined(CANOKEY_APPLET_CTAP) || defined(CANOKEY_APPLET_PIV)
   public_key(SM2);
 #else
   rejected_key(SM2);
 #endif
-#if defined(RUST_CORE_CTAP) && !defined(RUST_CORE_PIV)
+#if defined(CANOKEY_APPLET_CTAP) && !defined(CANOKEY_APPLET_PIV)
   alignas(8) uint8_t scratch[CK_CRYPTO_SCRATCH_BYTES] = {0};
   uint8_t seed[64] = {0}, output[32];
   memset(output, 0x5a, sizeof(output));

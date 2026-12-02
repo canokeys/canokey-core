@@ -3,7 +3,7 @@ use canokey_ctap::{
     credential, resident,
     response::{auth_data, encoding::*},
 };
-use canokey_ports::alg;
+use canokey_platform_api::alg;
 
 fn check(expected: &[u8], encode: impl Fn(&mut Encoder<&mut [u8]>) -> Result<(), EncodeError>) {
     for capacity in 0..=expected.len() {

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Serialized HID link policy. IRQs access only the native mailbox, never this
 //! state. Core execution may call progress, so no state borrow crosses a poll.
-use crate::composition::Provider;
+use crate::entry::Provider;
 use canokey_protocol::ctaphid::{self as wire, Error};
-use canokey_transport_runtime::ctaphid::{
+use canokey_transport::ctaphid::{
     Execution as SharedExecution, ExecutionPolicy, Incoming, TransmissionDeadline,
 };
 struct CanoKey;
@@ -141,9 +141,7 @@ pub unsafe fn ck_hid_foreign_progress() {
         let Some((cid, command, _)) = peek_header(epoch) else {
             return;
         };
-        if let Some(error) =
-            canokey_transport_runtime::ctaphid::foreign_error::<CanoKey>(cid, command)
-        {
+        if let Some(error) = canokey_transport::ctaphid::foreign_error::<CanoKey>(cid, command) {
             send_control(cid, wire::ERROR, error as u8, epoch);
         }
         ck_hid_io_consume(epoch);
@@ -263,7 +261,7 @@ pub unsafe fn poll<P: Provider>() -> u8 {
             // revoking the foreign context or leaving the mailbox blocked.
             let control = header.is_some_and(|(_, command, length)| {
                 matches!(command, wire::INIT | wire::CANCEL)
-                    || canokey_rust_core::runtime::ctaphid::preserves_context(
+                    || canokey_core::runtime::ctaphid::preserves_context(
                         command,
                         usize::from(length),
                     )

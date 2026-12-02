@@ -27,7 +27,7 @@ impl Put {
     pub(super) fn feed(
         &mut self,
         mut b: &[u8],
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Sw> {
         while self.object.is_none() && !b.is_empty() {
             if self.used == 5 {
@@ -81,7 +81,7 @@ impl Put {
     }
     pub(super) fn finish(
         &self,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<u32, Sw> {
         let i = self.object.ok_or(Sw::WRONG_LENGTH)?;
         // An empty certificate TLV deletes the object; other empty/short
@@ -107,7 +107,7 @@ impl Piv {
         &mut self,
         h: Header,
         w: &mut Workspace,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<u32, Sw> {
         // GET DATA also uses P1/P2=3FFF. The object identifier is carried by
         // the 5C tag list, not by these parameter bytes.

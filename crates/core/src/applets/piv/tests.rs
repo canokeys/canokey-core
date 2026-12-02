@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::*;
-use crate::ports::*;
+use crate::platform_api::*;
 
 #[derive(Default)]
 struct Store {
@@ -38,6 +38,16 @@ impl Storage for Store {
 }
 struct CryptoBackend;
 impl Crypto for CryptoBackend {
+    canokey_platform_api::unsupported_crypto!(
+        p256_sign,
+        sha256,
+        aes256_cbc,
+        digest,
+        stream,
+        rewind_public,
+        aes192,
+        key_operation
+    );
     fn mac(&mut self, _: u8, _: &[u8], _: &[u8], _: &mut [u8; 64]) -> Result<(), CryptoError> {
         unreachable!()
     }
@@ -73,7 +83,7 @@ impl Memory for MemoryBackend {
 
 macro_rules! platform {
     ($store:expr) => {
-        Platform::<canokey_ports::BackendTypes<_, _, _, _>> {
+        Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
             storage: $store,
             crypto: &mut CryptoBackend,
             device: &mut DeviceBackend,

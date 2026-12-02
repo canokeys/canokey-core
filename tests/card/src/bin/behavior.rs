@@ -426,12 +426,10 @@ fn keymap() {
     #[cfg(feature = "pass")]
     {
         assert_eq!(
-            canokey_rust_core::runtime::config::keyboard_usage(&mut f.card.records, b'A').unwrap(),
+            canokey_core::runtime::config::keyboard_usage(&mut f.card.records, b'A').unwrap(),
             (0x40, 0x1d)
         );
-        assert!(
-            canokey_rust_core::runtime::config::keyboard_usage(&mut f.card.records, b'B').is_none()
-        );
+        assert!(canokey_core::runtime::config::keyboard_usage(&mut f.card.records, b'B').is_none());
     }
     f.reset();
     f.select(ADMIN_AID, Sw::SUCCESS);
@@ -443,7 +441,7 @@ fn keymap() {
     f.command(READ, 0, 0, &[], Some(1), Sw::REFERENCE_NOT_FOUND);
     #[cfg(feature = "pass")]
     assert_eq!(
-        canokey_rust_core::runtime::config::keyboard_usage(&mut f.card.records, b'A').unwrap(),
+        canokey_core::runtime::config::keyboard_usage(&mut f.card.records, b'A').unwrap(),
         (2, 4)
     );
     const TOUCH: u8 = 0x14;
@@ -683,7 +681,7 @@ fn response_cleanup() {
                 }
                 #[cfg(feature = "openpgp")]
                 {
-                    use canokey_ports::{Storage, canokey::Record};
+                    use canokey_platform_api::{Record, Storage};
                     let payload = (0..600).map(|i| (i * 7 + 1) as u8).collect::<Vec<_>>();
                     f.card
                         .records
@@ -722,7 +720,7 @@ fn main() {
     .into_iter()
     .filter(|&v| v)
     .count();
-    assert_eq!(canokey_rust_core::Core::applet_count() as usize, expected);
+    assert_eq!(canokey_core::Core::applet_count() as usize, expected);
     f.select(
         ADMIN_AID,
         if cfg!(feature = "admin") {

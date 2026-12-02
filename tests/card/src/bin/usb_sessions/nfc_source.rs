@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Source faults through production NFC dispatch, with one Provider per process.
 use super::*;
-use canokey_ports::{
+use canokey_ffi::entry::{Provider, Staging, nfc};
+use canokey_platform_api::{
     BackendTypes, Crypto, CryptoError, KeyMaterial, KeyOperation, Memory, MemoryBackend, Platform,
 };
-use canokey_rust_ffi::composition::{Provider, Staging, nfc};
 use std::cell::Cell;
 
 // Standard NFC FIDO SELECT and clientPIN getKeyAgreement, protocol1.
@@ -52,8 +52,17 @@ fn interrupt(at: Fault) {
 struct Fake;
 struct Stage;
 struct Erasure;
-struct Primitives(canokey_native_crypto::CryptoBackend);
+struct Primitives(canokey_crypto_backend::CryptoBackend);
 impl Crypto for Primitives {
+    canokey_platform_api::unsupported_crypto!(
+        p256_sign,
+        sha256,
+        aes256_cbc,
+        digest,
+        stream,
+        rewind_public,
+        aes192
+    );
     fn key_operation(
         &mut self,
         op: KeyOperation,
@@ -93,7 +102,7 @@ impl Provider for Fake {
     fn with_platform<T>(run: impl FnOnce(&mut Platform<'_, Self::Backends>) -> T) -> T {
         // Use an owned native adapter: no lifetime extension or Provider switch.
         transport::records(|storage| {
-            let mut crypto = Primitives(unsafe { canokey_native_crypto::CryptoBackend::new() });
+            let mut crypto = Primitives(unsafe { canokey_crypto_backend::CryptoBackend::new() });
             run(&mut Platform::new(
                 storage,
                 &mut crypto,
@@ -221,10 +230,10 @@ fn reset() -> u8 {
 pub(super) fn run() {
     hw(|h| h.masked = 0);
     transport::device_hooks(now, || true);
-    assert_eq!(unsafe { core::install::<Fake>() }, 0);
+    assert_eq!(unsafe { engine::install::<Fake>() }, 0);
     // Exercise the minimal staged case and the actual CanoKey request ceiling.
     // No product limit is enlarged to impersonate the vLEI 2048-byte profile.
-    for body_bytes in [291, canokey_rust_core::config::CTAP_MAX_REQUEST] {
+    for body_bytes in [291, canokey_core::config::CTAP_MAX_REQUEST] {
         run_length(body_bytes);
     }
 }

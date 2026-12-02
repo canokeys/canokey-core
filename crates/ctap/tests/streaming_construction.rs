@@ -10,7 +10,7 @@ use canokey_ctap::{
         reply::{self, Buffers, Construction, CredentialFields},
     },
 };
-use canokey_ports::{alg, mldsa};
+use canokey_platform_api::{alg, mldsa};
 use std::cell::RefCell;
 
 // Fixed WebAuthn header and the existing workspace capacities, in bytes.
@@ -99,7 +99,7 @@ impl Platform {
         }
     }
 }
-impl canokey_ctap::ports::Attestation for Platform {
+impl canokey_ctap::platform_api::Attestation for Platform {
     type Error = &'static str;
     fn key(&mut self, _: &mut [u8; HASH_BYTES]) -> Result<usize, Self::Error> {
         panic!("plan construction must not read an attestation key");
@@ -327,7 +327,7 @@ fn assertion_plans_preserve_seed_before_record_reuse_and_full_wire() {
                             framing.bytes[..physical]
                                 .copy_from_slice(&workspace.output[..physical]);
                             framing
-                                .stage(plan, &workspace.input, &canokey_ports::MemoryBackend)
+                                .stage(plan, &workspace.input, &canokey_platform_api::MemoryBackend)
                                 .unwrap();
                             assert_eq!(
                                 &framing.bytes[plan.prefix..plan.prefix + AUTH_BYTES],

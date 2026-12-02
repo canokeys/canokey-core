@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 extern crate std;
 use super::*;
-use crate::ports::*;
-use canokey_ports::{DigestOperation as Hash, StreamOperation as Op};
+use crate::platform_api::*;
+use canokey_platform_api::{DigestOperation as Hash, StreamOperation as Op};
 use std::{cell::RefCell, rc::Rc, vec, vec::Vec};
 
 type Trace = Rc<RefCell<Vec<&'static str>>>;
@@ -103,6 +103,7 @@ struct Primitives {
     opens: usize,
 }
 impl Crypto for Primitives {
+    canokey_platform_api::unsupported_crypto!(aes256_cbc, rewind_public, aes192);
     fn sha256(&mut self, _: &[u8], out: &mut [u8; 32]) -> Result<(), CryptoError> {
         out.fill(0x31);
         Ok(())
@@ -339,10 +340,10 @@ fn actual_registration_stages_before_signing_and_publishes_only_after_complete_c
                     opens: 0,
                 };
                 let mut device = DeviceFixture;
-                let memory = canokey_ports::default_memory();
+                let memory = canokey_platform_api::default_memory();
                 let mut workspace = SessionWorkspace::new();
                 let mut applet = super::super::Applet::new();
-                let mut platform = Platform::<canokey_ports::BackendTypes<_, _, _, _>> {
+                let mut platform = Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
                     storage: &mut disk,
                     crypto: &mut crypto,
                     device: &mut device,
@@ -440,10 +441,10 @@ fn abandoning_deferred_registration_discards_staging_and_seed_once() {
             opens: 0,
         };
         let mut device = DeviceFixture;
-        let memory = canokey_ports::default_memory();
+        let memory = canokey_platform_api::default_memory();
         let mut workspace = SessionWorkspace::new();
         let mut applet = super::super::Applet::new();
-        let mut platform = Platform::<canokey_ports::BackendTypes<_, _, _, _>> {
+        let mut platform = Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
             storage: &mut disk,
             crypto: &mut crypto,
             device: &mut device,

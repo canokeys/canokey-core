@@ -23,9 +23,9 @@ def main():
         profiles.append((f"usb/{enabled}", ("usb-device", *interfaces)))
     for native in (False, True):
         for name, features in profiles:
-            features = ("static-backend", *features, *(("native-platform",) if native else ()))
-            print(f"Testing {name}, native-platform={native}: {','.join(features)}", flush=True)
-            subprocess.run(["cargo", "test", "-p", "canokey-rust-ffi",
+            features = ("static-backend", *features, *(("callback-provider",) if native else ()))
+            print(f"Testing {name}, callback-provider={native}: {','.join(features)}", flush=True)
+            subprocess.run(["cargo", "test", "-p", "canokey-ffi",
                             "--no-default-features", "--features", ",".join(features),
                             "--target-dir", str(args.target_dir), "--lib"],
                            cwd=ROOT, check=True)

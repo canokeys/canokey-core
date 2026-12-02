@@ -118,7 +118,7 @@ fn blocked_and_invalid_records_cannot_commit() {
 #[cfg(any(feature = "admin", feature = "openpgp"))]
 mod records {
     use super::*;
-    use crate::ports::*;
+    use crate::platform_api::*;
     use core::cell::Cell;
     struct Store {
         value: [u8; 68],
@@ -186,6 +186,16 @@ mod records {
     }
     struct Primitives;
     impl Crypto for Primitives {
+        canokey_platform_api::unsupported_crypto!(
+            p256_sign,
+            sha256,
+            aes256_cbc,
+            digest,
+            stream,
+            rewind_public,
+            aes192,
+            key_operation
+        );
         fn mac(&mut self, _: u8, _: &[u8], _: &[u8], _: &mut [u8; 64]) -> Result<(), CryptoError> {
             unreachable!()
         }
@@ -222,7 +232,7 @@ mod records {
     }
     macro_rules! platform {
         ($store:expr,$memory:expr) => {
-            Platform::<canokey_ports::BackendTypes<_, _, _, _>> {
+            Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
                 storage: $store,
                 crypto: &mut Primitives,
                 device: &mut Board,

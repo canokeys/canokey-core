@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Direct Rust capability fakes for tests of the shared transport composition.
 use crate::storage::Records;
-use canokey_ports::{BackendTypes, Device, MemoryBackend, Platform};
-use canokey_rust_ffi::composition::{Provider, Staging};
+use canokey_ffi::entry::{Provider, Staging};
+use canokey_platform_api::{BackendTypes, Device, MemoryBackend, Platform};
 use std::cell::{Cell, RefCell};
 pub const SCRATCH_BYTES: usize = 48 * 64;
 thread_local! {
@@ -10,7 +10,7 @@ thread_local! {
     static NOW: Cell<fn() -> u32> = Cell::new(|| 0);
     static PROGRESS: Cell<fn() -> bool> = Cell::new(|| false);
     static TOUCH: Cell<fn() -> bool> = Cell::new(|| false);
-    static PRESENCE: RefCell<canokey_ports::Polling> = const { RefCell::new(canokey_ports::Polling::new()) };
+    static PRESENCE: RefCell<canokey_platform_api::Polling> = const { RefCell::new(canokey_platform_api::Polling::new()) };
     static SCRATCH: RefCell<Scratch> = const { RefCell::new(Scratch {
         bytes: [0; SCRATCH_BYTES], owner: 0, leases: 0, clears: 0,
     }) };
@@ -56,7 +56,7 @@ impl Device for Clock {
         #[cfg(feature = "transport-nfc")]
         {
             // Observe the facade's actual RF mode, as the product Device does.
-            unsafe { canokey_rust_ffi::composition::nfc::mode() != 0 }
+            unsafe { canokey_ffi::entry::nfc::mode() != 0 }
         }
         #[cfg(not(feature = "transport-nfc"))]
         false
@@ -64,24 +64,24 @@ impl Device for Clock {
     #[cfg(all(feature = "transport-nfc", feature = "ctap"))]
     fn take_nfc_up(&mut self) -> bool {
         // SAFETY: The card executable services the NFC facade on one thread.
-        unsafe { canokey_rust_ffi::composition::nfc::take_up() }
+        unsafe { canokey_ffi::entry::nfc::take_up() }
     }
     fn progress(&mut self) -> bool {
         PROGRESS.with(|f| f.get()())
     }
     fn keepalive(&mut self, waiting: bool) {
-        unsafe { canokey_rust_ffi::composition::hid::keepalive(waiting) }
+        unsafe { canokey_ffi::entry::hid::keepalive(waiting) }
     }
     fn led(&mut self, _: bool) {}
 }
 pub struct Fake;
 impl Provider for Fake {
     type Backends =
-        BackendTypes<Records, canokey_native_crypto::CryptoBackend, Clock, MemoryBackend>;
+        BackendTypes<Records, canokey_crypto_backend::CryptoBackend, Clock, MemoryBackend>;
     type Staging = Scratch;
     fn with_platform<T>(run: impl FnOnce(&mut Platform<'_, Self::Backends>) -> T) -> T {
         records(|storage| {
-            let mut crypto = unsafe { canokey_native_crypto::CryptoBackend::new() };
+            let mut crypto = unsafe { canokey_crypto_backend::CryptoBackend::new() };
             run(&mut Platform::new(
                 storage,
                 &mut crypto,

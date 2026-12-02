@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::*;
-use crate::ports::{Memory, Storage};
+use crate::platform_api::{Memory, Storage};
 
 struct Disk {
     bytes: [u8; FILE_SIZE],

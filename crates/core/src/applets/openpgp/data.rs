@@ -10,9 +10,9 @@ use super::{
     protocol::{AID, OpenPgp},
     repository::{self as repo, io},
 };
-use crate::ports::alg;
-use crate::{Platform, ports::Record};
-use canokey_ports::{Device as _, Storage as _};
+use crate::platform_api::alg;
+use crate::{Platform, platform_api::Record};
+use canokey_platform_api::{Device as _, Storage as _};
 use canokey_protocol::response::StatusWord as Sw;
 // Suffix of the OpenPGP application identifier (AID), before the device serial:
 // specification version 3.4, then CanoKey manufacturer ID 0xF1D0 (big-endian).
@@ -60,7 +60,7 @@ struct Metadata([Option<[u8; repo::META_LEN]>; key_role::COUNT]);
 impl Metadata {
     fn get(
         &mut self,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
         role: usize,
     ) -> Result<&[u8; repo::META_LEN], Sw> {
         if self.0[role].is_none() {
@@ -88,7 +88,7 @@ impl OpenPgp {
         &self,
         tag: u16,
         out: &mut [u8],
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<usize, Sw> {
         let mut s = [0; repo::STATE_LEN];
         if Self::needs_state(tag) {
@@ -121,7 +121,7 @@ impl OpenPgp {
         v: &mut Writer<'_>,
         s: &[u8; repo::STATE_LEN],
         metadata: &mut Metadata,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Sw> {
         if let Some((off, _)) = repo::field(tag) {
             return v.bytes(&s[off + 1..off + 1 + s[off] as usize]);
@@ -267,7 +267,7 @@ impl OpenPgp {
         &mut self,
         tag: u16,
         b: &[u8],
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Sw> {
         if matches!(tag, tag::ALGORITHM_SIG..=tag::ALGORITHM_AUT) {
             let r = role_of(tag, tag::ALGORITHM_SIG);

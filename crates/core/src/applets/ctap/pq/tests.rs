@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 extern crate std;
 use super::*;
-use crate::ports::*;
-use crate::ports::{DigestOperation as Hash, StreamOperation as Op};
+use crate::platform_api::*;
+use crate::platform_api::{DigestOperation as Hash, StreamOperation as Op};
 use sha2::{Digest, Sha256};
 use std::{
     cell::{Cell, RefCell},
@@ -41,6 +41,7 @@ impl Storage for Backend {
     }
 }
 impl Crypto for Backend {
+    canokey_platform_api::unsupported_crypto!(aes256_cbc, rewind_public, aes192, key_operation);
     fn mac(&mut self, _: u8, _: &[u8], _: &[u8], _: &mut [u8; 64]) -> Result<(), CryptoError> {
         unreachable!()
     }
@@ -159,7 +160,7 @@ fn platform<'a>(
     device: &'a mut Backend,
     memory: &'a Backend,
 ) -> Platform<'a> {
-    Platform::<canokey_ports::BackendTypes<_, _, _, _>> {
+    Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
         storage: storage,
         crypto: crypto,
         device: device,

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Independent usage-table oracle around the real PASS output + keyboard policy.
 extern crate std;
-use crate::{applets::pass::output::Output, ports::Memory, runtime::keyboard::Keyboard};
+use crate::{applets::pass::output::Output, platform_api::Memory, runtime::keyboard::Keyboard};
 use std::{vec, vec::Vec};
 struct Erase;
 impl Memory for Erase {

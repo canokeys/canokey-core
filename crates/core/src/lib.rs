@@ -9,9 +9,9 @@ pub(crate) mod release {
 }
 pub mod applets;
 pub mod config;
-pub mod ports;
+pub mod platform_api;
 pub mod runtime;
-pub use ports::Platform;
+pub use platform_api::Platform;
 pub use runtime::engine::{Core, Reply};
 
 #[cfg(any(feature = "admin", feature = "pass", feature = "oath"))]

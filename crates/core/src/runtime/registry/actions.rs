@@ -16,7 +16,7 @@ impl RegistryView<'_> {
         &mut self,
         h: Header,
         le: u32,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(u32, Sw), Sw> {
         let pass = pass_arg!(self);
         match self.admin.finish(

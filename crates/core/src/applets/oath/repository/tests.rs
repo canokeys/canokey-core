@@ -3,7 +3,7 @@ extern crate std;
 
 use super::*;
 use crate::applets::oath::credential::{Kind, Properties};
-use crate::ports::{Memory, Storage};
+use crate::platform_api::{Memory, Storage};
 use core::cell::Cell;
 use std::vec::Vec;
 

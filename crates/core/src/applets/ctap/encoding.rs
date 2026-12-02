@@ -4,7 +4,7 @@
 use super::resident;
 use super::wire::cose;
 use super::{credential, settings::Sm2};
-use crate::ports::alg;
+use crate::platform_api::alg;
 #[cfg(test)]
 use canokey_ctap::response::encoding::mldsa_public_header;
 use canokey_protocol::cbor::{EncodeError, Encoder};
@@ -36,7 +36,7 @@ pub(super) fn public_key(
     sm2: Sm2,
     public: &[u8],
 ) -> Result<(), EncodeError> {
-    if crate::ports::mldsa::parameters(algorithm).is_some() {
+    if crate::platform_api::mldsa::parameters(algorithm).is_some() {
         e.encoded(shared::mldsa_header(algorithm)?).bytes(public);
     } else if algorithm != alg::ED25519 {
         return shared::ec2(

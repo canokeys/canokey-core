@@ -85,7 +85,7 @@ fn failed_and_oversized_envelopes_keep_first_error_and_can_be_wiped() {
         parser.consume(b"\x04\x41x"); // Invalid auth length.
         parser.consume(&[0xff; super::super::MAX_REQUEST]);
         assert!(matches!(parser.finish(), Err(Status::InvalidParameter)));
-        parser.clear(&canokey_ports::default_memory());
+        parser.clear(&canokey_platform_api::default_memory());
         assert!(parser.fields.params.message.iter().all(|&b| b == 0));
         assert_eq!(parser.fields.params.auth, [0; 32]);
 

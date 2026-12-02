@@ -3,7 +3,7 @@
 extern crate std;
 use super::*;
 use crate::{
-    ports::{Crypto, CryptoError, Device, Memory, Record, Storage, StorageError},
+    platform_api::{Crypto, CryptoError, Device, Memory, Record, Storage, StorageError},
     runtime::workspace::SessionWorkspace,
 };
 use std::{vec, vec::Vec};
@@ -81,6 +81,16 @@ impl Storage for Stage {
 }
 struct NoCrypto;
 impl Crypto for NoCrypto {
+    canokey_platform_api::unsupported_crypto!(
+        p256_sign,
+        sha256,
+        aes256_cbc,
+        digest,
+        stream,
+        rewind_public,
+        aes192,
+        key_operation
+    );
     fn random(&mut self, _: &mut [u8]) -> Result<(), CryptoError> {
         panic!("staging must not request randomness")
     }
@@ -126,8 +136,8 @@ impl Fixture {
             device: NoTouch,
         }
     }
-    fn platform(&mut self) -> Platform<'_, impl crate::ports::Backends> {
-        Platform::<canokey_ports::BackendTypes<_, _, _, _>> {
+    fn platform(&mut self) -> Platform<'_, impl crate::platform_api::Backends> {
+        Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
             storage: &mut self.storage,
             crypto: &mut self.crypto,
             device: &mut self.device,

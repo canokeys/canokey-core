@@ -4,10 +4,10 @@
 use super::owners::OWNER_CTAP;
 use super::owners::{OWNER_INVALID, OWNER_NFC, OWNER_WEBUSB};
 #[cfg(any(feature = "ctap", feature = "pass"))]
-use crate::ports::Platform;
+use crate::platform_api::Platform;
 #[cfg(any(feature = "ctap", feature = "pass"))]
 use canokey_protocol::response::StatusWord as Sw;
-use canokey_transport_runtime::engine as common;
+use canokey_transport::engine as common;
 pub(super) use common::DEFAULT_APDU_LE;
 pub use common::{Dispatch, InputSource, Reply, Router};
 pub struct CanoKeyOwners;
@@ -60,7 +60,7 @@ impl Core {
         }
     }
     #[cfg(feature = "ctap")]
-    pub fn begin_ctap(&mut self, p: &mut Platform<'_, impl crate::ports::Backends>) {
+    pub fn begin_ctap(&mut self, p: &mut Platform<'_, impl crate::platform_api::Backends>) {
         // Admission has excluded pending APDU input/output and endpoint TX.
         // Keep card context separate from the temporary execution owner.
         if self.runtime.owner() != Some(OWNER_CTAP) {
@@ -73,7 +73,7 @@ impl Core {
     pub fn begin_hid_request(
         &mut self,
         message_length: Option<usize>,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) {
         self.runtime
             .router_mut()
@@ -86,7 +86,7 @@ impl Core {
     #[cfg(feature = "ctap")]
     pub fn finish_hid_request(
         &mut self,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> usize {
         self.runtime.router_mut().finish_hid_request(p)
     }
@@ -94,7 +94,7 @@ impl Core {
     pub fn execute_ctap(
         &mut self,
         command: Result<crate::applets::ctap::Command, crate::applets::ctap::Status>,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> usize {
         self.runtime.router_mut().execute_ctap(command, p)
     }
@@ -102,7 +102,7 @@ impl Core {
     pub fn execute_ctap_message(
         &mut self,
         command: crate::applets::ctap::message::Message,
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> usize {
         self.runtime.router_mut().execute_ctap_message(command, p)
     }
@@ -111,19 +111,22 @@ impl Core {
         &mut self,
         offset: usize,
         out: &mut [u8],
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Sw> {
         self.runtime.router_mut().read_ctap(offset, out, p)
     }
     #[cfg(feature = "ctap")]
-    pub fn discard_ctap_continuation(&mut self, p: &mut Platform<'_, impl crate::ports::Backends>) {
+    pub fn discard_ctap_continuation(
+        &mut self,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
+    ) {
         // An idle HID reset/INIT must never close another transport's backing.
         if self.runtime.owner() == Some(OWNER_CTAP) {
             self.runtime.router_mut().close_ctap(p);
         }
     }
     #[cfg(feature = "ctap")]
-    pub fn complete_ctap(&mut self, p: &mut Platform<'_, impl crate::ports::Backends>) {
+    pub fn complete_ctap(&mut self, p: &mut Platform<'_, impl crate::platform_api::Backends>) {
         self.runtime.router_mut().complete_ctap(p);
     }
     /// Serialized transport query after acknowledging the final HID report.
@@ -135,12 +138,12 @@ impl Core {
     pub fn continue_ctap_message(
         &mut self,
         bytes: &[u8],
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Option<usize> {
         self.runtime.router_mut().continue_ctap_message(bytes, p)
     }
     #[cfg(feature = "ctap")]
-    pub fn close_ctap(&mut self, p: &mut Platform<'_, impl crate::ports::Backends>) {
+    pub fn close_ctap(&mut self, p: &mut Platform<'_, impl crate::platform_api::Backends>) {
         self.runtime.router_mut().close_ctap(p);
     }
     pub const fn applet_count() -> u8 {
@@ -156,7 +159,7 @@ impl Core {
         &self,
         index: u8,
         out: &mut [u8],
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<usize, Sw> {
         self.runtime.router().touch(index, out, p)
     }
@@ -166,7 +169,7 @@ impl Core {
         index: u8,
         input: &[u8],
         out: &mut [u8; 20],
-        p: &mut Platform<'_, impl crate::ports::Backends>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Sw> {
         self.runtime.router().challenge(index, input, out, p)
     }

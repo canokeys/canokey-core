@@ -2,7 +2,7 @@
 //! Exercise the product parser, including commands intentionally absent in vLEI.
 #![cfg(feature = "ctap")]
 
-use canokey_rust_core::applets::ctap::{Command, Request, Status};
+use canokey_core::applets::ctap::{Command, Request, Status};
 
 // CTAP 2.3 section 6 command bytes, plus the supported CTAP 2.1 preview alias.
 const PRODUCT_COMMANDS: &[u8] = &[

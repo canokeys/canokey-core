@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Attestation material admission and explicit certificate staging; no authority or key generation.
-use crate::ports::Attestation;
+use crate::platform_api::Attestation;
 
 pub const PRIVATE_KEY_BYTES: usize = 32;
 
@@ -106,7 +106,7 @@ impl Certificate {
     pub fn active(&self) -> bool {
         self.active
     }
-    pub fn begin<S: crate::ports::CertificateStage>(
+    pub fn begin<S: crate::platform_api::CertificateStage>(
         &mut self,
         stage: &mut S,
     ) -> Result<(), StageError<S::Error>> {
@@ -114,7 +114,7 @@ impl Certificate {
         self.active = true;
         Ok(())
     }
-    pub fn append<S: crate::ports::CertificateStage>(
+    pub fn append<S: crate::platform_api::CertificateStage>(
         &mut self,
         used: &mut usize,
         bytes: &[u8],
@@ -129,7 +129,7 @@ impl Certificate {
             .ok_or(StageError::Length)?;
         stage.append(bytes).map_err(StageError::Source)
     }
-    pub fn commit<S: crate::ports::CertificateStage>(
+    pub fn commit<S: crate::platform_api::CertificateStage>(
         &mut self,
         stage: &mut S,
     ) -> Result<(), StageError<S::Error>> {
@@ -140,7 +140,7 @@ impl Certificate {
         self.active = false;
         Ok(())
     }
-    pub fn abort<S: crate::ports::CertificateStage>(&mut self, stage: &mut S) {
+    pub fn abort<S: crate::platform_api::CertificateStage>(&mut self, stage: &mut S) {
         if self.active {
             stage.abort();
             self.active = false;

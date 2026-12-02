@@ -4,19 +4,19 @@ use super::{
     Status,
     crypto::{equal, mac},
 };
-use crate::ports::{KeyMaterial, Platform, Record, StorageError, alg};
-use canokey_ports::{Crypto as _, Memory as _, Storage as _};
+use crate::platform_api::{KeyMaterial, Platform, Record, StorageError, alg};
+use canokey_platform_api::{Crypto as _, Memory as _, Storage as _};
 
 use canokey_ctap::credential::{self as shared, ExtensionDomain, HandleDomain, Scheme};
 pub(super) use canokey_ctap::credential::{CRED_PROTECT_MASK, ID_BYTES, Id, THIRD_PARTY_PAYMENT};
 
 // The native primitive accepts contiguous input. Lend the original bounded
 // transcript buffer; no root/key or transcript borrow survives a MAC call.
-struct CredentialMac<'a, 'p, B: crate::ports::Backends> {
+struct CredentialMac<'a, 'p, B: crate::platform_api::Backends> {
     message: &'a mut [u8],
     platform: &'a mut Platform<'p, B>,
 }
-impl<B: crate::ports::Backends> shared::Mac for CredentialMac<'_, '_, B> {
+impl<B: crate::platform_api::Backends> shared::Mac for CredentialMac<'_, '_, B> {
     type Error = Status;
     fn hmac_sha256(
         &mut self,
@@ -31,7 +31,7 @@ impl<B: crate::ports::Backends> shared::Mac for CredentialMac<'_, '_, B> {
 
 fn master(
     create: bool,
-    p: &mut Platform<'_, impl crate::ports::Backends>,
+    p: &mut Platform<'_, impl crate::platform_api::Backends>,
 ) -> Result<[u8; 32], Status> {
     let mut key = [0; 32];
     let result = match p.storage.load(Record::CtapMaster, &mut key) {
@@ -78,7 +78,7 @@ fn derive(
     sm2: super::settings::Sm2,
     domain: HandleDomain,
     out: &mut [u8; shared::KEY_BYTES],
-    p: &mut Platform<'_, impl crate::ports::Backends>,
+    p: &mut Platform<'_, impl crate::platform_api::Backends>,
 ) -> Result<(), Status> {
     let mut message = [0x00; shared::HANDLE_TRANSCRIPT_MAX_BYTES];
     let settings = sm2.encode();
@@ -103,7 +103,7 @@ pub(super) fn create(
     sm2: super::settings::Sm2,
     rp: &[u8; 32],
     key: &mut KeyMaterial,
-    p: &mut Platform<'_, impl crate::ports::Backends>,
+    p: &mut Platform<'_, impl crate::platform_api::Backends>,
 ) -> Result<Id, Status> {
     let mut master = master(true, p)?;
     let result = (|| {
@@ -132,7 +132,7 @@ pub(super) fn create(
     result
 }
 
-struct CreateCredential<'a, 'p, B: crate::ports::Backends> {
+struct CreateCredential<'a, 'p, B: crate::platform_api::Backends> {
     master: &'a [u8; shared::KEY_BYTES],
     rp: &'a [u8; shared::RP_HASH_BYTES],
     sm2: super::settings::Sm2,
@@ -140,7 +140,7 @@ struct CreateCredential<'a, 'p, B: crate::ports::Backends> {
     key: &'a mut KeyMaterial,
     platform: &'a mut Platform<'p, B>,
 }
-impl<B: crate::ports::Backends> shared::Creation for CreateCredential<'_, '_, B> {
+impl<B: crate::platform_api::Backends> shared::Creation for CreateCredential<'_, '_, B> {
     type Error = Status;
     type Credential = Id;
     fn random_nonce(&mut self, nonce: &mut [u8]) -> Result<(), Status> {
@@ -192,7 +192,7 @@ impl<B: crate::ports::Backends> shared::Creation for CreateCredential<'_, '_, B>
         .then_some(*id)
     }
 }
-struct OpenCredential<'a, 'p, B: crate::ports::Backends> {
+struct OpenCredential<'a, 'p, B: crate::platform_api::Backends> {
     master: &'a [u8; shared::KEY_BYTES],
     rp: &'a [u8; shared::RP_HASH_BYTES],
     sm2: super::settings::Sm2,
@@ -201,7 +201,7 @@ struct OpenCredential<'a, 'p, B: crate::ports::Backends> {
     key: &'a mut KeyMaterial,
     platform: &'a mut Platform<'p, B>,
 }
-impl<B: crate::ports::Backends> shared::Opening for OpenCredential<'_, '_, B> {
+impl<B: crate::platform_api::Backends> shared::Opening for OpenCredential<'_, '_, B> {
     type Error = Status;
     type Credential = u8;
     fn tag(&mut self, id: &Id) -> Result<[u8; shared::KEY_BYTES], Status> {
@@ -261,7 +261,7 @@ pub(super) fn open(
     sm2: super::settings::Sm2,
     rp: &[u8; 32],
     key: &mut KeyMaterial,
-    p: &mut Platform<'_, impl crate::ports::Backends>,
+    p: &mut Platform<'_, impl crate::platform_api::Backends>,
 ) -> Result<u8, Status> {
     open_handle(id, sm2, rp, key, false, p)
 }
@@ -271,7 +271,7 @@ pub(super) fn select(
     sm2: super::settings::Sm2,
     rp: &[u8; 32],
     key: &mut KeyMaterial,
-    p: &mut Platform<'_, impl crate::ports::Backends>,
+    p: &mut Platform<'_, impl crate::platform_api::Backends>,
 ) -> Result<(), Status> {
     open_handle(id, sm2, rp, key, true, p).map(|_| ())
 }
@@ -282,7 +282,7 @@ fn open_handle(
     rp: &[u8; 32],
     key: &mut KeyMaterial,
     selecting: bool,
-    p: &mut Platform<'_, impl crate::ports::Backends>,
+    p: &mut Platform<'_, impl crate::platform_api::Backends>,
 ) -> Result<u8, Status> {
     let result = (|| {
         let scheme = Scheme::decode(id[shared::ALGORITHM_OFFSET]).ok_or(Status::NoCredentials)?;
@@ -311,7 +311,7 @@ fn open_handle(
 }
 
 pub(super) fn counter(
-    p: &mut Platform<'_, impl crate::ports::Backends>,
+    p: &mut Platform<'_, impl crate::platform_api::Backends>,
 ) -> Result<[u8; 4], Status> {
     let mut bytes = [0; 4];
     match p.storage.load(Record::CtapCounter, &mut bytes) {
@@ -338,7 +338,7 @@ pub(super) fn extension_key(
     id: &Id,
     rp: &[u8; 32],
     out: &mut [u8; 32],
-    p: &mut Platform<'_, impl crate::ports::Backends>,
+    p: &mut Platform<'_, impl crate::platform_api::Backends>,
 ) -> Result<(), Status> {
     let mut master = master(false, p)?;
     let mut message = [0x00; shared::EXTENSION_TRANSCRIPT_BYTES];
@@ -361,7 +361,7 @@ pub(super) fn large_blob_key(
     id: &Id,
     rp: &[u8; 32],
     out: &mut [u8; 32],
-    p: &mut Platform<'_, impl crate::ports::Backends>,
+    p: &mut Platform<'_, impl crate::platform_api::Backends>,
 ) -> Result<(), Status> {
     extension_key(ExtensionDomain::LargeBlobKey, id, rp, out, p)
 }
@@ -407,7 +407,7 @@ pub(super) fn classic_public_length(algorithm: u8) -> usize {
 pub(super) fn public_length(algorithm: u8) -> usize {
     if algorithm == alg::ED25519 {
         ED25519_PUBLIC_BYTES
-    } else if let Some(params) = crate::ports::mldsa::parameters(algorithm) {
+    } else if let Some(params) = crate::platform_api::mldsa::parameters(algorithm) {
         params.public_bytes
     } else {
         EC2_PUBLIC_BYTES
