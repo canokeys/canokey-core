@@ -832,38 +832,21 @@ static int __attribute__((noinline)) piv_mldsa_install_pending_key(piv_mldsa_str
   return 0;
 }
 
-static SHA3_CTX_T *piv_mldsa_public_hash(piv_mldsa_stream_state_t *state) {
-  return (SHA3_CTX_T *)(void *)(state->stage + sizeof(state->stage) - sizeof(SHA3_CTX_T));
-}
-
 static int piv_mldsa_fill_public_stage(piv_mldsa_stream_state_t *state) {
-  const bool first_stage = state->crypto.keygen.phase == 0;
-  state->stage_len = 0;
+  _Static_assert(MLDSA_STREAM_STAGE_BYTES >= MLDSA_PK_BYTES, "PIV retains the full public key in its stage");
+  if (ml_dsa_65_keygen(state->stage, NULL, state->install_pending ? state->tr : NULL, state->seed) < 0)
+    return -1;
   state->stage_off = 0;
-  if (first_stage)
-    memcpy(state->crypto.keygen.seed, state->seed, sizeof(state->crypto.keygen.seed));
-  const int ret = ml_dsa_65_keygen_streaming(state->stage, sizeof(state->stage), &state->crypto.keygen, NULL);
-  if (ret <= 0) return -1;
-  state->stage_len = (size_t)ret;
-
-  if (state->install_pending) {
-    SHA3_CTX_T *public_hash = piv_mldsa_public_hash(state);
-    if (first_stage) shake256_init(public_hash);
-    shake_update(public_hash, state->stage, state->stage_len);
-    if (state->crypto.keygen.phase == 0) {
-      shake_finalize(public_hash);
-      shake_squeeze(public_hash, state->tr, sizeof(state->tr));
-    }
-  }
+  state->stage_len = MLDSA_PK_BYTES;
   return 0;
 }
 
 static int piv_mldsa_fill_signature_stage(piv_mldsa_stream_state_t *state) {
   state->stage_len = 0;
   state->stage_off = 0;
-  if (state->crypto.sign.phase == 0)
-    memcpy(state->crypto.sign.seed, state->seed, sizeof(state->crypto.sign.seed));
-  const int ret = ml_dsa_65_sign_seed_mu_streaming(state->stage, sizeof(state->stage), &state->crypto.sign, state->mu);
+  if (state->sign.phase == 0)
+    memcpy(state->sign.seed, state->seed, sizeof(state->sign.seed));
+  const int ret = ml_dsa_65_sign_seed_mu_streaming(state->stage, sizeof(state->stage), &state->sign, state->mu);
   if (ret <= 0) return -1;
   state->stage_len = (size_t)ret;
   return 0;
@@ -875,8 +858,8 @@ static int piv_mldsa_stream_read_generated(piv_mldsa_stream_state_t *state, uint
 
   while (copied < max_len && state->kind != PIV_MLDSA_STREAM_NONE) {
     if (state->stage_off == state->stage_len) {
-      if ((state->kind == PIV_MLDSA_STREAM_PK && state->crypto.keygen.phase == 0 && state->stage_len != 0) ||
-          (state->kind == PIV_MLDSA_STREAM_SIG && state->crypto.sign.phase == 0 && state->stage_len != 0)) {
+      if ((state->kind == PIV_MLDSA_STREAM_PK && state->stage_len != 0) ||
+          (state->kind == PIV_MLDSA_STREAM_SIG && state->sign.phase == 0 && state->stage_len != 0)) {
         state->kind = PIV_MLDSA_STREAM_NONE;
         break;
       }
@@ -927,10 +910,8 @@ static int piv_mldsa_stream_read(void *ctx, uint32_t offset, uint8_t *out, uint1
 
 static void piv_mldsa_stream_close(void *ctx) {
   piv_mldsa_stream_state_t *state = (piv_mldsa_stream_state_t *)ctx;
-  if (state->kind == PIV_MLDSA_STREAM_PK)
-    ml_dsa_65_keygen_streaming_abort(&state->crypto.keygen);
-  else if (state->kind == PIV_MLDSA_STREAM_SIG)
-    ml_dsa_65_sign_streaming_abort(&state->crypto.sign);
+  if (state->kind == PIV_MLDSA_STREAM_SIG)
+    ml_dsa_65_sign_streaming_abort(&state->sign);
   memzero(state, sizeof(*state));
 }
 
@@ -1305,20 +1286,30 @@ static int piv_set_public_key_response(ck_key_t *key, const uint8_t *prefix, uin
   return 0;
 }
 
-int piv_security_status_check(uint8_t id __attribute__((unused)), const key_meta_t *meta) {
-  switch (meta->pin_policy) {
-  case PIN_POLICY_NEVER:
-    break;
-  default:
-  case PIN_POLICY_ONCE:
-    if (pin.is_validated == 0) return 1;
-    break;
-  case PIN_POLICY_ALWAYS:
-    if (pin.is_validated == 0 || pin_is_consumed) return 1;
-    break;
+static uint16_t piv_check_private_pin(uint8_t policy) {
+#ifndef FUZZ
+  if (policy != PIN_POLICY_NEVER &&
+      (!pin.is_validated || (policy == PIN_POLICY_ALWAYS && pin_is_consumed)))
+    return SW_SECURITY_STATUS_NOT_SATISFIED;
+#else
+  (void)policy;
+#endif
+  return SW_NO_ERROR;
+}
+
+static uint16_t piv_authorize_private(uint8_t pin_policy_value, uint8_t touch_policy) {
+  uint16_t sw = piv_check_private_pin(pin_policy_value);
+  if (sw != SW_NO_ERROR) return sw;
+  if (touch_policy == TOUCH_POLICY_CACHED || touch_policy == TOUCH_POLICY_ALWAYS) {
+    sw = piv_touch(touch_policy == TOUCH_POLICY_CACHED);
+    if (sw != SW_NO_ERROR) return sw;
+    sw = piv_check_private_pin(pin_policy_value);
+    if (sw != SW_NO_ERROR) return sw;
   }
+#ifndef FUZZ
   pin_is_consumed = 1;
-  return 0;
+#endif
+  return SW_NO_ERROR;
 }
 
 static int piv_ga_stream_begin(uint8_t p2, uint8_t mode) {
@@ -1333,16 +1324,13 @@ static int piv_ga_stream_begin(uint8_t p2, uint8_t mode) {
     return SW_WRONG_P1P2;
 
   authenticate_reset();
-#ifndef FUZZ
-  if (piv_security_status_check(p2, &key.meta) != 0) return SW_SECURITY_STATUS_NOT_SATISFIED;
-#endif
-  if (key.meta.touch_policy == TOUCH_POLICY_CACHED || key.meta.touch_policy == TOUCH_POLICY_ALWAYS) {
-    const uint16_t touch_sw = piv_touch(key.meta.touch_policy == TOUCH_POLICY_CACHED);
-    if (touch_sw != SW_NO_ERROR) return touch_sw;
-  }
+  const uint16_t pin_sw = piv_check_private_pin(key.meta.pin_policy);
+  if (pin_sw != SW_NO_ERROR) return pin_sw;
 
   if (ck_read_key(key_path, &key) < 0) return -1;
   memzero(&piv_ga_stream_state, sizeof(piv_ga_stream_state));
+  piv_ga_stream_state.pin_policy = key.meta.pin_policy;
+  piv_ga_stream_state.touch_policy = key.meta.touch_policy;
   if (mode == PIV_AUTH_MODE_MLDSA) {
     static const uint8_t empty_context_header[] = {0x00, 0x00};
     shake256_init(&piv_ga_stream_state.crypto.mldsa);
@@ -1731,11 +1719,8 @@ __attribute__((noinline)) static int piv_general_authenticate_mlkem_dispatch(
       pos[IDX_RESPONSE] == 0 || len[IDX_RESPONSE] != 0)
     EXCEPT(SW_WRONG_DATA);
   authenticate_reset();
-#ifndef FUZZ
-  if (piv_security_status_check(P2, meta) != 0) EXCEPT(SW_SECURITY_STATUS_NOT_SATISFIED);
-#endif
-  if (meta->touch_policy == TOUCH_POLICY_CACHED || meta->touch_policy == TOUCH_POLICY_ALWAYS)
-    PIV_TOUCH(meta->touch_policy == TOUCH_POLICY_CACHED);
+  const uint16_t private_sw = piv_authorize_private(meta->pin_policy, meta->touch_policy);
+  if (private_sw != SW_NO_ERROR) EXCEPT(private_sw);
 
   uint8_t *ciphertext = piv_mlkem_scratch.decaps.ciphertext;
   if (read(ctx, pos[IDX_CHALLENGE], ciphertext, MLKEM768_CIPHERTEXT_BYTES) != MLKEM768_CIPHERTEXT_BYTES) {
@@ -1830,11 +1815,8 @@ __attribute__((noinline)) static int piv_general_authenticate_sm2_dispatch(
     if (piv_sm2_agreement_active && piv_sm2_agreement.key_path[0] != '\0') EXCEPT(SW_CONDITIONS_NOT_SATISFIED);
     piv_sm2_agreement_reset();
     authenticate_reset();
-#ifndef FUZZ
-    if (piv_security_status_check(P2, meta) != 0) EXCEPT(SW_SECURITY_STATUS_NOT_SATISFIED);
-#endif
-    if (meta->touch_policy == TOUCH_POLICY_CACHED || meta->touch_policy == TOUCH_POLICY_ALWAYS)
-      PIV_TOUCH(meta->touch_policy == TOUCH_POLICY_CACHED);
+    const uint16_t private_sw = piv_authorize_private(meta->pin_policy, meta->touch_policy);
+    if (private_sw != SW_NO_ERROR) EXCEPT(private_sw);
 
     piv_sm2_agreement_state_t *st = &piv_sm2_agreement;
     memset(st, 0, sizeof(*st));
@@ -1900,11 +1882,8 @@ __attribute__((noinline)) static int piv_general_authenticate_sm2_dispatch(
     DBG_MSG("SM2 key agreement, responder\n");
 
   authenticate_reset();
-#ifndef FUZZ
-  if (piv_security_status_check(P2, meta) != 0) EXCEPT(SW_SECURITY_STATUS_NOT_SATISFIED);
-#endif
-  if (meta->touch_policy == TOUCH_POLICY_CACHED || meta->touch_policy == TOUCH_POLICY_ALWAYS)
-    PIV_TOUCH(meta->touch_policy == TOUCH_POLICY_CACHED);
+  const uint16_t private_sw = piv_authorize_private(meta->pin_policy, meta->touch_policy);
+  if (private_sw != SW_NO_ERROR) EXCEPT(private_sw);
 
   uint8_t own_id[1 + PIV_SM2_ID_MAX_LENGTH];
   uint8_t peer_id_buf[1 + PIV_SM2_ID_MAX_LENGTH];
@@ -2043,8 +2022,9 @@ __attribute__((noinline)) static int piv_general_authenticate_dispatch_classic(
     EXCEPT(SW_WRONG_P1P2);
   }
 
-  // User presence test
-  if (key.meta.touch_policy == TOUCH_POLICY_CACHED || key.meta.touch_policy == TOUCH_POLICY_ALWAYS)
+  // Preserve the management key's touch policy for external and mutual authentication.
+  if (P2 == 0x9B &&
+      (key.meta.touch_policy == TOUCH_POLICY_CACHED || key.meta.touch_policy == TOUCH_POLICY_ALWAYS))
     PIV_TOUCH(key.meta.touch_policy == TOUCH_POLICY_CACHED);
 
   //
@@ -2064,10 +2044,6 @@ __attribute__((noinline)) static int piv_general_authenticate_dispatch_classic(
       len[IDX_RESPONSE] == 0) {
     DBG_MSG("Case 1\n");
     authenticate_reset();
-#ifndef FUZZ
-    if (piv_security_status_check(P2, &key.meta) != 0) EXCEPT(SW_SECURITY_STATUS_NOT_SATISFIED);
-#endif
-
     // SM2 signs e = SM3(Z||M), which is always a 32-byte SM3 output. Unlike
     // the generic short-Weierstrass path below, a shorter challenge is
     // rejected instead of left-padded (breaking change for SM2 only).
@@ -2083,6 +2059,11 @@ __attribute__((noinline)) static int piv_general_authenticate_dispatch_classic(
     }
 
     if (len[IDX_CHALLENGE] > sizeof(piv_crypto_buffer)) EXCEPT(SW_WRONG_LENGTH);
+    if (!IS_RSA(key.meta.type) && !IS_SHORT_WEIERSTRASS(key.meta.type) && key.meta.type != ED25519)
+      EXCEPT(SW_WRONG_DATA);
+
+    const uint16_t private_sw = piv_authorize_private(key.meta.pin_policy, key.meta.touch_policy);
+    if (private_sw != SW_NO_ERROR) EXCEPT(private_sw);
     if (read(ctx, pos[IDX_CHALLENGE], piv_crypto_buffer, len[IDX_CHALLENGE]) != len[IDX_CHALLENGE]) return -1;
 
     if (ck_read_key(key_path, &key) < 0) return -1;
@@ -2273,17 +2254,16 @@ __attribute__((noinline)) static int piv_general_authenticate_dispatch_classic(
   else if (pos[IDX_RESPONSE] > 0 && len[IDX_RESPONSE] == 0 && pos[IDX_EXP] > 0 && len[IDX_EXP] > 0) {
     DBG_MSG("Case 6\n");
     authenticate_reset();
-#ifndef FUZZ
-    if (piv_security_status_check(P2, &key.meta) != 0) EXCEPT(SW_SECURITY_STATUS_NOT_SATISFIED);
-#endif
-
     if (len[IDX_EXP] != PUBLIC_KEY_LENGTH[key.meta.type] + (IS_SHORT_WEIERSTRASS(key.meta.type) ? 1 : 0)) {
       DBG_MSG("Incorrect data length\n");
       EXCEPT(SW_WRONG_DATA);
     }
-    if (len[IDX_EXP] > sizeof(piv_crypto_buffer) ||
-        read(ctx, pos[IDX_EXP], piv_crypto_buffer, len[IDX_EXP]) != len[IDX_EXP])
-      return -1;
+    if (!IS_SHORT_WEIERSTRASS(key.meta.type) && key.meta.type != X25519) EXCEPT(SW_WRONG_DATA);
+    if (len[IDX_EXP] > sizeof(piv_crypto_buffer)) return -1;
+
+    const uint16_t private_sw = piv_authorize_private(key.meta.pin_policy, key.meta.touch_policy);
+    if (private_sw != SW_NO_ERROR) EXCEPT(private_sw);
+    if (read(ctx, pos[IDX_EXP], piv_crypto_buffer, len[IDX_EXP]) != len[IDX_EXP]) return -1;
     if (ck_read_key(key_path, &key) < 0) return -1;
     DBG_KEY_META(&key.meta);
 
@@ -2371,6 +2351,12 @@ static int piv_general_authenticate_stream(const CAPDU *capdu, RAPDU *rapdu, uin
     EXCEPT(parse_sw);
   }
   if (!final) return 0;
+
+  const uint16_t private_sw = piv_authorize_private(piv_ga_stream_state.pin_policy, piv_ga_stream_state.touch_policy);
+  if (private_sw != SW_NO_ERROR) {
+    piv_auth_reset();
+    EXCEPT(private_sw);
+  }
 
   if (piv_auth_mode == PIV_AUTH_MODE_ED25519_RANDOMIZED) {
     uint8_t signature[SIGNATURE_LENGTH[ED25519]];

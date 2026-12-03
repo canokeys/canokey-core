@@ -164,14 +164,12 @@ _Static_assert(sizeof(CTAP_const_stream_state) <= APPLET_SHARED_BUFFER_LENGTH,
 typedef enum {
   CTAP_RESPONSE_STREAM_SEG_MEM,
   CTAP_RESPONSE_STREAM_SEG_FILE,
-  CTAP_RESPONSE_STREAM_SEG_MLDSA,
 } CTAP_response_stream_segment_kind;
 
 typedef struct {
   CTAP_response_stream_segment_kind kind;
   const uint8_t *buf;
   const char *path;
-  CTAP_mldsa_stream_state *mldsa;
   size_t file_off;
   size_t len;
   size_t off;
@@ -791,40 +789,21 @@ static uint8_t *ctap_mldsa_stream_stage(CTAP_mldsa_stream_state *state) {
   return state->storage_kind == CTAP_MLDSA_STREAM_SIG ? state->storage.sig.workspace.stage : state->storage.pk.stage;
 }
 
-static size_t ctap_mldsa_stream_stage_capacity(const CTAP_mldsa_stream_state *state) {
-  return state->storage_kind == CTAP_MLDSA_STREAM_SIG ? sizeof(state->storage.sig.workspace.stage)
-                                                       : sizeof(state->storage.pk.stage);
-}
-
 static void ctap_mldsa_stream_abort(CTAP_mldsa_stream_state *state) {
-  if (state->storage_kind == CTAP_MLDSA_STREAM_PK)
-    ml_dsa_65_keygen_streaming_abort(&state->storage.pk.keygen);
-  else if (state->storage_kind == CTAP_MLDSA_STREAM_SIG)
-    ml_dsa_65_sign_streaming_abort(&state->storage.sig.sign);
+  if (state->storage_kind == CTAP_MLDSA_STREAM_SIG) ml_dsa_65_sign_streaming_abort(&state->storage.sig.sign);
 }
 
-static int ctap_mldsa_stream_fill_stage(CTAP_mldsa_stream_state *state) {
-  int ret;
-  uint8_t *stage = ctap_mldsa_stream_stage(state);
-  const size_t stage_capacity = ctap_mldsa_stream_stage_capacity(state);
-  state->stage_len = 0;
-  state->stage_off = 0;
-  if (state->kind == CTAP_MLDSA_STREAM_PK) {
-    if (state->storage.pk.keygen.phase == 0)
-      memcpy(state->storage.pk.keygen.seed, state->storage.pk.seed, PRI_KEY_SIZE);
-    ret = ml_dsa_65_keygen_streaming(stage, stage_capacity, &state->storage.pk.keygen, NULL);
-  } else if (state->kind == CTAP_MLDSA_STREAM_SIG) {
-    if (state->storage.sig.sign.phase == 0)
-      memcpy(state->storage.sig.sign.seed, state->storage.sig.workspace.input.seed, PRI_KEY_SIZE);
-    ret = ml_dsa_65_sign_seed_streaming(stage, stage_capacity, &state->storage.sig.sign,
+static int ctap_mldsa_stream_fill_signature(CTAP_mldsa_stream_state *state) {
+  if (state->storage.sig.sign.phase == 0)
+    memcpy(state->storage.sig.sign.seed, state->storage.sig.workspace.input.seed, PRI_KEY_SIZE);
+  int ret = ml_dsa_65_sign_seed_streaming(state->storage.sig.workspace.stage,
+                                        sizeof(state->storage.sig.workspace.stage), &state->storage.sig.sign,
                                         state->storage.sig.workspace.input.msg,
                                         state->storage.sig.workspace.input.msg_len, NULL, 0,
                                         state->storage.sig.workspace.input.tr);
-  } else {
-    return -1;
-  }
-  if (ret < 0) return -1;
+  if (ret <= 0) return -1;
   state->stage_len = (uint16_t)ret;
+  state->stage_off = 0;
   return 0;
 }
 
@@ -835,13 +814,11 @@ static int ctap_mldsa_stream_read_generated(CTAP_mldsa_stream_state *state, uint
 
   while (copied < max_len && state->kind != CTAP_MLDSA_STREAM_NONE) {
     if (state->stage_off == state->stage_len) {
-      if ((state->kind == CTAP_MLDSA_STREAM_PK && state->storage.pk.keygen.phase == 0 && state->stage_len != 0) ||
-          (state->kind == CTAP_MLDSA_STREAM_SIG && state->storage.sig.sign.phase == 0 && state->stage_len != 0)) {
+      if (state->kind == CTAP_MLDSA_STREAM_PK || (state->storage.sig.sign.phase == 0 && state->stage_len != 0)) {
         state->kind = CTAP_MLDSA_STREAM_NONE;
         break;
       }
-      if (ctap_mldsa_stream_fill_stage(state) < 0) return -1;
-      if (state->stage_len == 0) return -1;
+      if (ctap_mldsa_stream_fill_signature(state) < 0) return -1;
     }
 
     size_t n = MIN(state->stage_len - state->stage_off, max_len - copied);
@@ -904,30 +881,13 @@ static void ctap_mldsa_apdu_stream_close(void *ctx) {
   memzero(state, sizeof(*state));
 }
 
-static int ctap_mldsa65_tr_from_seed(const uint8_t seed[PRI_KEY_SIZE], uint8_t tr[MLDSA_TRBYTES], uint8_t *scratch,
-                                     size_t scratch_len) {
-  mldsa_keygen_state_t st = {0};
-  int ret;
-  if (!scratch || scratch_len == 0) return -1;
-  memcpy(st.seed, seed, PRI_KEY_SIZE);
-  ret = ml_dsa_65_keygen_streaming(scratch, scratch_len, &st, tr);
-  if (ret < 0) return -1;
-  while (st.phase != 0) {
-    ret = ml_dsa_65_keygen_streaming(scratch, scratch_len, &st, NULL);
-    if (ret < 0) return -1;
-  }
-  return 0;
-}
-
 static int ctap_response_stream_add_segment(CTAP_response_stream_segment_kind kind, const uint8_t *buf,
-                                            const char *path, CTAP_mldsa_stream_state *mldsa, size_t file_off,
-                                            size_t len) {
+                                            const char *path, size_t file_off, size_t len) {
   if (response_stream_state.segment_count >= CTAP_RESPONSE_STREAM_MAX_SEGMENTS) return -1;
   CTAP_response_stream_segment *segment = &response_stream_segments[response_stream_state.segment_count++];
   segment->kind = kind;
   segment->buf = buf;
   segment->path = path;
-  segment->mldsa = mldsa;
   segment->file_off = file_off;
   segment->len = len;
   segment->off = 0;
@@ -938,16 +898,12 @@ static int ctap_response_stream_add_segment(CTAP_response_stream_segment_kind ki
 
 static int ctap_response_stream_add_mem(const uint8_t *buf, size_t len) {
   if (len == 0) return 0;
-  return ctap_response_stream_add_segment(CTAP_RESPONSE_STREAM_SEG_MEM, buf, NULL, NULL, 0, len);
+  return ctap_response_stream_add_segment(CTAP_RESPONSE_STREAM_SEG_MEM, buf, NULL, 0, len);
 }
 
 static int ctap_response_stream_add_file(const char *path, size_t file_off, size_t len) {
   if (len == 0) return 0;
-  return ctap_response_stream_add_segment(CTAP_RESPONSE_STREAM_SEG_FILE, NULL, path, NULL, file_off, len);
-}
-
-static int ctap_response_stream_add_mldsa(CTAP_mldsa_stream_state *mldsa, size_t len) {
-  return ctap_response_stream_add_segment(CTAP_RESPONSE_STREAM_SEG_MLDSA, NULL, NULL, mldsa, 0, len);
+  return ctap_response_stream_add_segment(CTAP_RESPONSE_STREAM_SEG_FILE, NULL, path, file_off, len);
 }
 
 static int ctap_response_stream_read(void *ctx, uint8_t *out, size_t max_len, size_t *written) {
@@ -962,7 +918,6 @@ static int ctap_response_stream_read(void *ctx, uint8_t *out, size_t max_len, si
     }
 
     size_t n = MIN(segment->len - segment->off, max_len - copied);
-    size_t written_now = n;
     switch (segment->kind) {
     case CTAP_RESPONSE_STREAM_SEG_MEM:
       memcpy(out + copied, segment->buf + segment->off, n);
@@ -970,13 +925,9 @@ static int ctap_response_stream_read(void *ctx, uint8_t *out, size_t max_len, si
     case CTAP_RESPONSE_STREAM_SEG_FILE:
       if (read_file(segment->path, out + copied, segment->file_off + segment->off, n) != (int)n) return -1;
       break;
-    case CTAP_RESPONSE_STREAM_SEG_MLDSA:
-      if (ctap_mldsa_stream_read_generated(segment->mldsa, out + copied, n, &written_now) < 0) return -1;
-      if (written_now == 0) return -1;
-      break;
     }
-    segment->off += written_now;
-    copied += written_now;
+    segment->off += n;
+    copied += n;
   }
 
   *written = copied;
@@ -1695,8 +1646,11 @@ static uint8_t ctap_prepare_make_credential_response(CborEncoder *encoder, CTAP_
     memcpy(response_stream_state.storage.build.client_data_hash, mc->client_data_hash, CLIENT_DATA_HASH_SIZE);
     if (mldsa) {
       memset(state, 0, sizeof(*state));
-      state->storage_kind = CTAP_MLDSA_STREAM_PK;
-      memcpy(state->storage.pk.seed, public_key, PRI_KEY_SIZE);
+      // The seed aliases the attestation hash context. Generate and retain the
+      // public key before initializing that context.
+      KEEPALIVE();
+      if (ml_dsa_65_keygen(state->storage.pk.stage, NULL, NULL, public_key) < 0)
+        return CTAP2_ERR_UNHANDLED_REQUEST;
       prefix = state->storage.pk.prefix;
     } else {
       prefix = stream_make_credential_response ? applet_session_scratch.buffer : encoder->data.ptr;
@@ -1722,15 +1676,7 @@ static uint8_t ctap_prepare_make_credential_response(CborEncoder *encoder, CTAP_
       sha256_init(sha256);
       sha256_update(sha256, auth_data_start, p - auth_data_start);
 
-      ml_dsa_65_keygen_streaming_abort(&state->storage.pk.keygen);
-      memcpy(state->storage.pk.keygen.seed, state->storage.pk.seed, PRI_KEY_SIZE);
-      do {
-        KEEPALIVE();
-        int pk_len = ml_dsa_65_keygen_streaming(state->storage.pk.stage, sizeof(state->storage.pk.stage),
-                                                &state->storage.pk.keygen, NULL);
-        if (pk_len < 0) return CTAP2_ERR_UNHANDLED_REQUEST;
-        if (pk_len != 0) sha256_update(sha256, state->storage.pk.stage, (size_t)pk_len);
-      } while (state->storage.pk.keygen.phase != 0);
+      sha256_update(sha256, state->storage.pk.stage, sizeof(state->storage.pk.stage));
       if (extension_size != 0) sha256_update(sha256, extension_buffer, extension_size);
     } else {
       const size_t auth_data_len = ctap_auth_data_len(cose_key_size, extension_size);
@@ -1796,25 +1742,15 @@ static uint8_t ctap_prepare_make_credential_response(CborEncoder *encoder, CTAP_
     memzero(large_blob_key, sizeof(large_blob_key));
   }
 
-  if (mldsa) {
-    state->suffix_len = (uint16_t)(q - state->storage.pk.suffix);
-    state->kind = CTAP_MLDSA_STREAM_PK;
-    state->storage_kind = CTAP_MLDSA_STREAM_PK;
-    ml_dsa_65_keygen_streaming_abort(&state->storage.pk.keygen);
-    state->stage_len = 0;
-    state->stage_off = 0;
-    state->total_len = state->prefix_len + MLDSA_PK_BYTES + state->suffix_len + (size_t)cert_len;
-  }
-
   if (stream_make_credential_response) {
     const size_t prefix_len = mldsa ? state->prefix_len : (size_t)(p - prefix);
-    const size_t tail_len = mldsa ? state->suffix_len - cert_prefix_len : (size_t)(q - tail);
+    const size_t tail_len = (size_t)(q - tail);
     if (!mldsa && (prefix_len > sizeof(applet_session_scratch.buffer) ||
                    cert_prefix_len > sizeof(applet_session_scratch.buffer) - prefix_len ||
                    tail_len > sizeof(applet_session_scratch.buffer) - prefix_len - cert_prefix_len))
       return CTAP2_ERR_LIMIT_EXCEEDED;
     if (ctap_response_stream_add_mem(prefix, prefix_len) < 0 ||
-        (mldsa && ctap_response_stream_add_mldsa(state, MLDSA_PK_BYTES) < 0) ||
+        (mldsa && ctap_response_stream_add_mem(state->storage.pk.stage, sizeof(state->storage.pk.stage)) < 0) ||
         ctap_response_stream_add_mem(mldsa ? state->storage.pk.suffix : suffix, cert_prefix_len) < 0 ||
         ctap_response_stream_add_file(CTAP_CERT_FILE, 0, (size_t)cert_len) < 0 ||
         ctap_response_stream_add_mem(tail, tail_len) < 0)
@@ -2401,12 +2337,8 @@ step7:
     memcpy(prefix_snapshot, stream_resp_start, prefix_snapshot_len);
     ctap_mldsa_apdu_stream_close(state);
     state->storage_kind = CTAP_MLDSA_STREAM_SIG;
-    if (ctap_mldsa65_tr_from_seed(key.pri, state->storage.sig.sign.rho_prime_sign,
-                                  state->storage.sig.workspace.stage,
-                                  sizeof(state->storage.sig.workspace.stage)) < 0)
+    if (ml_dsa_65_seed_to_tr(state->storage.sig.workspace.input.tr, key.pri) < 0)
       return CTAP2_ERR_UNHANDLED_REQUEST;
-    memcpy(state->storage.sig.workspace.input.tr, state->storage.sig.sign.rho_prime_sign, MLDSA_TRBYTES);
-    ml_dsa_65_sign_streaming_abort(&state->storage.sig.sign);
     memcpy(state->storage.sig.workspace.input.seed, key.pri, PRI_KEY_SIZE);
     p = state->storage.sig.workspace.input.prefix;
     *p++ = 0;
@@ -3079,9 +3011,6 @@ static uint8_t __attribute__((noinline)) ctap_credential_management(CborEncoder 
       if (prefix_snapshot_len > sizeof(prefix_snapshot)) return CTAP2_ERR_UNHANDLED_REQUEST;
       memcpy(prefix_snapshot, stream_resp_start, prefix_snapshot_len);
       ctap_mldsa_apdu_stream_close(state);
-      state->storage_kind = CTAP_MLDSA_STREAM_PK;
-      if (verify_mldsa65_key_handle(&dc.credential_id, state->storage.pk.seed) != 0)
-        return CTAP2_ERR_UNHANDLED_REQUEST;
       p = state->storage.pk.prefix;
       *p++ = 0;
       memcpy(p, prefix_snapshot, prefix_snapshot_len);
@@ -3117,9 +3046,18 @@ static uint8_t __attribute__((noinline)) ctap_credential_management(CborEncoder 
       ret = cbor_encode_boolean(&suffix_encoder, credential_third_party_payment(&dc.credential_id));
       CHECK_CBOR_RET(ret);
       state->suffix_len = (uint16_t)cbor_encoder_get_buffer_size(&suffix_encoder, state->storage.pk.suffix);
+      uint8_t seed[PRI_KEY_SIZE];
+      int keygen_result = verify_mldsa65_key_handle(&dc.credential_id, seed);
+      if (keygen_result == 0) {
+        KEEPALIVE();
+        keygen_result = ml_dsa_65_keygen(state->storage.pk.stage, NULL, NULL, seed);
+      }
+      memzero(seed, sizeof(seed));
+      if (keygen_result != 0) return CTAP2_ERR_UNHANDLED_REQUEST;
       state->kind = CTAP_MLDSA_STREAM_PK;
       state->storage_kind = CTAP_MLDSA_STREAM_PK;
-      state->total_len = state->prefix_len + MLDSA_PK_BYTES + state->suffix_len;
+      state->stage_len = sizeof(state->storage.pk.stage);
+      state->total_len = state->prefix_len + state->stage_len + state->suffix_len;
       state->pending = true;
       break;
     }

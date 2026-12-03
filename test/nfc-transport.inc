@@ -884,11 +884,12 @@ static void nfc_test_verify_signature(const uint8_t *auth, size_t auth_len, cons
     off += n;
   }
   assert_int_equal(off, der_len);
-  uint8_t message[256] = {0}, digest[32];
-  assert_true(auth_len + 32 <= sizeof(message));
-  memcpy(message, auth, auth_len);
-  memcpy(message + auth_len, client_hash, 32);
-  sha256_raw(message, auth_len + 32, digest);
+  uint8_t digest[SHA256_DIGEST_LENGTH];
+  sha256_ctx_t hash;
+  sha256_init(&hash);
+  sha256_update(&hash, auth, auth_len);
+  sha256_update(&hash, client_hash, CLIENT_DATA_HASH_SIZE);
+  sha256_final(&hash, digest);
   psa_key_attributes_t attrs = PSA_KEY_ATTRIBUTES_INIT;
   psa_set_key_type(&attrs, PSA_KEY_TYPE_ECC_PUBLIC_KEY(PSA_ECC_FAMILY_SECP_R1));
   psa_set_key_bits(&attrs, 256);
@@ -1051,7 +1052,33 @@ static void test_nfc_large_lists_and_continuations(void **unused) {
   assert_int_equal(out[0], 0);
   assert_true(n > MLDSA_PK_BYTES + sizeof(cert));
   assert_int_equal(test_cbor_get_auth_data(out, n - 2, MC_RESP_AUTH_DATA, auth, sizeof(auth), &auth_len), 0);
-  memcpy(&cid[0], auth + 37 + AAGUID_SIZE + 2, sizeof(credential_id));
+  const size_t credential_offset = 37 + AAGUID_SIZE + sizeof(uint16_t);
+  const size_t key_offset = credential_offset + sizeof(credential_id);
+  assert_true(auth_len > key_offset);
+  memcpy(&cid[0], auth + credential_offset, sizeof(cid[0]));
+  assert_int_equal(test_cbor_map_lookup_int_key(auth + key_offset, auth_len - key_offset,
+                                                COSE_KEY_LABEL_AKP_PUB, &value), 0);
+  const uint8_t *public_key, *der;
+  size_t public_key_len, der_len;
+  assert_int_equal(test_cbor_get_byte_string(value, &public_key, &public_key_len), 0);
+  assert_int_equal(public_key_len, MLDSA_PK_BYTES);
+  uint8_t seed[PRI_KEY_SIZE], expected_key[MLDSA_PK_BYTES];
+  assert_int_equal(verify_mldsa65_key_handle(&cid[0], seed), 0);
+  assert_int_equal(ml_dsa_65_keygen(expected_key, NULL, NULL, seed), 0);
+  assert_memory_equal(public_key, expected_key, sizeof(expected_key));
+
+  test_cbor_view attestation;
+  assert_int_equal(test_cbor_map_lookup_int_key(out + 1, n - 3, MC_RESP_ATT_STMT, &attestation), 0);
+  assert_int_equal(test_cbor_map_lookup_text_key(attestation, "sig", &value), 0);
+  assert_int_equal(test_cbor_get_byte_string(value, &der, &der_len), 0);
+  ecc_key_t attestation_key = {0};
+  memcpy(attestation_key.pri, private_key, sizeof(private_key));
+  assert_int_equal(ecc_complete_key(SECP256R1, &attestation_key), 0);
+  pub[0] = 0x04;
+  memcpy(pub + 1, attestation_key.pub, 2 * sizeof(private_key));
+  const uint8_t client_hash[CLIENT_DATA_HASH_SIZE] = {0};
+  nfc_test_verify_signature(auth, auth_len, client_hash, der, der_len, pub);
+
   len = nfc_test_ga_body(body, &cid[0], 3, 0);
   len = nfc_test_extended(cmd, body, len, 0);
   n = nfc_test_exchange(cmd, len, 6, out, sizeof(out));

@@ -31,7 +31,6 @@
 #define PIV_ATTESTATION_PLAN_SIZE 384
 #define MLDSA_STREAM_STAGE_BYTES (MLDSA_K * MLDSA_POLYT0_PACKEDBYTES)
 #define CTAP_MLDSA_PREFIX_BYTES 384
-#define CTAP_MLDSA_PK_STAGE_BYTES (MLDSA_SEEDBYTES + 4 * MLDSA_POLYT1_PACKEDBYTES)
 #define CTAP_MLDSA_PK_SUFFIX_BYTES 512
 #define CTAP_MLDSA_SIG_SUFFIX_BYTES 260
 
@@ -45,10 +44,8 @@ typedef struct {
   union {
     struct {
       uint8_t prefix[CTAP_MLDSA_PREFIX_BYTES];
-      uint8_t stage[CTAP_MLDSA_PK_STAGE_BYTES];
+      uint8_t stage[MLDSA_PK_BYTES];
       uint8_t suffix[CTAP_MLDSA_PK_SUFFIX_BYTES];
-      uint8_t seed[PRI_KEY_SIZE];
-      mldsa_keygen_state_t keygen;
     } pk;
     struct {
       union {
@@ -101,10 +98,7 @@ typedef struct {
   key_meta_t pending_meta;
   uint8_t pending_key_id;
   bool install_pending;
-  union {
-    mldsa_keygen_state_t keygen;
-    mldsa_sign_state_t sign;
-  } crypto;
+  mldsa_sign_state_t sign;
   size_t total_len;
   size_t emitted;
 } piv_mldsa_stream_state_t;
@@ -115,6 +109,8 @@ typedef struct {
   uint16_t message_received;
   tlv_len_stream_t tlv_len;
   uint8_t phase;
+  uint8_t pin_policy;
+  uint8_t touch_policy;
   union {
     SHA3_CTX_T mldsa;
     ed25519_randomized_sign_state_t ed25519;

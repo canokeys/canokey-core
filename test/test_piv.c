@@ -2222,6 +2222,45 @@ static void test_piv_algorithm_extension_rejects_conflicting_ids(void **state) {
   assert_memory_equal(&actual, &valid, sizeof(valid));
 }
 
+static void test_piv_private_authorization_before_touch(void **state) {
+  (void)state;
+  assert_int_equal(piv_install(1), 0);
+
+  ck_key_t key = {.meta = {.type = SECP256R1,
+                           .origin = KEY_ORIGIN_GENERATED,
+                           .usage = SIGN,
+                           .pin_policy = PIN_POLICY_ALWAYS,
+                           .touch_policy = TOUCH_POLICY_ALWAYS}};
+  assert_int_equal(ck_generate_key(&key), 0);
+  assert_int_equal(ck_write_key("piv-k9a", &key), 0);
+  memzero(&key, sizeof(key));
+
+  uint8_t digest[PRIVATE_KEY_LENGTH[SECP256R1] + 1];
+  memset(digest, 0, sizeof(digest));
+  uint8_t auth[sizeof(digest) + 10];
+  size_t valid_len = piv_test_build_long_auth(auth, digest, sizeof(digest) - 1);
+  stop_blinking();
+  set_touch_result(TOUCH_SHORT);
+  test_helper(auth, valid_len, PIV_INS_GENERAL_AUTHENTICATE, 0x11, 0x9A, SW_SECURITY_STATUS_NOT_SATISFIED);
+  assert_int_equal(get_touch_result(), TOUCH_SHORT);
+
+  uint8_t pin_data[] = {'1', '2', '3', '4', '5', '6', 0xFF, 0xFF};
+  test_helper(pin_data, sizeof(pin_data), PIV_INS_VERIFY, 0, 0x80, SW_NO_ERROR);
+  size_t invalid_len = piv_test_build_long_auth(auth, digest, sizeof(digest));
+  test_helper(auth, invalid_len, PIV_INS_GENERAL_AUTHENTICATE, 0x11, 0x9A, SW_WRONG_LENGTH);
+  assert_int_equal(get_touch_result(), TOUCH_SHORT);
+
+  valid_len = piv_test_build_long_auth(auth, digest, sizeof(digest) - 1);
+  test_helper(auth, valid_len, PIV_INS_GENERAL_AUTHENTICATE, 0x11, 0x9A, SW_NO_ERROR);
+  assert_int_equal(get_touch_result(), TOUCH_NO);
+
+  stop_blinking();
+  set_touch_result(TOUCH_SHORT);
+  test_helper(auth, valid_len, PIV_INS_GENERAL_AUTHENTICATE, 0x11, 0x9A, SW_SECURITY_STATUS_NOT_SATISFIED);
+  assert_int_equal(get_touch_result(), TOUCH_SHORT);
+  set_touch_result(TOUCH_NO);
+}
+
 static void test_ed25519_general_authenticate_limits(void **state) {
   (void)state;
 
@@ -4212,6 +4251,7 @@ int main() {
       cmocka_unit_test(test_piv_mlkem768_generate_metadata_decaps_and_lifecycle),
       cmocka_unit_test(test_piv_mlkem768_import_seed_only),
       cmocka_unit_test(test_piv_pq_custom_algorithm_ids),
+      cmocka_unit_test(test_piv_private_authorization_before_touch),
       cmocka_unit_test(test_ed25519_general_authenticate_limits),
       cmocka_unit_test(test_ed25519_randomized_streaming),
       cmocka_unit_test(test_piv_streaming_auth_parser_errors),
