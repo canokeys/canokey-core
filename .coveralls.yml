@@ -9,7 +9,6 @@ exclude:
   - gnupg 
   - canokey-crypto 
   - virt-card 
-  - u2f-ref-code 
   - tinycbor 
   - littlefs 
   - test 
