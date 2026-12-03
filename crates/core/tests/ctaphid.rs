@@ -436,23 +436,26 @@ impl<L: canokey_platform_api::RequestLimits> ProfileMemory<L> {
 
 #[test]
 fn parser_workspace_is_released_after_staged_read_failure() {
-    for command in [wire::CBOR] {
-        let mut hid = Transport::new();
-        let mut mem = Memory {
-            fail_read: true,
-            ..Memory::default()
-        };
-        let mut out = [0; 64];
-        assert!(!hid.receive(&initial(1, command, 193, &[0; 57]), 0, &mut out, &mut mem));
-        assert!(!hid.receive(&continuation(1, 0, &[0; 59]), 1, &mut out, &mut mem));
-        assert!(!hid.receive(&continuation(1, 1, &[0; 59]), 2, &mut out, &mut mem));
-        assert!(hid.receive(&continuation(1, 2, &[0; 18]), 3, &mut out, &mut mem));
-        assert_eq!(out[7], 0x7f);
-        assert!(!hid.active());
-        assert!(!mem.leased);
-        assert_eq!(mem.closes, 1);
-        assert!(mem.request.is_none());
-    }
+    let mut hid = Transport::new();
+    let mut mem = Memory {
+        fail_read: true,
+        ..Memory::default()
+    };
+    let mut out = [0; 64];
+    assert!(!hid.receive(
+        &initial(1, wire::CBOR, 193, &[0; 57]),
+        0,
+        &mut out,
+        &mut mem
+    ));
+    assert!(!hid.receive(&continuation(1, 0, &[0; 59]), 1, &mut out, &mut mem));
+    assert!(!hid.receive(&continuation(1, 1, &[0; 59]), 2, &mut out, &mut mem));
+    assert!(hid.receive(&continuation(1, 2, &[0; 18]), 3, &mut out, &mut mem));
+    assert_eq!(out[7], 0x7f);
+    assert!(!hid.active());
+    assert!(!mem.leased);
+    assert_eq!(mem.closes, 1);
+    assert!(mem.request.is_none());
 }
 
 #[test]
