@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <cmocka.h>
+#include <mbedtls/psa_util.h>
 #include <cbor.h>
 
 #include <admin.h>
@@ -190,7 +191,7 @@ static size_t build_hmac_secret_mc_make_credential(uint8_t *req, bool include_hm
   return (size_t)(p - req);
 }
 
-static size_t build_third_party_payment_make_credential(uint8_t *req, bool rk, bool third_party_payment) {
+static size_t build_third_party_payment_make_credential(uint8_t *req, bool rk, bool third_party_payment, int32_t algorithm) {
   uint8_t *p = req;
   uint8_t zero32[32] = {0};
   const uint8_t user_id[] = {1};
@@ -211,7 +212,7 @@ static size_t build_third_party_payment_make_credential(uint8_t *req, bool rk, b
   *p++ = 0x81;
   *p++ = 0xA2;
   put_cbor_text(&p, "alg");
-  put_cbor_int(&p, COSE_ALG_ES256);
+  put_cbor_int(&p, algorithm);
   put_cbor_text(&p, "type");
   put_cbor_text(&p, "public-key");
   *p++ = 0x06;
@@ -741,40 +742,6 @@ static void test_ccid_large_hid_request_survives_session_switch(void **state) {
   }
 }
 
-static int capture_ctaphid_msg(const uint8_t *apdu, size_t apdu_len, uint8_t *response, size_t response_size,
-                               size_t *response_len) {
-  if (apdu_len > sizeof(((CTAPHID_FRAME *)0)->init.data)) return -1;
-
-  hid_capture_count = 0;
-  memset(hid_capture, 0, sizeof(hid_capture));
-  CTAPHID_Init(capture_hid_report);
-
-  CTAPHID_FRAME request = {0};
-  request.cid = 0x12345678;
-  request.init.cmd = CTAPHID_MSG;
-  request.init.bcnth = (uint8_t)(apdu_len >> 8);
-  request.init.bcntl = (uint8_t)apdu_len;
-  memcpy(request.init.data, apdu, apdu_len);
-  if (CTAPHID_OutEvent((uint8_t *)&request) != 1 || CTAPHID_Loop(0) != LOOP_SUCCESS || hid_capture_count == 0)
-    return -1;
-
-  const CTAPHID_FRAME *first = &hid_capture[0];
-  const size_t total = MSG_LEN(*first);
-  if (first->cid != request.cid || first->init.cmd != CTAPHID_MSG || total > response_size) return -1;
-
-  size_t copied = MIN(total, sizeof(first->init.data));
-  memcpy(response, first->init.data, copied);
-  for (size_t i = 1; copied < total; ++i) {
-    if (i >= hid_capture_count || hid_capture[i].cid != request.cid || hid_capture[i].cont.seq != i - 1) return -1;
-    const size_t chunk = MIN(total - copied, sizeof(hid_capture[i].cont.data));
-    memcpy(response + copied, hid_capture[i].cont.data, chunk);
-    copied += chunk;
-  }
-
-  *response_len = total;
-  return 0;
-}
-
 typedef struct {
   const uint8_t *ptr;
   size_t len;
@@ -1220,11 +1187,12 @@ static void test_ccid_power_on_does_not_steal_ctaphid_session(void **state) {
   assert_int_equal(device_applet_session_owner(), DEVICE_APPLET_SESSION_CTAPHID);
   assert_int_equal(release_apdu_buffer(BUFFER_OWNER_CTAPHID), 0);
   // Both refused resets must leave the selected application intact.
-  capdu = (CAPDU){.ins = 3, .le = sizeof(response), .data = aid};
+  uint8_t get_info = CTAP_GET_INFO;
+  capdu = (CAPDU){.cla = 0x80, .ins = CTAP_INS_MSG, .lc = 1, .le = sizeof(response), .data = &get_info};
   process_apdu(&capdu, &rapdu);
-  assert_int_equal(rapdu.sw, SW_NO_ERROR);
-  assert_int_equal(rapdu.len, 6);
-  assert_memory_equal(rapdu.data, "U2F_V2", 6);
+  assert_int_equal(rapdu.sw & 0xFF00, 0x6100);
+  assert_int_equal(rapdu.data[0], CTAP1_ERR_SUCCESS);
+  apdu_response_source_clear();
   device_applet_session_release(DEVICE_APPLET_SESSION_CTAPHID);
 }
 
@@ -1261,11 +1229,12 @@ static void test_ccid_slot_reset_clears_selection(void **state) {
       assert_int_equal(build_capdu(&capdu, select_fido, sizeof(select_fido)), 0);
       process_apdu(&capdu, &rapdu);
       assert_int_equal(rapdu.sw, SW_NO_ERROR);
+      assert_int_equal(rapdu.len, sizeof("FIDO_2_0") - 1);
+      assert_memory_equal(rapdu.data, "FIDO_2_0", rapdu.len);
       assert_int_equal(build_capdu(&capdu, version, sizeof(version)), 0);
       process_apdu(&capdu, &rapdu);
-      assert_int_equal(rapdu.sw, SW_NO_ERROR);
-      assert_int_equal(rapdu.len, 6);
-      assert_memory_equal(rapdu.data, "U2F_V2", 6);
+      assert_int_equal(rapdu.sw, SW_INS_NOT_SUPPORTED);
+      assert_int_equal(rapdu.len, 0);
     }
   }
 }
@@ -1643,48 +1612,6 @@ static void test_fido_chained_make_credential_nfc(void **state) {
   set_nfc_state(0);
 }
 
-static void test_fido_ctap1_register_nfc(void **state) {
-  (void)state;
-
-  static const uint8_t select_fido[] = {
-      0x00, 0xA4, 0x04, 0x00, 0x08, 0xA0, 0x00, 0x00, 0x06, 0x47, 0x2F, 0x00, 0x01,
-  };
-  static const uint8_t register_apdu[] = {
-      0x00, 0x01, 0x00, 0x00, 0x40, 0xE0, 0x78, 0xA7, 0xB2, 0xCA, 0xC4, 0x1D, 0xDC, 0x13, 0x14, 0x72, 0x90, 0x76,
-      0xB6, 0xDF, 0xC1, 0xCD, 0x53, 0x45, 0x50, 0xFE, 0x0A, 0x78, 0xB8, 0x28, 0x5D, 0x8F, 0x06, 0xEC, 0x37, 0xC9,
-      0xBD, 0xBF, 0xAB, 0xC3, 0x74, 0x32, 0x95, 0x8B, 0x06, 0x33, 0x60, 0xD3, 0xAD, 0x64, 0x61, 0xC9, 0xC4, 0x73,
-      0x5A, 0xE7, 0xF8, 0xED, 0xD4, 0x65, 0x92, 0xA5, 0xE0, 0xF0, 0x14, 0x52, 0xB2, 0xE4, 0xB5, 0x00,
-  };
-
-  uint8_t c_buf[512], r_buf[1024];
-  CAPDU capdu = {.data = c_buf};
-  RAPDU rapdu = {.data = r_buf};
-
-  set_nfc_state(1);
-
-  assert_int_equal(build_capdu(&capdu, select_fido, sizeof(select_fido)), 0);
-  process_apdu_from(&capdu, &rapdu, APDU_TRANSPORT_NFC);
-  assert_int_equal(rapdu.sw, SW_NO_ERROR);
-
-  assert_int_equal(build_capdu(&capdu, register_apdu, sizeof(register_apdu)), 0);
-  process_apdu_from(&capdu, &rapdu, APDU_TRANSPORT_NFC);
-  assert_true(rapdu.len > 0);
-  assert_int_equal(rapdu.data[0], 0x05);
-
-  uint8_t get_response[] = {0x00, 0xC0, 0x00, 0x00, 0x00};
-  size_t total = rapdu.len;
-  unsigned int rounds = 0;
-  while (rapdu.sw != SW_NO_ERROR) {
-    assert_int_equal(rapdu.sw & 0xFF00, 0x6100);
-    assert_true(++rounds < 64);
-    assert_int_equal(build_capdu(&capdu, get_response, sizeof(get_response)), 0);
-    process_apdu_from(&capdu, &rapdu, APDU_TRANSPORT_NFC);
-    total += rapdu.len;
-  }
-
-  assert_true(total > 67);
-}
-
 static void test_large_blob_noncanonical_string_offset(void **state) {
   (void)state;
 
@@ -1781,41 +1708,6 @@ static void test_pin_uv_auth_token_max_lifetime(void **state) {
   set_test_tick(0);
 }
 
-static void test_fido_ctap1_register_rejects_missing_attestation_key(void **state) {
-  (void)state;
-
-  static const uint8_t private_key[PRI_KEY_SIZE] = {1};
-  static const uint8_t select_fido[] = {
-      0x00, 0xA4, 0x04, 0x00, 0x08, 0xA0, 0x00, 0x00, 0x06, 0x47, 0x2F, 0x00, 0x01,
-  };
-  static const uint8_t register_apdu[] = {
-      0x00, 0x01, 0x00, 0x00, 0x40, 0xE0, 0x78, 0xA7, 0xB2, 0xCA, 0xC4, 0x1D, 0xDC, 0x13, 0x14, 0x72, 0x90, 0x76,
-      0xB6, 0xDF, 0xC1, 0xCD, 0x53, 0x45, 0x50, 0xFE, 0x0A, 0x78, 0xB8, 0x28, 0x5D, 0x8F, 0x06, 0xEC, 0x37, 0xC9,
-      0xBD, 0xBF, 0xAB, 0xC3, 0x74, 0x32, 0x95, 0x8B, 0x06, 0x33, 0x60, 0xD3, 0xAD, 0x64, 0x61, 0xC9, 0xC4, 0x73,
-      0x5A, 0xE7, 0xF8, 0xED, 0xD4, 0x65, 0x92, 0xA5, 0xE0, 0xF0, 0x14, 0x52, 0xB2, 0xE4, 0xB5, 0x00,
-  };
-
-  uint8_t c_buf[512], r_buf[1024];
-  CAPDU capdu = {.data = c_buf};
-  RAPDU rapdu = {.data = r_buf};
-
-  set_nfc_state(1);
-  assert_int_equal(remove_attr(CTAP_CERT_FILE, KEY_ATTR), 0);
-
-  assert_int_equal(build_capdu(&capdu, select_fido, sizeof(select_fido)), 0);
-  process_apdu_from(&capdu, &rapdu, APDU_TRANSPORT_NFC);
-  assert_int_equal(rapdu.sw, SW_NO_ERROR);
-
-  assert_int_equal(build_capdu(&capdu, register_apdu, sizeof(register_apdu)), 0);
-  process_apdu_from(&capdu, &rapdu, APDU_TRANSPORT_NFC);
-  assert_int_equal(rapdu.sw, SW_UNABLE_TO_PROCESS);
-  assert_int_equal(rapdu.len, 0);
-  assert_false(apdu_response_source_active());
-
-  assert_int_equal(write_attr(CTAP_CERT_FILE, KEY_ATTR, private_key, sizeof(private_key)), 0);
-  set_nfc_state(0);
-}
-
 static void test_fido_reset_nfc_bypasses_user_presence(void **state) {
   (void)state;
 
@@ -1908,23 +1800,31 @@ static void test_fido_chained_cbor_after_reset_without_select(void **state) {
   assert_int_equal(rapdu.len, 0);
 }
 
-static void test_fido_u2f_without_select(void **state) {
+static void test_fido_rejects_u2f_apdus(void **state) {
   (void)state;
   static const uint8_t instructions[] = {0x01, 0x02, 0x03, 0xA4};
   static const apdu_transport_t transports[] = {APDU_TRANSPORT_CCID, APDU_TRANSPORT_WEBUSB, APDU_TRANSPORT_NFC};
-  uint8_t c_buf[16], r_buf[16];
+  uint8_t standard_aid[] = {0xA0, 0x00, 0x00, 0x06, 0x47, 0x2F, 0x00, 0x01};
+  uint8_t private_aid[] = {0xF0, 0x43, 0x41, 0x4E, 0x4F, 0x46, 0x49, 0x44};
+  uint8_t output[16];
+  RAPDU rapdu = {.data = output};
   for (size_t t = 0; t < sizeof(transports) / sizeof(transports[0]); ++t) {
+    init_apdu_buffer();
+    CAPDU capdu = {.ins = 0x03, .le = sizeof(output)};
+    process_apdu_from(&capdu, &rapdu, transports[t]);
+    assert_int_equal(rapdu.sw, SW_FILE_NOT_FOUND);
+
+    capdu = (CAPDU){.ins = 0xA4, .p1 = 4, .lc = sizeof(standard_aid), .le = sizeof(output),
+                    .data = transports[t] == APDU_TRANSPORT_NFC ? standard_aid : private_aid};
+    process_apdu_from(&capdu, &rapdu, transports[t]);
+    assert_int_equal(rapdu.sw, SW_NO_ERROR);
+    assert_int_equal(rapdu.len, sizeof("FIDO_2_0") - 1);
+    assert_memory_equal(rapdu.data, "FIDO_2_0", rapdu.len);
+
     for (size_t i = 0; i < sizeof(instructions); ++i) {
-      init_apdu_buffer();
-      CAPDU capdu = {.ins = instructions[i], .le = sizeof(r_buf), .data = c_buf};
-      RAPDU rapdu = {.data = r_buf};
+      capdu = (CAPDU){.ins = instructions[i], .le = sizeof(output)};
       process_apdu_from(&capdu, &rapdu, transports[t]);
-      assert_int_equal(rapdu.sw, SW_FILE_NOT_FOUND);
-      assert_int_equal(rapdu.len, 0);
-      // Rejection must not leave FIDO selected for the next command.
-      capdu.ins = 0x03;
-      process_apdu_from(&capdu, &rapdu, transports[t]);
-      assert_int_equal(rapdu.sw, SW_FILE_NOT_FOUND);
+      assert_int_equal(rapdu.sw, SW_INS_NOT_SUPPORTED);
       assert_int_equal(rapdu.len, 0);
     }
   }
@@ -2265,6 +2165,7 @@ static void test_ctap_hid_get_info_stream_source(void **state) {
   assert_int_equal(source.read(source.ctx, chunk, source.total_len, &written), 0);
   assert_int_equal(written, source.total_len);
   assert_int_equal(chunk[0], 0x00);
+  assert_null(find_bytes(chunk, written, "U2F_V2", sizeof("U2F_V2") - 1));
   assert_non_null(find_bytes(chunk, written, "FIDO_2_3", sizeof("FIDO_2_3") - 1));
   assert_non_null(find_bytes(chunk, written, "minPinLength", sizeof("minPinLength") - 1));
   assert_non_null(find_bytes(chunk, written, "thirdPartyPayment", sizeof("thirdPartyPayment") - 1));
@@ -2276,10 +2177,10 @@ static void test_ctap_hid_get_info_stream_source(void **state) {
   size_t count;
   CTAP_sm2_attr sm2;
   assert_int_equal(ctap_platform_sm2_config_read(&sm2, sizeof(sm2)), 0);
-  const int32_t expected[] = {COSE_ALG_ES256, COSE_ALG_EDDSA, COSE_ALG_ML_DSA_65, sm2.algo_id};
+  const int32_t expected[] = {COSE_ALG_ES256, COSE_ALG_EDDSA, COSE_ALG_ES384, COSE_ALG_ML_DSA_65, sm2.algo_id};
   assert_int_equal(cbor_parser_init(algorithms.ptr, algorithms.len, 0, &parser, &array), CborNoError);
   assert_int_equal(cbor_value_get_array_length(&array, &count), CborNoError);
-  assert_int_equal(count, CTAP_RESTRICT_ALGORITHMS ? 2 : 4);
+  assert_int_equal(count, CTAP_RESTRICT_ALGORITHMS ? 2 : 5);
   assert_int_equal(cbor_value_enter_container(&array, &entry), CborNoError);
   for (size_t i = 0; i < count; ++i) {
     int algorithm;
@@ -2298,8 +2199,8 @@ static void test_ctap_algorithm_policy(void **state) {
   assert_int_equal(applets_install(), 0);
   CTAP_sm2_attr sm2;
   assert_int_equal(ctap_platform_sm2_config_read(&sm2, sizeof(sm2)), 0);
-  const int32_t algorithms[] = {COSE_ALG_ES256, COSE_ALG_EDDSA, COSE_ALG_ML_DSA_65, sm2.algo_id};
-  for (size_t i = 0; i < 4; ++i) {
+  const int32_t algorithms[] = {COSE_ALG_ES256, COSE_ALG_EDDSA, COSE_ALG_ES384, COSE_ALG_ML_DSA_65, sm2.algo_id};
+  for (size_t i = 0; i < sizeof(algorithms) / sizeof(algorithms[0]); ++i) {
     // Exercise unsupported-only lists and fallback to the RP's next choice.
     for (size_t fallback = 0; fallback < 2; ++fallback) {
       uint8_t req[256], zero32[32] = {0}, *p = req;
@@ -2335,7 +2236,7 @@ static void test_ctap_algorithm_policy(void **state) {
     for (int mode = 0; mode < 3; ++mode) {
       bool resident = mode != 0;
       CTAP_discoverable_credential dc = {0};
-      uint8_t pub[64], req[256], scratch[64], resp[8192];
+      uint8_t pub[MAX_EC_PUBLIC_KEY], req[256], scratch[64], resp[8192];
       size_t written = 0;
       CTAPHID_TxSource source = {0};
       sha256_raw((const uint8_t *)"pay.example", 11, dc.credential_id.rp_id_hash);
@@ -2367,6 +2268,106 @@ static void test_ctap_algorithm_policy(void **state) {
   }
   assert_int_equal(write_file(DC_FILE, NULL, 0, 0, 1), 0);
 }
+
+#if !CTAP_RESTRICT_ALGORITHMS
+static void test_ctap_es384_credential(void **state) {
+  (void)state;
+  init_apdu_buffer();
+  device_init();
+  assert_int_equal(applets_install(), 0);
+  provision_test_attestation();
+  set_nfc_state(1);
+
+  uint8_t req[256], resp[1024], scratch[64], auth[512];
+  size_t written, auth_len;
+  CTAPHID_TxSource source;
+  size_t req_len = build_third_party_payment_make_credential(req, true, true, COSE_ALG_ES384);
+  assert_int_equal(ctap_process_cbor_stream_with_src(req, req_len, scratch, sizeof(scratch), &source, CTAP_SRC_HID), 1);
+  assert_int_equal(read_tx_source_all(&source, resp, sizeof(resp), &written), 0);
+  assert_int_equal(resp[0], CTAP1_ERR_SUCCESS);
+  assert_int_equal(test_cbor_get_auth_data(resp, written, MC_RESP_AUTH_DATA, auth, sizeof(auth), &auth_len), 0);
+  if (source.close) source.close(source.ctx);
+
+  const size_t id_offset = SHA256_DIGEST_LENGTH + 1 + sizeof(uint32_t) + AAGUID_SIZE + sizeof(uint16_t);
+  credential_id cid;
+  assert_true(auth_len >= id_offset + sizeof(cid) + MAX_COSE_KEY_SIZE);
+  memcpy(&cid, auth + id_offset, sizeof(cid));
+  assert_int_equal(cid.alg_type, COSE_ALG_ES384);
+
+  const uint8_t *cose_key = auth + id_offset + sizeof(cid);
+  test_cbor_view item;
+  int64_t value;
+  assert_int_equal(test_cbor_map_lookup_int_key(cose_key, MAX_COSE_KEY_SIZE, COSE_KEY_LABEL_ALG, &item), 0);
+  assert_int_equal(test_cbor_get_int(item, &value), 0);
+  assert_int_equal(value, COSE_ALG_ES384);
+  assert_int_equal(test_cbor_map_lookup_int_key(cose_key, MAX_COSE_KEY_SIZE, COSE_KEY_LABEL_CRV, &item), 0);
+  assert_int_equal(test_cbor_get_int(item, &value), 0);
+  assert_int_equal(value, COSE_KEY_CRV_P384);
+  uint8_t public_key[1 + 2 * ES384_SCALAR_SIZE] = {0x04};
+  for (size_t i = 0; i < 2; ++i) {
+    const uint8_t *coordinate;
+    size_t coordinate_len;
+    assert_int_equal(test_cbor_map_lookup_int_key(cose_key, MAX_COSE_KEY_SIZE,
+                                                 i == 0 ? COSE_KEY_LABEL_X : COSE_KEY_LABEL_Y, &item), 0);
+    assert_int_equal(test_cbor_get_byte_string(item, &coordinate, &coordinate_len), 0);
+    assert_int_equal(coordinate_len, ES384_SCALAR_SIZE);
+    memcpy(public_key + 1 + i * ES384_SCALAR_SIZE, coordinate, coordinate_len);
+  }
+
+  req_len = build_third_party_payment_get_assertion(req, &cid);
+  assert_int_equal(ctap_process_cbor_stream_with_src(req, req_len, scratch, sizeof(scratch), &source, CTAP_SRC_HID), 1);
+  assert_int_equal(read_tx_source_all(&source, resp, sizeof(resp), &written), 0);
+  assert_int_equal(resp[0], CTAP1_ERR_SUCCESS);
+  assert_int_equal(test_cbor_get_auth_data(resp, written, GA_RESP_AUTH_DATA, auth, sizeof(auth), &auth_len), 0);
+  assert_true(auth_len + CLIENT_DATA_HASH_SIZE <= sizeof(auth));
+  memset(auth + auth_len, 0, CLIENT_DATA_HASH_SIZE); // Both request builders use this clientDataHash.
+
+  const uint8_t *der;
+  size_t der_len, raw_len;
+  uint8_t raw[2 * ES384_SCALAR_SIZE];
+  assert_int_equal(test_cbor_map_lookup_int_key(resp + 1, written - 1, GA_RESP_SIGNATURE, &item), 0);
+  assert_int_equal(test_cbor_get_byte_string(item, &der, &der_len), 0);
+  assert_int_equal(mbedtls_ecdsa_der_to_raw(384, der, der_len, raw, sizeof(raw), &raw_len), 0);
+  assert_int_equal(raw_len, sizeof(raw));
+  psa_key_attributes_t attributes = PSA_KEY_ATTRIBUTES_INIT;
+  psa_key_id_t key;
+  const psa_algorithm_t signature_alg = PSA_ALG_ECDSA(PSA_ALG_SHA_384);
+  psa_set_key_type(&attributes, PSA_KEY_TYPE_ECC_PUBLIC_KEY(PSA_ECC_FAMILY_SECP_R1));
+  psa_set_key_usage_flags(&attributes, PSA_KEY_USAGE_VERIFY_MESSAGE);
+  psa_set_key_algorithm(&attributes, signature_alg);
+  assert_int_equal(psa_import_key(&attributes, public_key, sizeof(public_key), &key), PSA_SUCCESS);
+  assert_int_equal(psa_verify_message(key, signature_alg, auth, auth_len + CLIENT_DATA_HASH_SIZE, raw, raw_len),
+                   PSA_SUCCESS);
+  assert_int_equal(psa_destroy_key(key), PSA_SUCCESS);
+  if (source.close) source.close(source.ctx);
+
+  // Management reconstructs the same COSE key from the resident credential ID.
+  cp_reset_pin_uv_auth_token();
+  cp_begin_using_uv_auth_token(false);
+  cp_set_permission(CP_PERMISSION_CM);
+  uint8_t pin_message[64], pin_auth[16];
+  size_t pin_len = build_enumerate_credentials_pin_message(pin_message, cid.rp_id_hash, false);
+  cp_test_authenticate_pin_token(pin_message, pin_len, pin_auth, 1);
+  req_len = build_third_party_payment_credential_management(req, cid.rp_id_hash, pin_auth, false);
+  assert_int_equal(ctap_process_cbor_stream_with_src(req, req_len, scratch, sizeof(scratch), &source, CTAP_SRC_HID), 1);
+  assert_int_equal(read_tx_source_all(&source, resp, sizeof(resp), &written), 0);
+  assert_int_equal(resp[0], CTAP1_ERR_SUCCESS);
+  assert_int_equal(test_cbor_map_lookup_int_key(resp + 1, written - 1, CM_RESP_PUBLIC_KEY, &item), 0);
+  assert_int_equal(item.len, MAX_COSE_KEY_SIZE);
+  for (size_t i = 0; i < 2; ++i) {
+    test_cbor_view coordinate;
+    const uint8_t *bytes;
+    size_t length;
+    assert_int_equal(test_cbor_map_lookup_int_key(item.ptr, item.len,
+                                                 i == 0 ? COSE_KEY_LABEL_X : COSE_KEY_LABEL_Y, &coordinate), 0);
+    assert_int_equal(test_cbor_get_byte_string(coordinate, &bytes, &length), 0);
+    assert_int_equal(length, ES384_SCALAR_SIZE);
+    assert_memory_equal(bytes, public_key + 1 + i * ES384_SCALAR_SIZE, length);
+  }
+  if (source.close) source.close(source.ctx);
+  set_nfc_state(0);
+}
+#endif
 
 static void test_ctap_kh_cache_lifecycle(void **state) {
   (void)state;
@@ -2468,64 +2469,35 @@ static void test_ctap_hid_get_info_with_force_pin_change_is_canonical(void **sta
   if (source.close) source.close(source.ctx);
 }
 
-static void test_ctaphid_msg_case3_and_case4_send_complete_response(void **state) {
+static void test_ctaphid_rejects_msg(void **state) {
   (void)state;
-
-  static const uint8_t case3_get_info[] = {
-      0x80, 0x10, 0x00, 0x00, 0x00, 0x00, 0x01, 0x04,
-  };
-  static const uint8_t case4_get_info[] = {
-      0x80, 0x10, 0x00, 0x00, 0x00, 0x00, 0x01, 0x04, 0x00, 0x00,
-  };
-  static const uint8_t case4_limited_get_info[] = {
-      0x80, 0x10, 0x00, 0x00, 0x00, 0x00, 0x01, 0x04, 0x00, 0x01,
-  };
-  static const uint8_t get_response[] = {
-      0x00, 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-  };
-  uint8_t case3_response[1024] = {0};
-  uint8_t case4_response[1024] = {0};
-  uint8_t limited_response[8] = {0};
-  uint8_t continuation_response[1024] = {0};
-  size_t case3_len = 0, case4_len = 0, limited_len = 0, continuation_len = 0;
-
   init_apdu_buffer();
   device_init();
-  set_nfc_state(0);
-  assert_int_equal(applets_install(), 0);
+  hid_capture_count = 0;
+  CTAPHID_Init(capture_hid_report);
 
-  assert_int_equal(
-      capture_ctaphid_msg(case3_get_info, sizeof(case3_get_info), case3_response, sizeof(case3_response), &case3_len),
-      0);
-  assert_true(case3_len > APDU_BUFFER_SIZE + 2);
-  assert_int_equal(case3_response[0], 0x00);
-  assert_int_equal(case3_response[case3_len - 2], HI(SW_NO_ERROR));
-  assert_int_equal(case3_response[case3_len - 1], LO(SW_NO_ERROR));
+  CTAPHID_FRAME frame = {0};
+  frame.cid = 0x12345678;
+  frame.init.cmd = CTAPHID_INIT;
+  frame.init.bcntl = INIT_NONCE_SIZE;
+  assert_int_equal(CTAPHID_OutEvent((uint8_t *)&frame), 1);
+  assert_int_equal(CTAPHID_Loop(0), LOOP_SUCCESS);
+  assert_int_equal(hid_capture_count, 1);
+  assert_int_equal(hid_capture[0].init.cmd, CTAPHID_INIT);
+  CTAPHID_INIT_RESP init;
+  memcpy(&init, hid_capture[0].init.data, sizeof(init));
+  assert_true(init.capFlags & CAPABILITY_NMSG);
+  assert_true(init.capFlags & CAPABILITY_CBOR);
 
-  device_init();
-  assert_int_equal(applets_install(), 0);
-  assert_int_equal(
-      capture_ctaphid_msg(case4_get_info, sizeof(case4_get_info), case4_response, sizeof(case4_response), &case4_len),
-      0);
-  assert_int_equal(case4_len, case3_len);
-  assert_memory_equal(case4_response, case3_response, case3_len);
-
-  device_init();
-  assert_int_equal(applets_install(), 0);
-  assert_int_equal(capture_ctaphid_msg(case4_limited_get_info, sizeof(case4_limited_get_info), limited_response,
-                                       sizeof(limited_response), &limited_len),
-                   0);
-  assert_int_equal(limited_len, 3);
-  assert_int_equal(limited_response[0], 0x00);
-  assert_int_equal(limited_response[1], 0x61);
-  assert_true(apdu_response_source_active());
-
-  assert_int_equal(capture_ctaphid_msg(get_response, sizeof(get_response), continuation_response,
-                                       sizeof(continuation_response), &continuation_len),
-                   0);
-  assert_int_equal(continuation_len, case3_len - 1);
-  assert_memory_equal(continuation_response, case3_response + 1, continuation_len);
-  assert_false(apdu_response_source_active());
+  frame.init.cmd = CTAPHID_MSG;
+  frame.init.bcntl = 5;
+  memcpy(frame.init.data, "\x00\x03\x00\x00\x00", 5);
+  assert_int_equal(CTAPHID_OutEvent((uint8_t *)&frame), 1);
+  assert_int_equal(CTAPHID_Loop(0), LOOP_SUCCESS);
+  assert_int_equal(hid_capture_count, 2);
+  assert_int_equal(hid_capture[1].init.cmd, CTAPHID_ERROR);
+  assert_int_equal(hid_capture[1].init.data[0], ERR_INVALID_CMD);
+  assert_int_equal(device_applet_session_owner(), DEVICE_APPLET_SESSION_NONE);
 }
 
 static void test_ndef_chained_update_and_streaming_read(void **state) {
@@ -2713,7 +2685,7 @@ static void test_ctap_make_credential_rejects_enterprise_attestation(void **stat
   assert_int_equal(applets_install(), 0);
 
   for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
-    size_t req_len = build_third_party_payment_make_credential(req, false, true);
+    size_t req_len = build_third_party_payment_make_credential(req, false, true, COSE_ALG_ES256);
     req[1] = 0xA7;
     req[req_len++] = MC_REQ_ENTERPRISE_ATTESTATION;
     req[req_len++] = cases[i].value;
@@ -2878,7 +2850,7 @@ static void test_ctap_hid_third_party_payment_round_trip(void **state) {
   assert_int_equal(write_attr("ctap_cert", 0, fido_private_key, sizeof(fido_private_key)), 0);
   assert_int_equal(write_file("ctap_cert", cert, 0, sizeof(cert), 1), 0);
 
-  mc_req_len = build_third_party_payment_make_credential(mc_req, false, true);
+  mc_req_len = build_third_party_payment_make_credential(mc_req, false, true, COSE_ALG_ES256);
   assert_int_equal(
       ctap_process_cbor_stream_with_src(mc_req, mc_req_len, scratch, sizeof(scratch), &source, CTAP_SRC_HID), 1);
   assert_non_null(source.read);
@@ -2940,7 +2912,7 @@ static void test_ctap_hid_credential_management_returns_third_party_payment(void
   assert_int_equal(write_attr("ctap_cert", 0, fido_private_key, sizeof(fido_private_key)), 0);
   assert_int_equal(write_file("ctap_cert", cert, 0, sizeof(cert), 1), 0);
 
-  mc_req_len = build_third_party_payment_make_credential(mc_req, true, true);
+  mc_req_len = build_third_party_payment_make_credential(mc_req, true, true, COSE_ALG_ES256);
   assert_int_equal(
       ctap_process_cbor_stream_with_src(mc_req, mc_req_len, scratch, sizeof(scratch), &source, CTAP_SRC_HID), 1);
   assert_non_null(source.read);
@@ -3825,8 +3797,8 @@ static void check_fido_usb_private_management_select(apdu_transport_t transport)
     assert_int_equal(build_capdu(&capdu, management, len), 0);
     process_apdu_from(&capdu, &rapdu, transport);
     assert_int_equal(rapdu.sw, SW_NO_ERROR);
-    assert_int_equal(rapdu.len, 6);
-    assert_memory_equal(rapdu.data, "U2F_V2", 6);
+    assert_int_equal(rapdu.len, sizeof("FIDO_2_0") - 1);
+    assert_memory_equal(rapdu.data, "FIDO_2_0", rapdu.len);
   }
   assert_int_equal(build_capdu(&capdu, info, sizeof(info)), 0);
   process_apdu_from(&capdu, &rapdu, transport);
@@ -4596,7 +4568,7 @@ static void test_admin_sm2_config_validation(void **state) {
   (void)state;
   const int32_t invalid_curves[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 256, 257, 258, 259};
   const int32_t valid_curves[] = {9, 23, 24, 255, 260, -1, -65536, -65537, INT32_MIN, INT32_MAX};
-  const int32_t invalid_algorithms[] = {COSE_ALG_ES256, COSE_ALG_EDDSA, COSE_ALG_ML_DSA_65};
+  const int32_t invalid_algorithms[] = {COSE_ALG_ES256, COSE_ALG_ES384, COSE_ALG_EDDSA, COSE_ALG_ML_DSA_65};
   uint8_t c_buf[64], r_buf[64];
   CAPDU capdu = {.data = c_buf};
   RAPDU rapdu = {.data = r_buf};
@@ -5247,7 +5219,7 @@ static void session_fido_sign_between_openpgp_apdus(void **unused) {
   credential_id cid;
   size_t auth_len;
   const uint8_t query[] = {0, 0x20, 0, 0x81};
-  size_t n = build_third_party_payment_make_credential(request, false, true);
+  size_t n = build_third_party_payment_make_credential(request, false, true, COSE_ALG_ES256);
   size_t size = session_hid_cbor(request, n, response, sizeof(response));
   assert_int_equal(response[0], 0);
   assert_int_equal(test_cbor_get_auth_data(response, size, MC_RESP_AUTH_DATA, auth, sizeof(auth), &auth_len), 0);
@@ -5261,25 +5233,6 @@ static void session_fido_sign_between_openpgp_apdus(void **unused) {
   device_applet_session_release(DEVICE_APPLET_SESSION_CCID);
   set_test_tick(0);
   usb_device.dev_state = USBD_STATE_DEFAULT;
-}
-
-static void session_msg_source_releases_execution(void **unused) {
-  (void)unused;
-  session_setup_openpgp();
-  const uint8_t request[] = {0x80, CTAP_INS_MSG, 0, 0, 0, 0, 1, CTAP_GET_INFO, 0, 0};
-  uint8_t response[1024];
-  size_t len;
-  assert_int_equal(capture_ctaphid_msg(request, sizeof(request), response, sizeof(response), &len), 0);
-  assert_true(len > 57);
-  assert_int_equal(response[0], 0);
-  assert_memory_equal(response + len - 2, "\x90\x00", 2);
-  assert_false(apdu_response_source_active());
-  assert_int_equal(device_applet_session_owner(), DEVICE_APPLET_SESSION_NONE);
-  const uint8_t query[] = {0, 0x20, 0, 0x81};
-  assert_int_equal(session_ccid_apdu(query, sizeof(query)), SW_NO_ERROR);
-  device_applet_session_release(DEVICE_APPLET_SESSION_CCID);
-  usb_device.dev_state = USBD_STATE_DEFAULT;
-  set_test_tick(0);
 }
 
 static void session_failed_receive_preserves_context(void **unused) {
@@ -5338,29 +5291,6 @@ static void session_usb_reset_defers_cleanup(void **unused) {
   assert_int_equal(session_ccid_apdu(query, sizeof(query)), SW_FILE_NOT_FOUND);
   assert_int_equal(session_ccid_apdu(session_select, sizeof(session_select)), SW_NO_ERROR);
   assert_int_equal(session_ccid_apdu(query, sizeof(query)), SW_PIN_RETRIES | 3);
-  device_applet_session_release(DEVICE_APPLET_SESSION_CCID);
-  usb_device.dev_state = USBD_STATE_DEFAULT;
-  set_test_tick(0);
-}
-
-static void session_hid_source_retains_lease_until_init(void **unused) {
-  (void)unused;
-  session_setup_openpgp();
-  assert_int_equal(device_applet_session_acquire(DEVICE_APPLET_SESSION_CTAPHID), 0);
-  static const uint8_t bytes[300] = {0x55};
-  apdu_response_source_set(sizeof(bytes), SW_NO_ERROR, apdu_response_source_read_memory, NULL, (void *)bytes);
-  device_applet_session_release(DEVICE_APPLET_SESSION_CTAPHID);
-  assert_int_equal(device_applet_session_owner(), DEVICE_APPLET_SESSION_CTAPHID);
-  assert_int_equal(device_applet_session_acquire(DEVICE_APPLET_SESSION_CCID), -1);
-  session_getinfo_busy();
-  assert_true(apdu_response_source_active());
-  CTAPHID_FRAME init = make_hid_init(0x12345678, CTAPHID_INIT, 8);
-  CTAPHID_OutEvent((uint8_t *)&init);
-  CTAPHID_Loop(0);
-  assert_false(apdu_response_source_active());
-  assert_int_equal(device_applet_session_owner(), DEVICE_APPLET_SESSION_NONE);
-  const uint8_t query[] = {0, 0x20, 0, 0x81};
-  assert_int_equal(session_ccid_apdu(query, sizeof(query)), SW_NO_ERROR);
   device_applet_session_release(DEVICE_APPLET_SESSION_CCID);
   usb_device.dev_state = USBD_STATE_DEFAULT;
   set_test_tick(0);
@@ -5568,10 +5498,8 @@ int main() {
       cmocka_unit_test(test_nfc_other_ctap_handlers),
       cmocka_unit_test(test_nfc_command_and_frame_errors),
       cmocka_unit_test(test_ccid_busy_drains_and_backpressures),
-      cmocka_unit_test(session_hid_source_retains_lease_until_init),
       cmocka_unit_test(session_usb_reset_defers_cleanup),
       cmocka_unit_test(session_failed_receive_preserves_context),
-      cmocka_unit_test(session_msg_source_releases_execution),
       cmocka_unit_test(session_openpgp_long_idle),
       cmocka_unit_test(session_acquire_interrupt_boundary),
       cmocka_unit_test(session_descriptors_preserve_response),
@@ -5618,15 +5546,13 @@ int main() {
       cmocka_unit_test(test_ccid_short_apdu_only),
       cmocka_unit_test(test_ccid_oversized_apdu_drains),
       cmocka_unit_test(test_fido_chained_make_credential_nfc),
-      cmocka_unit_test(test_fido_ctap1_register_nfc),
       cmocka_unit_test(test_large_blob_noncanonical_string_offset),
       cmocka_unit_test(test_applet_session_tick_wraparound),
       cmocka_unit_test(test_pin_uv_auth_token_timer_wraparound),
       cmocka_unit_test(test_pin_uv_auth_token_invalid_auth_does_not_refresh_timer),
       cmocka_unit_test(test_pin_uv_auth_token_max_lifetime),
-      cmocka_unit_test(test_fido_ctap1_register_rejects_missing_attestation_key),
       cmocka_unit_test(test_fido_reset_nfc_bypasses_user_presence),
-      cmocka_unit_test(test_fido_u2f_without_select),
+      cmocka_unit_test(test_fido_rejects_u2f_apdus),
       cmocka_unit_test(test_fido_cbor_after_reset_without_select),
       cmocka_unit_test(test_fido_chained_cbor_after_reset_without_select),
       cmocka_unit_test(test_ctap_deselect_clears_get_next_assertion_state),
@@ -5644,6 +5570,9 @@ int main() {
       cmocka_unit_test(test_ctap_install_rebuilds_state_with_empty_attestation_cert),
       cmocka_unit_test(test_ctap_hid_get_info_stream_source),
       cmocka_unit_test(test_ctap_algorithm_policy),
+#if !CTAP_RESTRICT_ALGORITHMS
+      cmocka_unit_test(test_ctap_es384_credential),
+#endif
       cmocka_unit_test(test_ctap_kh_cache_lifecycle),
       cmocka_unit_test(test_ctap_pin_state_read_errors_are_propagated),
       cmocka_unit_test(test_ctap_hid_get_info_with_force_pin_change_is_canonical),
@@ -5656,7 +5585,7 @@ int main() {
       cmocka_unit_test(test_usb_string_descriptor_wire_encoding),
       cmocka_unit_test(test_ctaphid_sustains_fifty_reports),
       cmocka_unit_test(test_ctaphid_large_ping_is_consumed_incrementally),
-      cmocka_unit_test(test_ctaphid_msg_case3_and_case4_send_complete_response),
+      cmocka_unit_test(test_ctaphid_rejects_msg),
       cmocka_unit_test(test_ndef_chained_update_and_streaming_read),
       cmocka_unit_test(test_ctap_config_empty_request_is_legacy_unhandled),
       cmocka_unit_test(test_ctap_config_toggle_always_uv_without_pin),

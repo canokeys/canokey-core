@@ -570,6 +570,14 @@ static void process_apdu_impl(CAPDU *capdu, RAPDU *rapdu, apdu_transport_t trans
         break;
       }
     }
+    if (i == APPLET_FIDO) {
+      // CTAP 2.2 §11.3.3 specifies this version for CTAP2-only authenticators.
+      static const uint8_t version[] = "FIDO_2_0";
+      memcpy(rapdu_chaining.rapdu.data, version, sizeof(version) - 1);
+      rapdu_chaining.rapdu.len = sizeof(version) - 1;
+      rapdu_chaining.rapdu.sw = SW_NO_ERROR;
+      goto output;
+    }
     if (i == end) {
       reject_usb_fido_select(transport);
       LL = 0;

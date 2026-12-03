@@ -9,7 +9,7 @@
 
 Core implementations of an open-source security key, supporting:
 
-* U2F / FIDO2 with ed25519 and HMAC-secret
+* FIDO2 with ES256, ES384, Ed25519 and HMAC-secret
 * OpenPGP Card V3.4, [Supported Algorithm List](https://docs.canokeys.org/userguide/openpgp/#supported-algorithm)
 * PIV (NIST SP 800-73-4 plus CanoKey RSA, EC, Ed/X25519, SM2, and PQC
   algorithm extensions)
@@ -18,7 +18,7 @@ Core implementations of an open-source security key, supporting:
 
 The USB mode contains 3 different interfaces:
 
-* Interface 0: U2F / FIDO2, which is an HID interface
+* Interface 0: FIDO2, which is an HID interface
 * Interface 1: PIV/OpenPGP/OATH Card, which is a CCID interface
 * Interface 2: WebUSB, which is not a standard interface
 * Interface 3: Keyboard
@@ -56,16 +56,15 @@ command/response. No watchdog, continuation expiry or WebUSB timing change is
 introduced.
 
 USB arbitration separates one persistent APDU card context from the single
-execution workspace. Native HID CBOR/MSG activity preserves an idle OpenPGP
+execution workspace. Native HID CBOR activity preserves an idle OpenPGP
 selection and PIN authorization; it does not run global applet poweroff.
 There is no two-second APDU lease expiry. OpenPGP decipher/import/certificate
 continuations, PIV continuations, FIDO input chains, and pending response sources
 retain their backing across arbitrary command gaps and refuse competitors.
 The owner must complete/abandon the operation or use an applicable reset path.
-CCID slot reset cannot preempt a CTAPHID-owned session. An abandoned HID MSG
-continuation can be cleared by CTAPHID INIT once no HID TX stream is active, or
-by USB reset/disconnect. A stalled HID IN stream has no watchdog and may block
-INIT as well; resume reading it or reset/disconnect USB. The same limitation
+CCID slot reset cannot preempt a CTAPHID-owned session. A stalled HID IN stream
+has no watchdog and may block INIT as well. Resume reading it or reconnect USB.
+The same limitation
 applies when a host stops reading another shared-backed HID response.
 An ordinary completed APDU can yield; crypto and touch waits remain serialized.
 The execution arbiter reserves its transition before checking resource ownership,

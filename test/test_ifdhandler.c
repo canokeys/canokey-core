@@ -39,8 +39,8 @@ static void select_applet(const uint8_t *command, size_t len, uint16_t expected)
   DWORD received = exchange(command, len, response, sizeof(response));
   assert_int_equal(status(response, received), expected);
   if (expected == SW_NO_ERROR) {
-    assert_int_equal(received, 8);
-    assert_memory_equal(response, "U2F_V2", 6);
+    assert_int_equal(received, 10);
+    assert_memory_equal(response, "FIDO_2_0", 8);
   }
 }
 

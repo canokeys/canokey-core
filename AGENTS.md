@@ -8,7 +8,7 @@
 
 `canokey-core` is a platform-independent C11 library implementing an open-source security key. It supports:
 
-- **FIDO2 / U2F** (CTAP2/CTAP1, Ed25519, HMAC-secret, ML-DSA-65)
+- **FIDO2** (CTAP2, ES384, Ed25519, HMAC-secret, ML-DSA-65)
 - **OpenPGP Card V3.4** (RSA 2048/3072/4096, ECDSA, Ed25519, X25519)
 - **PIV** (NIST SP 800-73-4 plus CanoKey extensions: RSA-2048/3072/4096,
   P-256/P-384/P-521, secp256k1, SM2, Ed25519, X25519, ML-DSA-65, and
@@ -363,14 +363,14 @@ Use this helper for any response that does not fit `APDU_BUFFER_SIZE` instead of
 
 ### CTAP transport entrypoints
 
-APDU transports require an explicit FIDO SELECT before CTAP/U2F commands.
+APDU transports require an explicit FIDO SELECT before CTAP2 commands.
 CCID and WebUSB require the same private management SELECT `00 A4 04 00 08 F043414E4F464944`;
 NFC uses the standard SELECT `00 A4 04 00 08 A0000006472F0001`.
 The USB SELECT accepts the exact eight-byte AID, with absent Le or Le `00`,
-returns `U2F_V2 / 9000`, requires no PIN, and writes no persistent data. CTAP
+returns `FIDO_2_0 / 9000`, requires no PIN, and writes no persistent data. CTAP
 commands retain their existing size, continuation, permission and retry rules.
-A rejected CCID/WebUSB SELECT clears an existing FIDO selection, preventing subsequent
-U2F_VERSION discovery from inheriting it, including rejected P2 values and disabled applets.
+A rejected CCID/WebUSB SELECT clears an existing FIDO selection, including when P2 is
+invalid or the applet is disabled. Later FIDO commands require a successful SELECT.
 The virtual PC/SC card treats a simulated USB/NFC mode change as a disconnect, clearing
 selection, security state and pending continuations; clients must SELECT again in either direction.
 The private AID shares no existing applet prefix, including on older firmware with
@@ -382,7 +382,7 @@ none is selected. This includes chained and NFC extended FIDO APDUs. CCID reject
 A successful CCID slot power-on/off (including PC/SC `SCARD_RESET_CARD`)
 clears applet selection as well as security and chain state; SELECT is required
 again. A refused reset must preserve the active session. Ordinary session
-release/preemption is not a slot reset. Native CTAPHID CBOR/MSG dispatch remains
+release/preemption is not a slot reset. Native CTAPHID CBOR dispatch remains
 independent of APDU applet selection.
 
 `CTAPHID_Execute_Cbor()` receives a full HID CBOR message:
@@ -391,13 +391,6 @@ independent of APDU applet selection.
 - Larger requests may live in PKE-backed RX staging.
 - HID RX staging may back a `ctap_req_src_t` only while the command is still parsing bytes and before any operation that may reuse PKE.
 - `authenticatorGetInfo` should emit from const segments. Large `makeCredential`, `getAssertion`, and credential-management responses may stream from prepared memory, files, or generated segments.
-
-`CTAPHID_Execute_Msg()` wraps CTAP APDU over HID:
-
-- The APDU header is small and can be copied to stack.
-- The APDU data field may be source-backed.
-- U2F APDUs are direct-memory users and require stable contiguous input.
-- Do not point `CAPDU.data` at stack header storage for source-backed requests. Source-backed APDU paths must not dereference `DATA` for the payload except for deliberately materialized bytes.
 
 CTAP over `CCID` / `WebUSB` / NFC APDU:
 
@@ -491,7 +484,7 @@ For `largeBlobs.set`, choose and document one command-specific contract before e
 |---|---|
 | CMocka unit tests | `ctest` after building with `-DENABLE_TESTS=ON` |
 | FIDO2 conformance | `virt-card/fido-hid-over-udp` + `fido2-tests/` |
-| PC/SC integration | `u2f-virt-card` shared library + `test-via-pcsc/` |
+| PC/SC integration | `canokey-virt-card` shared library + `test-via-pcsc/` |
 | Real-hardware tests | `test-real/` (requires a physical device) |
 | Fuzzing | `-DENABLE_FUZZING=ON` builds `afl-fuzzer`; run with AFL++ (`afl-fuzz`), GNU GCC required (directly or via afl-gcc-fast) |
 | APDU replay | `-DENABLE_APDU_REPLAY=ON` builds `apdu-replay` (`fuzzer/apdu-replay.c`): line-based stdin/stdout APDU replayer over the virt-card, host half of the hardware differential fuzzer. Unlike the fuzzer build it defines `TEST` but not `FUZZ`, so PIN/touch gates behave like real firmware |

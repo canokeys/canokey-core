@@ -196,8 +196,8 @@ static void nfc_test_fixture(bool le) {
   uint8_t select[] = {0, 0xA4, 4, 0, 8, 0xA0, 0, 0, 6, 0x47, 0x2F, 0, 1, 0};
   uint8_t response[32];
   size_t n = nfc_test_exchange(select, le ? 14 : 13, 4, response, sizeof(response));
-  assert_int_equal(n, 8);
-  assert_memory_equal(response, "U2F_V2\x90\x00", 8);
+  assert_int_equal(n, 10);
+  assert_memory_equal(response, "FIDO_2_0\x90\x00", 10);
 }
 
 static void test_nfc_recovery_irq_mask(void **unused) {
@@ -584,8 +584,8 @@ static void test_nfc_coalesced_activation(void **unused) {
     nfc_test_handler();
     nfc_test_loop();
     if (state == 9 || state == 10) {
-      assert_int_equal(nfc_test_tx_len, 9);
-      assert_memory_equal(nfc_test_tx + 1, "U2F_V2\x90\x00", 8);
+      assert_int_equal(nfc_test_tx_len, 11);
+      assert_memory_equal(nfc_test_tx + 1, "FIDO_2_0\x90\x00", 10);
     } else {
       assert_int_equal(nfc_test_tx_len, 0);
       assert_int_equal(next_state, TO_RECEIVE);
@@ -731,7 +731,7 @@ static void test_nfc_extended_mc_ga(void **unused) {
   uint8_t body[1200], cmd[1210], out[2048], auth[512];
   credential_id cid;
   size_t auth_len;
-  size_t len = build_third_party_payment_make_credential(body, false, true);
+  size_t len = build_third_party_payment_make_credential(body, false, true, COSE_ALG_ES256);
   // Extend the semantic exclusion list with foreign credential handles.
   ++body[1];
   uint8_t *p = body + len;
@@ -1142,7 +1142,8 @@ static void test_nfc_deferred_cancellation(void **unused) {
     assert_memory_equal(out, "\x6A\x82", 2);
     const uint8_t select[] = {0, 0xA4, 4, 0, 8, 0xA0, 0, 0, 6, 0x47, 0x2F, 0, 1, 0};
     n = nfc_test_exchange(select, sizeof(select), 3, out, sizeof(out));
-    assert_int_equal(n, 8);
+    assert_int_equal(n, 10);
+    assert_memory_equal(out, "FIDO_2_0\x90\x00", 10);
     n = nfc_test_exchange(cmd, len, 7, out, sizeof(out));
     assert_int_equal(out[0], 0);
     assert_memory_equal(out + n - 2, "\x90\x00", 2);

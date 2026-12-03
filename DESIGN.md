@@ -3,7 +3,7 @@
 A platform-independent security-key core for constrained microcontrollers.
 
 canokey-core implements several security-key applications in one firmware
-core: FIDO2/U2F, OpenPGP, PIV, OATH, NDEF, PASS, and the administrative
+core: FIDO2, OpenPGP, PIV, OATH, NDEF, PASS, and the administrative
 interface. It is not a board support package. Hardware-specific behavior such
 as clocks, timers, randomness, flash layout, touch sensing, NFC signaling, and
 optional crypto acceleration belongs to the platform port.

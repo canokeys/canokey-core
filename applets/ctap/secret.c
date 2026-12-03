@@ -223,7 +223,7 @@ bool ctap_credential_algorithm_supported(int32_t alg) {
 #if CTAP_RESTRICT_ALGORITHMS
   return false;
 #else
-  return alg == COSE_ALG_ML_DSA_65 || alg == ctap_sm2_attr.algo_id;
+  return alg == COSE_ALG_ES384 || alg == COSE_ALG_ML_DSA_65 || alg == ctap_sm2_attr.algo_id;
 #endif
 }
 
@@ -231,6 +231,8 @@ key_type_t cose_alg_to_key_type(int alg) {
   switch (alg) {
   case COSE_ALG_ES256:
     return SECP256R1;
+  case COSE_ALG_ES384:
+    return SECP384R1;
   case COSE_ALG_EDDSA:
     return ED25519;
   default:
@@ -287,13 +289,25 @@ int increase_counter(uint32_t *counter) {
   return 0;
 }
 
-static void generate_credential_id_nonce_tag(credential_id *kh, uint8_t kh_key[KH_KEY_SIZE], ecc_key_t *key) {
-  // works for ECC algorithms with a 256-bit private key
+static void derive_credential_key_and_tag(const credential_id *kh, const uint8_t *kh_key, ecc_key_t *key) {
+  size_t key_len = KH_KEY_SIZE;
+  if (kh->alg_type == COSE_ALG_ES384) {
+    // ES384 uses the first 48 bytes of a separate HMAC-SHA-512 derivation.
+    // The nonce includes the discoverability and protection bytes.
+    hmac_sha512(kh_key, KH_KEY_SIZE, kh->nonce, sizeof(kh->nonce), key->pub);
+    key_len = ES384_SCALAR_SIZE;
+    memcpy(key->pri, key->pub, key_len);
+    memzero(key->pub, SHA512_DIGEST_LENGTH);
+  } else {
+    hmac_sha256(kh_key, KH_KEY_SIZE, kh->nonce, sizeof(kh->nonce), key->pri);
+  }
+  // The handle stores the first CREDENTIAL_TAG_SIZE bytes of this MAC.
+  hmac_sha256(key->pri, key_len, kh->rp_id_hash, sizeof(kh->rp_id_hash), key->pub);
+}
+
+static void generate_credential_id_nonce_tag(credential_id *kh, const uint8_t *kh_key, ecc_key_t *key) {
   random_buffer(kh->nonce, CREDENTIAL_NONCE_SIZE);
-  // private key = hmac-sha256(device private key, nonce)
-  hmac_sha256(kh_key, KH_KEY_SIZE, kh->nonce, sizeof(kh->nonce), key->pri);
-  // tag = left(hmac-sha256(private key, rpIdHash or appid), 16), stored in kh.tag via key.pub
-  hmac_sha256(key->pri, KH_KEY_SIZE, kh->rp_id_hash, sizeof(kh->rp_id_hash), key->pub);
+  derive_credential_key_and_tag(kh, kh_key, key);
   memcpy(kh->tag, key->pub, sizeof(kh->tag));
   DBG_MSG("Credential tag generated\n");
 }
@@ -371,10 +385,7 @@ int verify_key_handle(const credential_id *kh, ecc_key_t *key) {
   int ret = read_kh_key(key->pub); // use key.pub to store kh key first
   if (ret < 0) return ret;
 
-  // get private key
-  hmac_sha256(key->pub, KH_KEY_SIZE, kh->nonce, sizeof(kh->nonce), key->pri);
-  // get tag, store in key->pub, which should be verified first outside this function
-  hmac_sha256(key->pri, KH_KEY_SIZE, kh->rp_id_hash, sizeof(kh->rp_id_hash), key->pub);
+  derive_credential_key_and_tag(kh, key->pub, key);
   if (memcmp_s(key->pub, kh->tag, sizeof(kh->tag)) != 0) {
     DBG_MSG("Incorrect key handle\n");
     memzero(key, sizeof(ecc_key_t));
@@ -414,6 +425,20 @@ size_t sign_with_device_key(const uint8_t *input, size_t input_len, uint8_t *sig
   return sig_len;
 }
 
+#ifdef USE_MBEDCRYPTO
+__attribute__((weak)) int ctap_platform_sha384(const uint8_t *input, size_t len,
+                                              uint8_t digest[CTAP_SHA384_DIGEST_SIZE]) {
+  uint8_t hash[CTAP_SHA384_DIGEST_SIZE];
+  size_t hash_len;
+  if (psa_crypto_init() != PSA_SUCCESS ||
+      psa_hash_compute(PSA_ALG_SHA_384, input, len, hash, sizeof(hash), &hash_len) != PSA_SUCCESS ||
+      hash_len != sizeof(hash))
+    return -1;
+  memcpy(digest, hash, sizeof(hash));
+  return 0;
+}
+#endif
+
 int sign_with_private_key(int32_t alg_type, ecc_key_t *key, const uint8_t *input, size_t len, uint8_t *sig) {
 #if CTAP_RESTRICT_ALGORITHMS
   if (!ctap_credential_algorithm_supported(alg_type)) return -1;
@@ -448,6 +473,8 @@ int sign_with_private_key(int32_t alg_type, ecc_key_t *key, const uint8_t *input
     sm3_update(&sm3, z, SM3_DIGEST_LENGTH);
     sm3_update(&sm3, input, len);
     sm3_final(&sm3, sig);
+  } else if (key_type == SECP384R1) {
+    if (ctap_platform_sha384(input, len, sig) < 0) return -1;
   } else {
     sha256_ctx_t sha256;
     sha256_init(&sha256);
@@ -463,7 +490,7 @@ int sign_with_private_key(int32_t alg_type, ecc_key_t *key, const uint8_t *input
 
   if (key_type == SM2) return SIGNATURE_LENGTH[key_type];
 
-  // For ES256, convert the signature to ansi format
+  // WebAuthn ECDSA responses encode the signature as an ASN.1 DER sequence.
   DBG_MSG("Raw signature: ");
   PRINT_HEX(sig, SIGNATURE_LENGTH[key_type]);
   return ecdsa_sig2ansi(PRIVATE_KEY_LENGTH[key_type], sig, sig);

@@ -4,15 +4,6 @@ set -e
 
 readonly FIDO2_TESTS_REF=f92e8d9a7692b4a540f05f9e63b269661d667876
 
-if [ ! -d u2f-ref-code ]; then
-  git clone --depth 1 https://github.com/google/u2f-ref-code.git
-  pushd u2f-ref-code/u2f-tests/HID
-  git clone --depth 1 -b lollipop-release https://android.googlesource.com/platform/system/core
-  cd ../NFC; make
-  cd ../HID; make
-  popd
-fi
-
 if [ ! -d fido2-tests ]; then
   git clone https://github.com/canokeys/fido2-tests.git
 fi

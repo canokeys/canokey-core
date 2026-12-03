@@ -130,15 +130,10 @@ def split_at_placeholder(data, placeholder):
 def build_segments(c, restrict_algorithms=False):
     segments = {}
 
-    versions_u2f = (encode_array_header(4) + encode_text("U2F_V2") +
-                    encode_text("FIDO_2_0") + encode_text("FIDO_2_1") + encode_text("FIDO_2_3"))
-    versions_no_u2f = (encode_array_header(3) +
-                       encode_text("FIDO_2_0") + encode_text("FIDO_2_1") + encode_text("FIDO_2_3"))
-
     segments["cbor_gi_prefix_before_versions"] = encode_map_header(21) + encode_uint(c['GI_RESP_VERSIONS'])
     segments["cbor_gi_prefix_before_versions_force"] = encode_map_header(22) + encode_uint(c['GI_RESP_VERSIONS'])
-    segments["cbor_gi_versions_with_u2f"] = versions_u2f
-    segments["cbor_gi_versions_without_u2f"] = versions_no_u2f
+    segments["cbor_gi_versions"] = (encode_array_header(3) +
+                                    encode_text("FIDO_2_0") + encode_text("FIDO_2_1") + encode_text("FIDO_2_3"))
 
     after_versions = bytearray()
     after_versions += encode_uint(c['GI_RESP_EXTENSIONS'])
@@ -183,11 +178,12 @@ def build_segments(c, restrict_algorithms=False):
     after_versions += encode_uint(c['GI_RESP_TRANSPORTS'])
     after_versions += encode_array_header(2) + encode_text("nfc") + encode_text("usb")
     after_versions += encode_uint(c['GI_RESP_ALGORITHMS'])
-    after_versions += encode_array_header(2 if restrict_algorithms else 4)
+    after_versions += encode_array_header(2 if restrict_algorithms else 5)
     after_versions += algorithm_entry(c['COSE_ALG_ES256'])
     after_versions += algorithm_entry(c['COSE_ALG_EDDSA'])
     sm2_marker = b'\xF0SM2ALG'
     if not restrict_algorithms:
+        after_versions += algorithm_entry(c['COSE_ALG_ES384'])
         after_versions += algorithm_entry(c['COSE_ALG_ML_DSA_65'])
         after_versions += encode_map_header(2) + encode_text("alg") + sm2_marker
         after_versions += encode_text("type") + encode_text("public-key")
@@ -329,6 +325,7 @@ def main():
         'CTAP_MAX_RPIDS_FOR_SET_MIN_PIN_LENGTH': None,
         'FIRMWARE_VERSION': None,
         'COSE_ALG_ES256': None,
+        'COSE_ALG_ES384': None,
         'COSE_ALG_EDDSA': None,
         'COSE_ALG_ML_DSA_65': None,
         'CONFIG_CMD_TOGGLE_ALWAYS_UV': None,

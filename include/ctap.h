@@ -31,6 +31,10 @@ int ctap_install_cert(const CAPDU *capdu, RAPDU *rapdu);
 int ctap_read_sm2_config(const CAPDU *capdu, RAPDU *rapdu);
 int ctap_write_sm2_config(const CAPDU *capdu, RAPDU *rapdu);
 
+#define CTAP_SHA384_DIGEST_SIZE 48
+// One-shot SHA-384 for ES384. The input and digest may alias.
+int ctap_platform_sha384(const uint8_t *input, size_t len, uint8_t digest[CTAP_SHA384_DIGEST_SIZE]);
+
 // Platform storage uses the native CTAP_sm2_attr representation, not the APDU wire format.
 int ctap_platform_sm2_config_read(void *cfg, size_t len);
 int ctap_platform_sm2_config_write(const void *cfg, size_t len);

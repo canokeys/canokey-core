@@ -240,8 +240,9 @@
 #define SHARED_SECRET_SIZE_P1         32
 #define SHARED_SECRET_SIZE_P2         64
 #define SHARED_SECRET_SIZE_HMAC       32
-// EC2 coordinates plus full int32 algorithm and curve identifiers.
-#define MAX_COSE_KEY_SIZE             85
+// P-384 EC2 COSE_Key, with two 48-byte coordinates.
+#define ES384_SCALAR_SIZE             48
+#define MAX_COSE_KEY_SIZE             110
 #define PIN_ENC_SIZE_P1               64
 #define PIN_ENC_SIZE_P2               80
 #define PIN_HASH_SIZE_P1              16
@@ -482,11 +483,5 @@ typedef struct {
   int32_t algo_id;
 } __packed CTAP_sm2_attr;
 
-int u2f_register(const CAPDU *capdu, RAPDU *rapdu);
-int u2f_authenticate(const CAPDU *capdu, RAPDU *rapdu);
-int u2f_version(const CAPDU *capdu, RAPDU *rapdu);
-int u2f_select(const CAPDU *capdu, RAPDU *rapdu);
-uint8_t ctap_make_auth_data(uint8_t *rp_id_hash, uint8_t *buf, uint8_t flags, const uint8_t *extension,
-                            size_t extension_size, size_t *len, int32_t alg_type, bool dc, uint8_t cred_protect);
 
 #endif

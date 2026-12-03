@@ -42,7 +42,7 @@ if [ "$#" -eq 0 ]; then
   set -- tests/standard/ tests/vendor/canokeys/
 fi
 
-for tool_dir in u2f-ref-code libfido2 fido2-tests; do
+for tool_dir in libfido2 fido2-tests; do
   if [ ! -d "${WORKDIR}/${tool_dir}" ] && [ -d "/root/${tool_dir}" ]; then
     cp -a "/root/${tool_dir}" "${WORKDIR}/${tool_dir}"
   fi
@@ -58,7 +58,7 @@ echo 0 >/tmp/canokey-test-up
 echo 0 >/tmp/canokey-test-nfc
 killall -9 pcscd 2>/dev/null || true
 
-cp "${BUILD_DIR}/libu2f-virt-card.so" /usr/local/lib/
+cp "${BUILD_DIR}/libcanokey-virt-card.so" /usr/local/lib/
 mkdir -p /etc/reader.conf.d
 cp test-via-pcsc/pcscd-reader.conf /etc/reader.conf.d/
 
@@ -90,7 +90,8 @@ pushd fido2-tests >/dev/null
 for target in "$@"; do
   target_name="$(printf '%s' "${target}" | tr '/:[]' '_____' | tr -cd '[:alnum:]_.-')"
   pytest_log="/artifacts/${target_name}.pytest.log"
-  if ! "${FIDO_PYTHON}" -m pytest --color=yes --vendor canokeys --nfc "${target}" 2>&1 | tee "${pytest_log}"; then
+  if ! "${FIDO_PYTHON}" -m pytest --color=yes --vendor canokeys --nfc \
+      --ignore=tests/standard/u2f --ignore=tests/standard/fido2/test_ctap1_interop.py "${target}" 2>&1 | tee "${pytest_log}"; then
     cp /tmp/pcscd.log "/artifacts/${target_name}.pcscd.log" 2>/dev/null || true
     echo "===== /tmp/pcscd.log ====="
     cat /tmp/pcscd.log || true

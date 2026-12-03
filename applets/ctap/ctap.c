@@ -4,7 +4,6 @@
 #include "ctap-internal.h"
 #include "ctap-parser.h"
 #include "secret.h"
-#include "u2f.h"
 #include <apdu.h>
 #include <applet-scratch.h>
 #include <block-cipher.h>
@@ -97,7 +96,8 @@ static void ctap_sm2_config_set_default(void) {
 }
 
 static bool ctap_sm2_algo_id_valid(int32_t algo_id) {
-  return algo_id != COSE_ALG_ES256 && algo_id != COSE_ALG_EDDSA && algo_id != COSE_ALG_ML_DSA_65;
+  return algo_id != COSE_ALG_ES256 && algo_id != COSE_ALG_ES384 && algo_id != COSE_ALG_EDDSA &&
+         algo_id != COSE_ALG_ML_DSA_65;
 }
 
 static bool ctap_sm2_config_valid(const CTAP_sm2_attr *attr) {
@@ -1126,7 +1126,7 @@ int ctap_write_sm2_config(const CAPDU *capdu, RAPDU *rapdu) {
   return 0;
 }
 
-static int build_cose_key(uint8_t *data, int kty, int algo, int curve, bool has_y) {
+static int build_cose_key(uint8_t *data, int kty, int algo, int curve, size_t coordinate_size, bool has_y) {
   uint8_t buf[MAX_COSE_KEY_SIZE];
   CborEncoder encoder, map_encoder;
 
@@ -1147,12 +1147,12 @@ static int build_cose_key(uint8_t *data, int kty, int algo, int curve, bool has_
   if (ret != CborNoError) return -1;
   ret = cbor_encode_int(&map_encoder, COSE_KEY_LABEL_X);
   if (ret != CborNoError) return -1;
-  ret = cbor_encode_byte_string(&map_encoder, data, 32);
+  ret = cbor_encode_byte_string(&map_encoder, data, coordinate_size);
   if (ret != CborNoError) return -1;
   if (has_y) {
     ret = cbor_encode_int(&map_encoder, COSE_KEY_LABEL_Y);
     if (ret != CborNoError) return -1;
-    ret = cbor_encode_byte_string(&map_encoder, data + 32, 32);
+    ret = cbor_encode_byte_string(&map_encoder, data + coordinate_size, coordinate_size);
     if (ret != CborNoError) return -1;
   }
   ret = cbor_encoder_close_container(&encoder, &map_encoder);
@@ -1198,11 +1198,13 @@ int ctap_consistency_check(void) {
 
 static int ctap_build_cose_key_for_alg(int32_t alg_type, uint8_t *public_key) {
   if (alg_type == COSE_ALG_ES256)
-    return build_cose_key(public_key, COSE_KEY_KTY_EC2, COSE_ALG_ES256, COSE_KEY_CRV_P256, true);
+    return build_cose_key(public_key, COSE_KEY_KTY_EC2, COSE_ALG_ES256, COSE_KEY_CRV_P256, PRI_KEY_SIZE, true);
+  if (alg_type == COSE_ALG_ES384)
+    return build_cose_key(public_key, COSE_KEY_KTY_EC2, COSE_ALG_ES384, COSE_KEY_CRV_P384, ES384_SCALAR_SIZE, true);
   if (alg_type == COSE_ALG_EDDSA)
-    return build_cose_key(public_key, COSE_KEY_KTY_OKP, COSE_ALG_EDDSA, COSE_KEY_CRV_ED25519, false);
+    return build_cose_key(public_key, COSE_KEY_KTY_OKP, COSE_ALG_EDDSA, COSE_KEY_CRV_ED25519, PRI_KEY_SIZE, false);
   if (alg_type == ctap_sm2_attr.algo_id)
-    return build_cose_key(public_key, COSE_KEY_KTY_EC2, ctap_sm2_attr.algo_id, ctap_sm2_attr.curve_id, true);
+    return build_cose_key(public_key, COSE_KEY_KTY_EC2, ctap_sm2_attr.algo_id, ctap_sm2_attr.curve_id, PRI_KEY_SIZE, true);
   return -1;
 }
 
@@ -1279,40 +1281,6 @@ static uint8_t ctap_make_auth_data_from_material(uint8_t *rp_id_hash, uint8_t *b
   }
   *len = outLen;
   return 0;
-}
-
-uint8_t ctap_make_auth_data(uint8_t *rp_id_hash, uint8_t *buf, uint8_t flags, const uint8_t *extension,
-                            size_t extension_size, size_t *len, int32_t alg_type, bool dc, uint8_t cred_protect) {
-  credential_id cid;
-  uint8_t public_key[MAX_COSE_KEY_SIZE];
-  size_t cose_key_size = 0;
-
-  if (flags & FLAGS_AT) {
-    // If no credProtect extension was included in the request the authenticator SHOULD use the default value of 1 for
-    // compatibility with CTAP2.0 platforms.
-    if (cred_protect == CRED_PROTECT_ABSENT) cred_protect = CRED_PROTECT_VERIFICATION_OPTIONAL;
-
-    memcpy(cid.rp_id_hash, rp_id_hash, sizeof(cid.rp_id_hash));
-    if (generate_key_handle(&cid, public_key, alg_type, (uint8_t)dc, cred_protect, false) < 0) {
-      DBG_MSG("Fail to generate a key handle\n");
-      return CTAP2_ERR_UNHANDLED_REQUEST;
-    }
-    int cose_key_size_ret = ctap_build_cose_key_for_alg(alg_type, public_key);
-    if (cose_key_size_ret < 0) {
-      DBG_MSG("Unknown algorithm type\n");
-      return CTAP2_ERR_UNHANDLED_REQUEST;
-    }
-    cose_key_size = (size_t)cose_key_size_ret;
-  }
-
-  uint32_t ctr;
-  if (increase_counter(&ctr) < 0) {
-    DBG_MSG("Fail to increase the counter\n");
-    return CTAP2_ERR_UNHANDLED_REQUEST;
-  }
-
-  return ctap_make_auth_data_from_material(rp_id_hash, buf, flags, extension, extension_size, len,
-                                           (flags & FLAGS_AT) ? &cid : NULL, public_key, cose_key_size, ctr);
 }
 
 /**
@@ -2317,8 +2285,10 @@ step7:
   // auth data
   len = sizeof(data_buf);
   uint8_t flags = (extension_size > 0 ? FLAGS_ED : 0) | (uv ? FLAGS_UV : 0) | (up ? FLAGS_UP : 0);
-  ret = ctap_make_auth_data(ga_state.rp_id_hash, data_buf, flags, extension_buffer, extension_size, &len,
-                            dc.credential_id.alg_type, has_user, credential_cred_protect(&dc.credential_id));
+  uint32_t counter;
+  if (increase_counter(&counter) < 0) return CTAP2_ERR_UNHANDLED_REQUEST;
+  ret = ctap_make_auth_data_from_material(ga_state.rp_id_hash, data_buf, flags, extension_buffer, extension_size, &len,
+                                         NULL, NULL, 0, counter);
   if (ret != 0) return ret;
   ret = cbor_encode_int(&map, MC_RESP_AUTH_DATA);
   CHECK_CBOR_RET(ret);
@@ -2454,9 +2424,7 @@ static int ctap_prepare_get_info_stream(CTAPHID_TxSource *source) {
       ctap_const_stream_add_mem(
           state, cfg.force_pin_change ? cbor_gi_prefix_before_versions_force : cbor_gi_prefix_before_versions,
           sizeof(cbor_gi_prefix_before_versions)) != 0 ||
-      ctap_const_stream_add_mem(state, always_uv ? cbor_gi_versions_without_u2f : cbor_gi_versions_with_u2f,
-                                always_uv ? sizeof(cbor_gi_versions_without_u2f) : sizeof(cbor_gi_versions_with_u2f)) !=
-          0 ||
+      ctap_const_stream_add_mem(state, cbor_gi_versions, sizeof(cbor_gi_versions)) != 0 ||
       ctap_const_stream_add_mem(state, cbor_gi_after_versions_before_always_uv,
                                 sizeof(cbor_gi_after_versions_before_always_uv)) != 0 ||
       cbor_put_bool_inline(state, always_uv) != 0 ||
@@ -2540,7 +2508,7 @@ static uint8_t __attribute__((noinline)) ctap_client_pin(CborEncoder *encoder, c
     CHECK_CBOR_RET(ret);
     ptr = key_map.data.ptr - 1;
     cp_get_public_key(ptr);
-    cose_key_size = build_cose_key(ptr, COSE_KEY_KTY_EC2, COSE_ALG_ECDH_ES_HKDF_256, COSE_KEY_CRV_P256, true);
+    cose_key_size = build_cose_key(ptr, COSE_KEY_KTY_EC2, COSE_ALG_ECDH_ES_HKDF_256, COSE_KEY_CRV_P256, PRI_KEY_SIZE, true);
     if (cose_key_size < 0) return CTAP2_ERR_UNHANDLED_REQUEST;
     key_map.data.ptr = ptr + cose_key_size;
     ret = cbor_encoder_close_container(&map, &key_map);
@@ -3871,35 +3839,8 @@ int ctap_process_apdu_source_with_src(const CAPDU *capdu, const ctap_req_src_t *
       ctap_req_lifetime_end();
       EXCEPT(SW_INS_NOT_SUPPORTED);
     }
-  } else if (CLA == 0x00) {
-    switch (INS) {
-    case U2F_REGISTER:
-      if (ctap_config_always_uv_enabled()) EXCEPT(SW_INS_NOT_SUPPORTED);
-      ret = u2f_register(capdu, rapdu);
-      break;
-    case U2F_AUTHENTICATE:
-      if (ctap_config_always_uv_enabled()) EXCEPT(SW_INS_NOT_SUPPORTED);
-      ret = u2f_authenticate(capdu, rapdu);
-      break;
-    case U2F_VERSION:
-      ret = u2f_version(capdu, rapdu);
-      break;
-    case U2F_SELECT:
-      ret = u2f_select(capdu, rapdu);
-      break;
-    case CTAP_INS_MSG:
-      LL = 0;
-      SW = SW_NO_ERROR;
-      break;
-    default:
-      current_cmd_src = CTAP_SRC_NONE;
-      ctap_req_lifetime_end();
-      EXCEPT(SW_INS_NOT_SUPPORTED);
-    }
   } else {
-    current_cmd_src = CTAP_SRC_NONE;
-    ctap_req_lifetime_end();
-    EXCEPT(SW_CLA_NOT_SUPPORTED);
+    SW = CLA == 0x00 ? SW_INS_NOT_SUPPORTED : SW_CLA_NOT_SUPPORTED;
   }
 
   current_cmd_src = CTAP_SRC_NONE;

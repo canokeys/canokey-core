@@ -53,8 +53,6 @@ static CTAPHID_Channel channel;
 static uint8_t rx_session_owned;
 static volatile uint8_t rx_head;
 static volatile uint8_t rx_tail;
-static CAPDU apdu_cmd;
-static RAPDU apdu_resp;
 static uint8_t (*callback_send_report)(USBD_HandleTypeDef *pdev, uint8_t *report, uint16_t len);
 
 typedef struct {
@@ -89,11 +87,9 @@ static void CTAPHID_MarkCancelPending(uint32_t cid) {
 }
 
 static int CTAPHID_PKESourceRead(void *ctx, uint8_t *out, size_t max_len, size_t *written);
-static int CTAPHID_APDUResponseRead(void *ctx, uint8_t *out, size_t max_len, size_t *written);
 static void CTAPHID_SendErrorResponse(uint32_t cid, uint8_t code);
 static uint8_t CTAPHID_SendCancelResponseIfNeeded(void);
 static void CTAPHID_Execute_Init(void);
-static void CTAPHID_Execute_Msg(void);
 static void CTAPHID_Execute_Cbor(void);
 
 static void CTAPHID_ReleasePKERequestStorage(void *ctx) {
@@ -179,22 +175,16 @@ static uint8_t CTAPHID_DispatchComplete(uint8_t wait_for_user) {
   channel.executing = 1;
   channel.expire = UINT32_MAX;
   const uint8_t cmd = channel.cmd;
-  if ((cmd == CTAPHID_MSG || cmd == CTAPHID_CBOR) && !device_config_is_webauthn_enabled()) {
+  if (cmd == CTAPHID_CBOR && !device_config_is_webauthn_enabled()) {
     CTAPHID_SendErrorResponse(channel.cid, ERR_INVALID_CMD);
     goto dispatch_done;
   }
-  if (wait_for_user && (cmd == CTAPHID_MSG || cmd == CTAPHID_CBOR || cmd == CTAPHID_INIT || cmd == CTAPHID_PING)) {
+  if (wait_for_user && (cmd == CTAPHID_CBOR || cmd == CTAPHID_INIT || cmd == CTAPHID_PING)) {
     CTAPHID_SendErrorResponse(channel.cid, ERR_CHANNEL_BUSY);
     goto dispatch_done;
   }
 
   switch (cmd) {
-  case CTAPHID_MSG:
-    if (channel.bcnt_total < 4)
-      CTAPHID_SendErrorResponse(channel.cid, ERR_INVALID_LEN);
-    else
-      CTAPHID_Execute_Msg();
-    break;
   case CTAPHID_CBOR:
     if (channel.bcnt_total == 0)
       CTAPHID_SendErrorResponse(channel.cid, ERR_INVALID_LEN);
@@ -323,21 +313,6 @@ static int CTAPHID_CloseRejectedSource(const CTAPHID_TxSource *source) {
   return -1;
 }
 
-static int CTAPHID_APDUResponseRead(void *ctx, uint8_t *out, size_t max_len, size_t *written) {
-  const APDU_RESPONSE_SOURCE_VIEW *source = (const APDU_RESPONSE_SOURCE_VIEW *)ctx;
-  const size_t stream_offset = tx_stream.offset;
-  const size_t remaining = source->total_len - source->offset;
-  size_t copied = stream_offset < remaining ? MIN(remaining - stream_offset, max_len) : 0;
-  if (copied != 0) {
-    const int ret = source->read(source->ctx, source->offset + (uint32_t)stream_offset, out, (uint16_t)copied);
-    if (ret < 0 || (size_t)ret != copied) return -1;
-  }
-  if (stream_offset + copied == remaining && copied < max_len) out[copied++] = HI(source->sw);
-  if (copied < max_len) out[copied++] = LO(source->sw);
-  *written = copied;
-  return copied == max_len ? 0 : -1;
-}
-
 static int CTAPHID_MemSourceRead(void *ctx, uint8_t *out, size_t max_len, size_t *written) {
   CTAPHID_MemSource *source = (CTAPHID_MemSource *)ctx;
   size_t copied = MIN(tx_stream.len - tx_stream.offset, max_len);
@@ -359,11 +334,6 @@ void CTAPHID_ReleaseSharedBuffer(void) { release_apdu_buffer(BUFFER_OWNER_CTAPHI
 void CTAPHID_CloseSharedBufferSource(void *ctx) {
   (void)ctx;
   CTAPHID_ReleaseSharedBuffer();
-}
-
-static void CTAPHID_CloseAPDUResponse(void *ctx) {
-  apdu_response_source_clear();
-  CTAPHID_CloseSharedBufferSource(ctx);
 }
 
 static int CTAPHID_TxFillFrame(void) {
@@ -575,15 +545,6 @@ static void CTAPHID_ClosePreparedRequest(void) {
   if (channel.use_pke_buffer) CTAPHID_ReleasePKERequestStorage(NULL);
 }
 
-static void CTAPHID_PayloadSource(const ctap_req_src_t *req_src, size_t offset, size_t len,
-                                  ctap_req_src_t *payload_src) {
-  // CTAPHID MSG wraps an APDU header around CTAP payload bytes. Keep the source
-  // window scoped to LC so APDU handlers cannot read the stack header copy.
-  *payload_src = *req_src;
-  payload_src->base_offset += offset;
-  payload_src->len = len;
-}
-
 void CTAPHID_TxContinue(void) {
   if (!tx_stream.active) return;
   device_applet_session_touch(DEVICE_APPLET_SESSION_CTAPHID);
@@ -600,10 +561,6 @@ static void CTAPHID_SendErrorResponse(uint32_t cid, uint8_t code) {
 }
 
 static void CTAPHID_Execute_Init(void) {
-  if (device_applet_session_owner() == DEVICE_APPLET_SESSION_CTAPHID && apdu_response_source_active()) {
-    apdu_response_source_clear();
-    device_applet_session_release(DEVICE_APPLET_SESSION_CTAPHID);
-  }
   CTAPHID_INIT_RESP *resp = (CTAPHID_INIT_RESP *)channel.data;
   uint32_t resp_cid;
   if (channel.cid == CID_BROADCAST)
@@ -615,102 +572,8 @@ static void CTAPHID_Execute_Init(void) {
   resp->versionMajor = CANOKEY_CTAPHID_DEVICE_VERSION_0;                      // Major version number
   resp->versionMinor = CANOKEY_CTAPHID_DEVICE_VERSION_1;                      // Minor version number
   resp->versionBuild = CANOKEY_CTAPHID_DEVICE_VERSION_2;                      // Build version number
-  resp->capFlags = CAPABILITY_CBOR;            // Capabilities flags
+  resp->capFlags = CAPABILITY_CBOR | CAPABILITY_NMSG;
   CTAPHID_SendResponseAuto(channel.cid, channel.cmd, (uint8_t *)resp, sizeof(CTAPHID_INIT_RESP));
-}
-
-static void CTAPHID_Execute_Msg(void) {
-  if (channel.bcnt_total < 7) {
-    CTAPHID_SendErrorResponse(channel.cid, ERR_INVALID_LEN);
-    return;
-  }
-
-  if (acquire_apdu_interface(DEVICE_APPLET_SESSION_CTAPHID, BUFFER_OWNER_CTAPHID) != 0) {
-    CTAPHID_SendErrorResponse(channel.cid, ERR_CHANNEL_BUSY);
-    return;
-  }
-  rx_session_owned = 0; // The command now owns the session through response completion.
-  ctap_req_src_t req_src;
-  uint8_t *req = CTAPHID_GetRequestBuffer(&req_src);
-  uint8_t error_code = ERR_OTHER;
-  CAPDU *capdu = &apdu_cmd;
-  RAPDU *rapdu = &apdu_resp;
-  uint8_t req_head[7];
-  if (CTAPHID_ReadPreparedRequest(req, &req_src, 0, req_head, sizeof(req_head)) < 0) {
-    goto request_error;
-  }
-  CLA = req_head[0];
-  INS = req_head[1];
-  P1 = req_head[2];
-  P2 = req_head[3];
-  LC = ((uint16_t)req_head[5] << 8) | req_head[6];
-  if (LC > channel.bcnt_total - 7) {
-    error_code = ERR_INVALID_LEN;
-    goto request_error;
-  }
-  const size_t le_len = channel.bcnt_total - 7 - LC;
-  if (le_len == 2) {
-    uint8_t le[2];
-    if (CTAPHID_ReadPreparedRequest(req, &req_src, 7 + LC, le, sizeof(le)) < 0) {
-      goto request_error;
-    }
-    LE = ((uint16_t)le[0] << 8) | le[1];
-    if (LE == 0) LE = 0x10000;
-  } else if (le_len == 0) {
-    LE = 0x10000;
-  } else {
-    error_code = ERR_INVALID_LEN;
-    goto request_error;
-  }
-  capdu->extended = 1;
-  DATA = req ? req + 7 : req_head;
-  RDATA = shared_io_buffer;
-  if (req) {
-    ctap_process_apdu_with_src(capdu, rapdu, CTAP_SRC_HID);
-  } else {
-    ctap_req_src_t payload_src;
-    CTAPHID_PayloadSource(&req_src, 7, LC, &payload_src);
-    ctap_process_apdu_source_with_src(capdu, &payload_src, rapdu, CTAP_SRC_HID);
-  }
-  CTAPHID_ClosePreparedRequest();
-  const APDU_RESPONSE_SOURCE_VIEW *apdu_source = apdu_response_source_view();
-  if (apdu_source && apdu_source->total_len - apdu_source->offset <= capdu->le) {
-    CTAPHID_TxSource source = {
-        .total_len = apdu_source->total_len - apdu_source->offset + 2,
-        .read = CTAPHID_APDUResponseRead,
-        .close = CTAPHID_CloseAPDUResponse,
-        .ctx = (void *)apdu_source,
-    };
-    const int send_ret = CTAPHID_SendStreamSource(channel.cid, channel.cmd, &source);
-    if (send_ret != 0) {
-      device_applet_session_release(DEVICE_APPLET_SESSION_CTAPHID);
-      CTAPHID_SendErrorResponse(channel.cid, ERR_OTHER);
-      return;
-    }
-    return;
-  }
-  if (apdu_source && apdu_response_source_output(rapdu, capdu->le) != 0) {
-    release_apdu_interface(DEVICE_APPLET_SESSION_CTAPHID, BUFFER_OWNER_CTAPHID);
-    CTAPHID_SendErrorResponse(channel.cid, ERR_OTHER);
-    return;
-  }
-  const uint8_t response_pending = apdu_response_source_active();
-  shared_io_buffer[LL] = HI(SW);
-  shared_io_buffer[LL + 1] = LO(SW);
-  const int send_ret = CTAPHID_SendResponse(channel.cid, channel.cmd, shared_io_buffer, LL + 2);
-  CTAPHID_ReleaseSharedBuffer();
-  if (send_ret != 0) {
-    device_applet_session_release(DEVICE_APPLET_SESSION_CTAPHID);
-    CTAPHID_SendErrorResponse(channel.cid, ERR_OTHER);
-    return;
-  }
-  if (!response_pending) device_applet_session_release(DEVICE_APPLET_SESSION_CTAPHID);
-  return;
-
-request_error:
-  CTAPHID_ClosePreparedRequest();
-  release_apdu_interface(DEVICE_APPLET_SESSION_CTAPHID, BUFFER_OWNER_CTAPHID);
-  CTAPHID_SendErrorResponse(channel.cid, error_code);
 }
 
 static void CTAPHID_Execute_Cbor(void) {

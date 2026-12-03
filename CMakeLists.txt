@@ -294,7 +294,7 @@ if(ENABLE_TESTS)
     pkg_search_module(PCSCLITE IMPORTED_TARGET libpcsclite)
     if(PCSCLITE_FOUND)
         add_library(
-            u2f-virt-card
+            canokey-virt-card
             SHARED
             virt-card/usb-dummy.c
             virt-card/device-sim.c
@@ -303,16 +303,16 @@ if(ENABLE_TESTS)
             littlefs/bd/lfs_filebd.c
         )
         target_include_directories(
-            u2f-virt-card
+            canokey-virt-card
             SYSTEM
             PRIVATE virt-card ${PCSCLITE_INCLUDE_DIRS} littlefs
         )
-        target_link_libraries(u2f-virt-card PkgConfig::PCSCLITE canokey-core)
-        add_virt_card_git_revision(u2f-virt-card)
+        target_link_libraries(canokey-virt-card PkgConfig::PCSCLITE canokey-core)
+        add_virt_card_git_revision(canokey-virt-card)
         if(ENABLE_NFC)
             add_cmocka_test(test_ifdhandler
                 SOURCES test/test_ifdhandler.c
-                LINK_LIBRARIES ${CMOCKA_LIBRARIES} u2f-virt-card canokey-core
+                LINK_LIBRARIES ${CMOCKA_LIBRARIES} canokey-virt-card canokey-core
             )
             target_include_directories(test_ifdhandler PRIVATE
                 virt-card ${PCSCLITE_INCLUDE_DIRS} ${CMOCKA_INCLUDE_DIR}
