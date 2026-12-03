@@ -159,7 +159,7 @@ static int append_rx(const uint8_t *data, size_t len) {
           apdu_resp.sw = SW_WRONG_LENGTH;
           if (apdu_cmd.cla == 0x80 && apdu_cmd.ins == CTAP_INS_MSG) {
             apdu_resp.sw = SW_FILE_NOT_FOUND;
-            // Mirror process_apdu_impl's NFC FIDO admission/error order before
+            // Mirror the APDU router and CTAP handler's admission order before
             // staging: selection, P1/P2, then CTAP size. Keep both paths aligned.
             if (apdu_fido_selected()) {
               // Abandon old command chaining before acquiring the new RX staging.

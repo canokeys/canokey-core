@@ -4,6 +4,8 @@
 
 #include <apdu.h>
 #include <ctaphid.h>
+#include <sha.h>
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -24,6 +26,15 @@ uint8_t ctap_install(uint8_t reset);
 void ctap_poweroff(void);
 void ctap_deselect(void);
 void ctap_schedule_runtime_reset(void);
+
+void ctap_apdu_init(void);
+bool ctap_apdu_chain_pending(void);
+bool ctap_apdu_matches_aid(const uint8_t *aid, uint16_t len, apdu_transport_t transport);
+void ctap_apdu_select(RAPDU *rapdu);
+// Returns true for a prepared reply subject to Le and GET RESPONSE. Otherwise, rapdu holds the immediate response.
+bool ctap_apdu_process(CAPDU *capdu, RAPDU *rapdu, RAPDU *reply, apdu_transport_t transport,
+                       const apdu_request_source_t *source);
+
 int ctap_install_private_key(const CAPDU *capdu, RAPDU *rapdu);
 int ctap_install_cert(const CAPDU *capdu, RAPDU *rapdu);
 // Admin wire format: curve_id || algo_id, signed 32-bit two's complement, big-endian.
@@ -31,9 +42,8 @@ int ctap_install_cert(const CAPDU *capdu, RAPDU *rapdu);
 int ctap_read_sm2_config(const CAPDU *capdu, RAPDU *rapdu);
 int ctap_write_sm2_config(const CAPDU *capdu, RAPDU *rapdu);
 
-#define CTAP_SHA384_DIGEST_SIZE 48
 // One-shot SHA-384 for ES384. The input and digest may alias.
-int ctap_platform_sha384(const uint8_t *input, size_t len, uint8_t digest[CTAP_SHA384_DIGEST_SIZE]);
+int ctap_platform_sha384(const uint8_t *input, size_t len, uint8_t digest[SHA384_DIGEST_LENGTH]);
 
 // Platform storage uses the native CTAP_sm2_attr representation, not the APDU wire format.
 int ctap_platform_sm2_config_read(void *cfg, size_t len);

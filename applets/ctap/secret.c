@@ -427,8 +427,8 @@ size_t sign_with_device_key(const uint8_t *input, size_t input_len, uint8_t *sig
 
 #ifdef USE_MBEDCRYPTO
 __attribute__((weak)) int ctap_platform_sha384(const uint8_t *input, size_t len,
-                                              uint8_t digest[CTAP_SHA384_DIGEST_SIZE]) {
-  uint8_t hash[CTAP_SHA384_DIGEST_SIZE];
+                                              uint8_t digest[SHA384_DIGEST_LENGTH]) {
+  uint8_t hash[SHA384_DIGEST_LENGTH];
   size_t hash_len;
   if (psa_crypto_init() != PSA_SUCCESS ||
       psa_hash_compute(PSA_ALG_SHA_384, input, len, hash, sizeof(hash), &hash_len) != PSA_SUCCESS ||

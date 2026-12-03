@@ -363,6 +363,10 @@ Use this helper for any response that does not fit `APDU_BUFFER_SIZE` instead of
 
 ### CTAP transport entrypoints
 
+The APDU router owns applet selection and GET RESPONSE. `applets/ctap/ctap-apdu.c`
+owns FIDO AID matching, the SELECT response, NFC control commands and PKE-backed
+FIDO command chaining.
+
 APDU transports require an explicit FIDO SELECT before CTAP2 commands.
 CCID and WebUSB require the same private management SELECT `00 A4 04 00 08 F043414E4F464944`;
 NFC uses the standard SELECT `00 A4 04 00 08 A0000006472F0001`.
@@ -426,9 +430,10 @@ CTAP over `CCID` / `WebUSB` / NFC APDU:
   to protect the device stack. Latched source cancellation takes precedence over CBOR read/EOF errors.
 - `largeBlobs.get` reuses the segmented CTAP response engine for a small memory prefix and file-backed fragment.
   Do not read a maximum fragment directly into the shared encoder window. Its HID and APDU paths must both stream.
-- FIDO APDU chaining is separate from transport frame aggregation. For a chained FIDO command, `fido_apdu_input()` stages the first and subsequent fragments in PKE and dispatches through `ctap_process_apdu_source_with_src()`.
-- Chained FIDO APDU input in PKE follows the same lifetime rule as CTAPHID PKE-backed RX: it is valid only for immediate parser consumption.
-- `process_apdu()` may clear the PKE-backed FIDO request after the first `apdu_output()` call. APDU response sources must never depend on request PKE.
+- FIDO APDU chaining stages each command fragment in PKE. The CTAP parser consumes
+  the reassembled request through `ctap_process_apdu_source_with_src()`. Response
+  sources must use their own backing because request PKE is released at the end
+  of parsing or at the end of APDU dispatch.
 - NFC mode bypasses user-presence polling because the platform does not initialize LED or touch scanning there. Long NFC operations rely on transport-level WTX and must not persist request snapshots for touch polling.
 
 ### CTAP command lifecycle

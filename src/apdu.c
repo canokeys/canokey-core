@@ -13,6 +13,7 @@
 #include <oath.h>
 #include <openpgp.h>
 #include <piv.h>
+#include <stdbool.h>
 #if ENABLE_IFACE_KBDHID
 #include <kbdhid.h>
 #endif
@@ -36,16 +37,13 @@ static const uint8_t PIV_AID[] = {0xA0, 0x00, 0x00, 0x03, 0x08, 0x00, 0x00, 0x10
 static const uint8_t OATH_AID[] = {0xA0, 0x00, 0x00, 0x05, 0x27, 0x21, 0x01};
 static const uint8_t ADMIN_AID[] = {0xF0, 0x00, 0x00, 0x00, 0x00};
 static const uint8_t OPENPGP_AID[] = {0xD2, 0x76, 0x00, 0x01, 0x24, 0x01};
-static const uint8_t FIDO_AID[] = {0xA0, 0x00, 0x00, 0x06, 0x47, 0x2F, 0x00, 0x01};
-// Private USB management AID, outside existing applet prefixes even on older firmware.
-static const uint8_t FIDO_USB_AID[] = {0xF0, 0x43, 0x41, 0x4E, 0x4F, 0x46, 0x49, 0x44};
 #if ENABLE_APPLET_NDEF
 static const uint8_t NDEF_AID[] = {0xD2, 0x76, 0x00, 0x00, 0x85, 0x01, 0x01};
 #endif
 
 static const uint8_t *const AID[] = {
-    [APPLET_NULL] = NULL,     [APPLET_PIV] = PIV_AID,     [APPLET_FIDO] = FIDO_AID,
-    [APPLET_OATH] = OATH_AID, [APPLET_ADMIN] = ADMIN_AID, [APPLET_OPENPGP] = OPENPGP_AID,
+    [APPLET_NULL] = NULL,      [APPLET_PIV] = PIV_AID,    [APPLET_OATH] = OATH_AID,
+    [APPLET_ADMIN] = ADMIN_AID, [APPLET_OPENPGP] = OPENPGP_AID,
 #if ENABLE_APPLET_NDEF
     [APPLET_NDEF] = NDEF_AID,
 #endif
@@ -54,7 +52,6 @@ static const uint8_t *const AID[] = {
 static const uint8_t AID_Size[] = {
     [APPLET_NULL] = 0,
     [APPLET_PIV] = sizeof(PIV_AID),
-    [APPLET_FIDO] = sizeof(FIDO_AID),
     [APPLET_OATH] = sizeof(OATH_AID),
     [APPLET_ADMIN] = sizeof(ADMIN_AID),
     [APPLET_OPENPGP] = sizeof(OPENPGP_AID),
@@ -64,9 +61,7 @@ static const uint8_t AID_Size[] = {
 };
 
 static uint8_t aid_matches(uint8_t applet, const uint8_t *candidate, uint16_t len, apdu_transport_t transport) {
-  if (applet == APPLET_FIDO && (transport == APDU_TRANSPORT_CCID || transport == APDU_TRANSPORT_WEBUSB)) {
-    return len == sizeof(FIDO_USB_AID) && memcmp(candidate, FIDO_USB_AID, len) == 0;
-  }
+  if (applet == APPLET_FIDO) return ctap_apdu_matches_aid(candidate, len, transport);
   if (applet == APPLET_PIV) {
     // Keep the widely deployed RID-only selector in addition to the two forms in SP 800-73.
     if (len != PIV_AID_COMPAT_RID_SIZE && len != PIV_AID_RIGHT_TRUNCATED_SIZE && len != sizeof(PIV_AID)) return 0;
@@ -78,8 +73,6 @@ static uint8_t aid_matches(uint8_t applet, const uint8_t *candidate, uint16_t le
 
 static volatile uint32_t buffer_owner;
 static RAPDU_CHAINING rapdu_chaining;
-static CAPDU_CHAINING fido_capdu_chaining;
-static uint8_t fido_capdu_pke_owner;
 static uint8_t response_tail[APDU_COMMAND_OVERHEAD];
 static uint16_t response_tail_offset;
 static uint16_t response_tail_len;
@@ -87,8 +80,6 @@ uint8_t *shared_io_buffer;
 #if !ENABLE_IFACE_CCID
 static uint8_t apdu_fallback_buffer[APDU_COMMAND_BUFFER_SIZE];
 #endif
-
-static void fido_capdu_reset(void);
 
 // The saved response tail is only valid across GET RESPONSE continuations of
 // the response that produced it. Invalidate it when a new command starts; do
@@ -124,11 +115,23 @@ static void rapdu_chaining_reset(void) {
   rapdu_chaining.rapdu.data = shared_io_buffer;
 }
 
+static void apdu_discard_response(RAPDU_CHAINING *chain) {
+  // A new command abandons both pending response data and its saved tail.
+  apdu_response_source_clear();
+  response_tail_reset();
+  chain->sent = 0;
+  chain->rapdu.len = 0;
+}
+
+static bool apdu_response_pending(const RAPDU_CHAINING *chain) {
+  return apdu_response_source_active() || chain->sent < chain->rapdu.len;
+}
+
 static void disabled_applet_response(RAPDU *rapdu) {
   current_applet = APPLET_NULL;
   apdu_response_source_clear();
   rapdu_chaining_reset();
-  fido_capdu_reset();
+  apdu_fido_chain_reset();
   LL = 0;
   SW = SW_FILE_NOT_FOUND;
 }
@@ -149,16 +152,12 @@ void init_apdu_buffer(void) {
 #endif
   apdu_response_source_clear();
   response_tail_reset();
-  if (!fido_capdu_chaining.in_chaining) {
-    memset(&fido_capdu_chaining, 0, sizeof(fido_capdu_chaining));
-    fido_capdu_pke_owner = 0;
-  }
   current_applet = APPLET_NULL;
 #if ENABLE_IFACE_CCID
   ccid_init_apdu_buffer();
 #endif
   rapdu_chaining_reset();
-  if (!fido_capdu_pke_owner) fido_capdu_chaining.capdu.data = shared_io_buffer;
+  ctap_apdu_init();
 }
 
 int build_capdu(CAPDU *capdu, const uint8_t *cmd, uint16_t len) {
@@ -231,97 +230,53 @@ restart:
   }
 }
 
-static void fido_capdu_release_request(void *ctx) {
-  UNUSED(ctx);
-  if (!fido_capdu_pke_owner) return;
-  fido_capdu_pke_owner = 0;
-  pke_buffer_clear();
-  pke_buffer_release(PKE_BUFFER_OWNER_CTAP);
-}
-
-static void fido_capdu_reset(void) {
-  fido_capdu_release_request(NULL);
-  memset(&fido_capdu_chaining, 0, sizeof(fido_capdu_chaining));
-  fido_capdu_chaining.capdu.data = shared_io_buffer;
-}
-
-void apdu_fido_chain_reset(void) { fido_capdu_reset(); }
-
 void apdu_rapdu_chain_reset(void) { rapdu_chaining_reset(); }
 
-static int fido_apdu_input(const CAPDU *sh) {
-  CAPDU *cmd = &fido_capdu_chaining.capdu;
-  // Compare the complete command header with only the chaining bit masked.
-  uint32_t previous_header, incoming_header;
-  memcpy(&previous_header, &cmd->cla, sizeof(previous_header));
-  memcpy(&incoming_header, &sh->cla, sizeof(incoming_header));
-  incoming_header &= htobe32(0xEFFFFFFFu);
-  if (fido_capdu_chaining.in_chaining && previous_header != incoming_header) fido_capdu_reset();
-  if (!fido_capdu_chaining.in_chaining) {
-    *cmd = *sh;
-    cmd->cla &= 0xEF;
-    cmd->lc = 0;
-    cmd->data = shared_io_buffer;
+static int apdu_output_from_source(RAPDU *sh) {
+  uint32_t remaining = response_source.view.total_len - response_source.view.offset;
+  uint16_t to_send = (uint16_t)MIN(remaining, sh->len);
+
+  // The caller writes SW to sh->data + sh->len after we return, which
+  // overwrites bytes that the response source may still need (e.g. the
+  // tail of the auth_data in the first chunk of an MC streaming response).
+  // Restore any bytes saved on the previous call.
+  if (response_tail_len != 0 && response_source.view.offset == response_tail_offset) {
+    memcpy(sh->data + response_tail_offset, response_tail, response_tail_len);
+    response_tail_len = 0;
   }
-  const uint32_t new_len = (uint32_t)cmd->lc + sh->lc;
-  if (new_len > CTAP_MAX_REQUEST_SIZE) return APDU_CHAINING_OVERFLOW;
-  // This helper is entered only for command chaining. Stage the very first
-  // fragment: receiving the next APDU will overwrite the shared input buffer.
-  if (!fido_capdu_pke_owner) {
-    if (pke_buffer_acquire(PKE_BUFFER_OWNER_CTAP) < 0) return APDU_CHAINING_ERROR;
-    fido_capdu_pke_owner = 1;
+
+  int read = response_source.view.read(response_source.view.ctx, response_source.view.offset, sh->data, to_send);
+  if (read < 0 || read > to_send || (read == 0 && remaining != 0)) {
+    ERR_MSG("source read failed sent=%lu read=%d\n", (unsigned long)response_source.view.offset, read);
+    apdu_response_source_clear();
+    sh->len = 0;
+    sh->sw = SW_UNABLE_TO_PROCESS;
+    return -1;
   }
-  if (pke_buffer_write(cmd->lc, sh->data, sh->lc) < 0) return APDU_CHAINING_ERROR;
-  cmd->lc = (uint16_t)new_len;
-  fido_capdu_chaining.in_chaining = (sh->cla & 0x10) != 0;
-  if (fido_capdu_chaining.in_chaining) return APDU_CHAINING_NOT_LAST_BLOCK;
-  cmd->le = sh->le;
-  return APDU_CHAINING_LAST_BLOCK;
+
+  // Save the two bytes at the end of this chunk so that the SW byte
+  // write by the caller does not corrupt response source data.
+  if (sh->data == shared_io_buffer && remaining > (uint32_t)read) {
+    const uint16_t tail_len = 2;
+    memcpy(response_tail, sh->data + read, tail_len);
+    response_tail_offset = (uint16_t)read;
+    response_tail_len = tail_len;
+  }
+
+  sh->len = (uint16_t)read;
+  response_source.view.offset += (uint16_t)read;
+  remaining = response_source.view.total_len - response_source.view.offset;
+  if (remaining != 0) {
+    sh->sw = remaining > 0xFF ? 0x61FF : 0x6100 + remaining;
+  } else {
+    sh->sw = response_source.view.sw;
+    apdu_response_source_clear();
+  }
+  return 0;
 }
 
 int apdu_output(RAPDU_CHAINING *ex, RAPDU *sh) {
-  if (response_source.view.read) {
-    uint32_t remaining = response_source.view.total_len - response_source.view.offset;
-    uint16_t to_send = (uint16_t)MIN(remaining, sh->len);
-
-    // The caller writes SW to sh->data + sh->len after we return, which
-    // overwrites bytes that the response source may still need (e.g. the
-    // tail of the auth_data in the first chunk of an MC streaming response).
-    // Restore any bytes saved on the previous call.
-    if (response_tail_len != 0 && response_source.view.offset == response_tail_offset) {
-      memcpy(sh->data + response_tail_offset, response_tail, response_tail_len);
-      response_tail_len = 0;
-    }
-
-    int read = response_source.view.read(response_source.view.ctx, response_source.view.offset, sh->data, to_send);
-    if (read < 0 || read > to_send || (read == 0 && remaining != 0)) {
-      ERR_MSG("source read failed sent=%lu read=%d\n", (unsigned long)response_source.view.offset, read);
-      apdu_response_source_clear();
-      sh->len = 0;
-      sh->sw = SW_UNABLE_TO_PROCESS;
-      return -1;
-    }
-
-    // Save the two bytes at the end of this chunk so that the SW byte
-    // write by the caller does not corrupt response source data.
-    if (sh->data == shared_io_buffer && remaining > (uint32_t)read) {
-      const uint16_t tail_len = 2;
-      memcpy(response_tail, sh->data + read, tail_len);
-      response_tail_offset = (uint16_t)read;
-      response_tail_len = tail_len;
-    }
-
-    sh->len = (uint16_t)read;
-    response_source.view.offset += (uint16_t)read;
-    remaining = response_source.view.total_len - response_source.view.offset;
-    if (remaining != 0) {
-      sh->sw = remaining > 0xFF ? 0x61FF : 0x6100 + remaining;
-    } else {
-      sh->sw = response_source.view.sw;
-      apdu_response_source_clear();
-    }
-    return 0;
-  }
+  if (apdu_response_source_active()) return apdu_output_from_source(sh);
 
   uint16_t to_send = ex->rapdu.len - ex->sent;
   if (to_send > sh->len) to_send = sh->len;
@@ -360,29 +315,16 @@ int apdu_process_streaming_message(RAPDU_CHAINING *rapdu_chaining, CAPDU *capdu,
   const uint16_t response_le = (uint16_t)MIN(capdu->le, le_limit);
   if (!handler) return -1;
 
-  if (!is_get_response) {
-    apdu_response_source_clear();
-    response_tail_reset();
-  }
   if (is_get_response) {
-    // Mirror the generic GET RESPONSE path in process_apdu_from: with no
-    // pending chain and no active response source this is an error, not a
-    // replay of the previous (stale) RAPDU status word.
-    if (!apdu_response_source_active() && rapdu_chaining->sent >= rapdu_chaining->rapdu.len) {
+    if (!apdu_response_pending(rapdu_chaining)) {
       rapdu->len = 0;
       rapdu->sw = SW_COMMAND_NOT_ALLOWED;
       return 0;
     }
-    rapdu->len = response_le;
-    apdu_output(rapdu_chaining, rapdu);
-    return 0;
+  } else {
+    apdu_discard_response(rapdu_chaining);
+    handler(capdu, &rapdu_chaining->rapdu);
   }
-
-  // Same abandonment rule as in process_apdu_from: a new command drops any
-  // pending chain. The handler re-establishes rapdu.len for the new response.
-  rapdu_chaining->sent = 0;
-  rapdu_chaining->rapdu.len = 0;
-  handler(capdu, &rapdu_chaining->rapdu);
   rapdu->len = response_le;
   apdu_output(rapdu_chaining, rapdu);
   return 0;
@@ -427,10 +369,9 @@ int apdu_response_source_output(RAPDU *rapdu, uint32_t le) {
 
 int apdu_session_can_preempt(void) {
   if (buffer_owner != BUFFER_OWNER_NONE) return 0;
-  if (apdu_response_source_active() || !openpgp_session_can_yield() || !piv_session_can_yield()) return 0;
   // Continuations retain their backing even after a transport response ends.
-  if (rapdu_chaining.sent < rapdu_chaining.rapdu.len) return 0;
-  if (fido_capdu_chaining.in_chaining || fido_capdu_pke_owner) return 0;
+  if (apdu_response_pending(&rapdu_chaining) || !openpgp_session_can_yield() || !piv_session_can_yield()) return 0;
+  if (ctap_apdu_chain_pending()) return 0;
   return 1;
 }
 
@@ -453,7 +394,7 @@ void release_apdu_interface(uint8_t session_owner, uint8_t buffer_owner) {
 static void reject_usb_fido_select(apdu_transport_t transport) {
   if ((transport == APDU_TRANSPORT_CCID || transport == APDU_TRANSPORT_WEBUSB) && current_applet == APPLET_FIDO) {
     ctap_deselect();
-    fido_capdu_reset();
+    apdu_fido_chain_reset();
     current_applet = APPLET_NULL;
   }
 }
@@ -465,248 +406,145 @@ int apdu_request_read_pke(void *ctx, size_t offset, uint8_t *buf, size_t len) {
 
 int apdu_fido_selected(void) { return current_applet == APPLET_FIDO && device_config_is_webauthn_enabled(); }
 
+static bool select_applet(const CAPDU *capdu, RAPDU *rapdu, apdu_transport_t transport) {
+  LL = 0;
+  if (P2 != 0x00) {
+    reject_usb_fido_select(transport);
+    SW = SW_WRONG_P1P2;
+    return false;
+  }
+
+  for (enum APPLET applet = APPLET_NULL + 1; applet != APPLET_ENUM_END; ++applet) {
+    if (!aid_matches(applet, DATA, LC, transport)) continue;
+    if (!applet_enabled_on_transport(applet, transport)) {
+      reject_usb_fido_select(transport);
+      disabled_applet_response(rapdu);
+      DBG_MSG("applet disabled: %d\n", applet);
+      return false;
+    }
+#if ENABLE_APPLET_NDEF
+    if (applet == APPLET_NDEF && !device_config_is_ndef_enabled()) {
+      reject_usb_fido_select(transport);
+      SW = SW_FILE_NOT_FOUND;
+      DBG_MSG("NDEF is disabled\n");
+      return false;
+    }
+#endif
+    if (applet != current_applet) {
+      if (current_applet == APPLET_FIDO) ctap_deselect();
+      applets_poweroff();
+      apdu_fido_chain_reset();
+    }
+    current_applet = applet;
+    DBG_MSG("applet selected: %d\n", applet);
+    return true;
+  }
+
+  reject_usb_fido_select(transport);
+  SW = SW_FILE_NOT_FOUND;
+  return false;
+}
+
+// These applets own their command and response chaining after selection.
+static bool process_streaming_applet(CAPDU *capdu, RAPDU *rapdu, apdu_transport_t transport) {
+  if ((current_applet == APPLET_PIV || current_applet == APPLET_OPENPGP) &&
+      !applet_enabled_on_transport(current_applet, transport)) {
+    disabled_applet_response(rapdu);
+    return true;
+  }
+  switch (current_applet) {
+  case APPLET_PIV:
+    piv_process_apdu_message(&rapdu_chaining, capdu, rapdu);
+    return true;
+  case APPLET_OPENPGP:
+    openpgp_process_apdu_message(&rapdu_chaining, capdu, rapdu);
+    return true;
+#if ENABLE_APPLET_NDEF
+  case APPLET_NDEF:
+    ndef_process_apdu_message(&rapdu_chaining, capdu, rapdu);
+    return true;
+#endif
+  default:
+    return false;
+  }
+}
+
+static void send_apdu_response(RAPDU *rapdu, uint32_t le) {
+  LL = MIN(le, apdu_response_source_active() ? APDU_RESPONSE_CHUNK_SIZE : APDU_BUFFER_SIZE);
+  apdu_output(&rapdu_chaining, rapdu);
+}
 
 static void process_apdu_impl(CAPDU *capdu, RAPDU *rapdu, apdu_transport_t transport,
                               const apdu_request_source_t *source) {
-  // Only CTAP CBOR consumes non-contiguous input. Never expose it to a
-  // direct-memory applet or implicitly select FIDO based on the command shape.
+  // Only an explicitly selected FIDO applet may consume a source-backed CTAP request.
   if (source && (current_applet != APPLET_FIDO || CLA != 0x80 || INS != CTAP_INS_MSG)) {
     disabled_applet_response(rapdu);
     return;
   }
 #if ENABLE_IFACE_KBDHID
   if (device_config_is_pass_enabled() && CLA == 0xFF && INS == 0xEE && P1 == 0xFF && P2 == 0xEE) {
-    // A special APDU to trigger Eject
     KBDHID_Eject();
     LL = 0;
     SW = SW_NO_ERROR;
     return;
   }
 #endif
-  // Route every interindustry SELECT-by-DF-name command here so unsupported
-  // P2 values cannot fall through to whichever applet was previously active.
-  const uint8_t is_select_by_aid = CLA == 0x00 && INS == 0xA4 && P1 == 0x04;
-  if (!is_select_by_aid) {
-    if (current_applet == APPLET_PIV) {
-      if (!applet_enabled_on_transport(APPLET_PIV, transport)) {
-        disabled_applet_response(rapdu);
-        return;
-      }
-      piv_process_apdu_message(&rapdu_chaining, capdu, rapdu);
-      return;
-    }
-    if (current_applet == APPLET_OPENPGP) {
-      if (!applet_enabled_on_transport(APPLET_OPENPGP, transport)) {
-        disabled_applet_response(rapdu);
-        return;
-      }
-      openpgp_process_apdu_message(&rapdu_chaining, capdu, rapdu);
-      return;
-    }
-#if ENABLE_APPLET_NDEF
-    if (current_applet == APPLET_NDEF) {
-      ndef_process_apdu_message(&rapdu_chaining, capdu, rapdu);
-      return;
-    }
-#endif
-  }
-  const uint8_t is_get_response = (CLA == 0x00 || CLA == 0x80) && INS == 0xC0;
-  if (!is_get_response) {
-    apdu_response_source_clear();
-    response_tail_reset();
-  }
-  LE = MIN(LE, APDU_BUFFER_SIZE);
-  if (is_get_response) { // GET RESPONSE
-    if (!apdu_response_source_active() && rapdu_chaining.sent >= rapdu_chaining.rapdu.len) {
+  // Route SELECT by DF name here so even a rejected P2 reaches selection handling.
+  const bool selecting = CLA == 0x00 && INS == 0xA4 && P1 == 0x04;
+  if (!selecting && process_streaming_applet(capdu, rapdu, transport)) return;
+
+  if (apdu_is_get_response(capdu)) {
+    LE = MIN(LE, APDU_BUFFER_SIZE);
+    if (apdu_response_pending(&rapdu_chaining)) {
+      send_apdu_response(rapdu, LE);
+    } else {
       LL = 0;
       SW = SW_COMMAND_NOT_ALLOWED;
-      return;
     }
-    rapdu->len = MIN(LE, apdu_response_source_active() ? APDU_RESPONSE_CHUNK_SIZE : APDU_BUFFER_SIZE);
-    apdu_output(&rapdu_chaining, rapdu);
     return;
   }
-  // A new command abandons any pending response chain (ISO 7816-4): clear the
-  // stale length as well as the offset, otherwise a later GET RESPONSE would
-  // serve leftover buffer contents from an unfinished previous response
-  // (handlers like OATH/ADMIN write only the transport RAPDU and never touch
-  // rapdu_chaining.rapdu.len). Chaining handlers re-establish rapdu.len below.
-  rapdu_chaining.sent = 0;
-  rapdu_chaining.rapdu.len = 0;
-  if (is_select_by_aid) {
-    if (P2 != 0x00) {
-      reject_usb_fido_select(transport);
-      LL = 0;
-      SW = SW_WRONG_P1P2;
-      return;
-    }
-    uint8_t i, end = APPLET_ENUM_END;
-    for (i = APPLET_NULL + 1; i != end; ++i) {
-      if (aid_matches(i, DATA, LC, transport)) {
-        if (!applet_enabled_on_transport((enum APPLET)i, transport)) {
-          reject_usb_fido_select(transport);
-          disabled_applet_response(rapdu);
-          DBG_MSG("applet disabled: %d\n", i);
-          return;
-        }
-#if ENABLE_APPLET_NDEF
-        if (i == APPLET_NDEF && !device_config_is_ndef_enabled()) {
-          reject_usb_fido_select(transport);
-          LL = 0;
-          SW = SW_FILE_NOT_FOUND;
-          DBG_MSG("NDEF is disable\n");
-          return;
-        }
-#endif
-        if (i != current_applet) {
-          if (current_applet == APPLET_FIDO) {
-            ctap_deselect();
-          }
-          applets_poweroff();
-          fido_capdu_reset();
-        }
-        current_applet = i;
-        DBG_MSG("applet switched to: %d\n", current_applet);
-        break;
-      }
-    }
-    if (i == APPLET_FIDO) {
-      // CTAP 2.2 §11.3.3 specifies this version for CTAP2-only authenticators.
-      static const uint8_t version[] = "FIDO_2_0";
-      memcpy(rapdu_chaining.rapdu.data, version, sizeof(version) - 1);
-      rapdu_chaining.rapdu.len = sizeof(version) - 1;
-      rapdu_chaining.rapdu.sw = SW_NO_ERROR;
-      goto output;
-    }
-    if (i == end) {
-      reject_usb_fido_select(transport);
-      LL = 0;
-      SW = SW_FILE_NOT_FOUND;
-      DBG_MSG("applet not found\n");
-      return;
-    }
-  }
-  // APDU clients must SELECT after selection is cleared; command headers
-  // alone do not select FIDO. Native CTAPHID dispatch bypasses this applet router.
+
+  apdu_discard_response(&rapdu_chaining);
+  LE = MIN(LE, APDU_BUFFER_SIZE);
+  if (selecting && !select_applet(capdu, rapdu, transport)) return;
+
   switch (current_applet) {
   case APPLET_OPENPGP:
     openpgp_process_apdu(capdu, &rapdu_chaining.rapdu);
-    goto output;
+    send_apdu_response(rapdu, LE);
+    return;
   case APPLET_PIV:
     piv_process_apdu(capdu, &rapdu_chaining.rapdu);
-    goto output;
+    send_apdu_response(rapdu, LE);
+    return;
   case APPLET_FIDO:
-    if (!applet_enabled_on_transport(APPLET_FIDO, transport)) {
-      disabled_applet_response(rapdu);
-      break;
-    }
-#if ENABLE_NFC
-    if (transport == APDU_TRANSPORT_NFC) {
-      if (CLA == 0x80 && INS == 0x12) { // NFCCTAP_CONTROL END CTAP_MSG
-        LL = 0;
-        SW = SW_WRONG_P1P2;
-        if (P1 == 1 && P2 == 0) {
-          SW = SW_WRONG_LENGTH;
-          if (LC == 0) {
-            ctap_deselect();
-            fido_capdu_reset();
-            current_applet = APPLET_NULL;
-            SW = SW_NO_ERROR;
-          }
-        }
-        break;
+    if (selecting) {
+      ctap_apdu_select(&rapdu_chaining.rapdu);
+    } else {
+      if (!apdu_fido_selected()) {
+        disabled_applet_response(rapdu);
+        return;
       }
-      // Large staged commands mirror these checks in NFC append_rx before
-      // acquiring PKE. Boundary tests exercise both inline and staged input.
-      if ((CLA & 0xEF) == 0x80 && INS == CTAP_INS_MSG) {
-        if ((P1 & 0x7F) || P2) {
-          fido_capdu_reset();
-          LL = 0;
-          SW = SW_WRONG_P1P2;
-          break;
-        }
-        // Standalone extended encoding starts a new logical request, even
-        // when its body is small enough for the inline buffer.
-        if (capdu->extended) fido_capdu_reset();
-      }
+      if (!ctap_apdu_process(capdu, rapdu, &rapdu_chaining.rapdu, transport, source)) return;
     }
-#endif
-#ifdef TESTMODE_INS_HOOKS
-    if (CLA == 0x00 && INS == 0xEE && LC == 0x04 && memcmp(DATA, "\x12\x56\xAB\xF0", 4) == 0) {
-      DBG_MSG("MAGIC REBOOT command received!\r\n");
-      testmode_set_initial_ticks(0);
-      testmode_set_initial_ticks(device_get_tick());
-      ctap_schedule_runtime_reset();
-      ctap_install(0);
-      SW = 0x9000;
-      LL = 0;
-      break;
-    }
-    if (CLA == 0x00 && INS == 0xEF) {
-      testmode_inject_error(P1, P2, LC, DATA);
-      SW = 0x9000;
-      LL = 0;
-      break;
-    }
-#endif
-    if (((CLA & 0xEF) == 0x80) && ((CLA & 0x10) != 0 || fido_capdu_chaining.in_chaining)) {
-      const int chaining = fido_apdu_input(capdu);
-      if (chaining == APDU_CHAINING_OVERFLOW) {
-        fido_capdu_reset();
-        LL = 0;
-        SW = SW_WRONG_LENGTH;
-#if ENABLE_NFC
-        if (transport == APDU_TRANSPORT_NFC) {
-          rapdu->data[0] = 0x39; // CTAP2_ERR_REQUEST_TOO_LARGE
-          LL = 1;
-          SW = SW_NO_ERROR;
-        }
-#endif
-        break;
-      }
-      if (chaining == APDU_CHAINING_ERROR) {
-        fido_capdu_reset();
-        LL = 0;
-        SW = SW_UNABLE_TO_PROCESS;
-        break;
-      }
-      if (chaining == APDU_CHAINING_NOT_LAST_BLOCK) {
-        LL = 0;
-        SW = SW_NO_ERROR;
-        break;
-      }
-      capdu = &fido_capdu_chaining.capdu;
-    }
-    const apdu_request_source_t chained_source = {
-        .read = apdu_request_read_pke, .close = fido_capdu_release_request, .len = LC};
-    if (!source && fido_capdu_pke_owner) source = &chained_source;
-    if (source)
-      ctap_process_apdu_source_with_src(capdu, source, &rapdu_chaining.rapdu, CTAP_SRC_CCID);
-    else
-      ctap_process_apdu_with_src(capdu, &rapdu_chaining.rapdu, CTAP_SRC_CCID);
-    goto output;
+    send_apdu_response(rapdu, LE);
+    apdu_fido_chain_reset();
+    return;
   case APPLET_OATH:
     oath_process_apdu(capdu, rapdu);
-    break;
+    return;
   case APPLET_ADMIN:
     admin_process_apdu(capdu, rapdu);
-    break;
+    return;
 #if ENABLE_APPLET_NDEF
   case APPLET_NDEF:
     ndef_process_apdu(capdu, rapdu);
-    break;
+    return;
 #endif
   default:
     LL = 0;
     SW = SW_FILE_NOT_FOUND;
   }
-  return;
-
-output:
-  // Common response epilogue for FIDO and PIV/OpenPGP SELECT.
-  rapdu->len = MIN(LE, apdu_response_source_active() ? APDU_RESPONSE_CHUNK_SIZE : APDU_BUFFER_SIZE);
-  apdu_output(&rapdu_chaining, rapdu);
-  if (current_applet == APPLET_FIDO) fido_capdu_reset();
 }
 
 void process_apdu_source_from(CAPDU *capdu, RAPDU *rapdu, apdu_transport_t transport,
@@ -728,8 +566,7 @@ int acquire_apdu_buffer(uint8_t owner) {
    * command, they must not overwrite backing retained between response chunks.
    * Descriptor callbacks run in USB IRQ context, so the main-loop response
    * state cannot advance between this check and the buffer reservation. */
-  if (owner == BUFFER_OWNER_USBD && (apdu_response_source_active() || rapdu_chaining.sent < rapdu_chaining.rapdu.len))
-    return -1;
+  if (owner == BUFFER_OWNER_USBD && apdu_response_pending(&rapdu_chaining)) return -1;
   device_atomic_compare_and_swap(&buffer_owner, BUFFER_OWNER_NONE, owner);
   return buffer_owner == owner ? 0 : -1;
 }

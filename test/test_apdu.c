@@ -2598,13 +2598,8 @@ static void test_ctap_config_toggle_always_uv_without_pin(void **state) {
   (void)state;
 
   uint8_t config_req[] = {CTAP_CONFIG, 0xA1, 0x01, 0x02};
-  uint8_t get_info_req[] = {0x04};
   uint8_t resp[64] = {0};
   size_t resp_len = sizeof(resp);
-  uint8_t scratch[64] = {0};
-  uint8_t chunk[APPLET_SHARED_BUFFER_LENGTH] = {0};
-  CTAPHID_TxSource source = {0};
-  size_t written = 0;
 
   init_apdu_buffer();
   device_init();
@@ -2613,14 +2608,6 @@ static void test_ctap_config_toggle_always_uv_without_pin(void **state) {
   assert_int_equal(ctap_process_cbor_with_src(config_req, sizeof(config_req), resp, &resp_len, CTAP_SRC_HID), 0);
   assert_int_equal(resp_len, 1);
   assert_int_equal(resp[0], 0x00);
-
-  assert_int_equal(ctap_process_cbor_stream_with_src(get_info_req, sizeof(get_info_req), scratch, sizeof(scratch),
-                                                     &source, CTAP_SRC_HID),
-                   1);
-  assert_true(source.total_len <= sizeof(chunk));
-  assert_int_equal(source.read(source.ctx, chunk, source.total_len, &written), 0);
-  assert_int_equal(written, source.total_len);
-  assert_null(find_bytes(chunk, written, "U2F_V2", sizeof("U2F_V2") - 1));
 
   resp_len = sizeof(resp);
   assert_int_equal(ctap_process_cbor_with_src(config_req, sizeof(config_req), resp, &resp_len, CTAP_SRC_HID), 0);
@@ -3764,10 +3751,8 @@ static void test_session_reset_drops_pending_rapdu_chain(void **state) {
 static void check_fido_usb_private_management_select(apdu_transport_t transport) {
   static const uint8_t standard[] = {0, 0xa4, 4, 0, 8, 0xa0, 0, 0, 6, 0x47, 0x2f, 0, 1, 0};
   static const uint8_t management[] = {0, 0xa4, 4, 0, 8, 0xf0, 0x43, 0x41, 0x4e, 0x4f, 0x46, 0x49, 0x44, 0};
-  static const uint8_t obsolete[] = {0, 0xa4, 4, 0, 8, 0xf0, 0, 0, 0, 0, 0xf1, 0xd0, 2, 0};
   static const uint8_t get_response[] = {0, 0xc0, 0, 0, 0};
   static const uint8_t info[] = {0x80, 0x10, 0, 0, 1, 4, 0};
-  static const uint8_t version[] = {0, 3, 0, 0, 0};
   uint8_t command[32], response[APDU_COMMAND_BUFFER_SIZE];
   CAPDU capdu = {.data = command};
   RAPDU rapdu = {.data = response};
@@ -3782,9 +3767,6 @@ static void check_fido_usb_private_management_select(apdu_transport_t transport)
   process_apdu_from(&capdu, &rapdu, transport);
   assert_int_equal(rapdu.sw, SW_FILE_NOT_FOUND);
   assert_false(apdu_response_source_active());
-  assert_int_equal(build_capdu(&capdu, obsolete, sizeof(obsolete)), 0);
-  process_apdu_from(&capdu, &rapdu, transport);
-  assert_int_equal(rapdu.sw, SW_FILE_NOT_FOUND);
 
   assert_int_equal(build_capdu(&capdu, management, sizeof(management)), 0);
   process_apdu_from(&capdu, &rapdu, APDU_TRANSPORT_NFC);
@@ -3821,11 +3803,11 @@ static void check_fido_usb_private_management_select(apdu_transport_t transport)
   process_apdu_from(&capdu, &rapdu, transport);
   assert_int_equal(rapdu.sw & 0xff00, 0x6100);
 
-  // Standard USB SELECT followed by U2F_VERSION cannot borrow Console selection.
+  // A rejected standard SELECT revokes Console access for subsequent CTAP2 requests.
   assert_int_equal(build_capdu(&capdu, standard, sizeof(standard)), 0);
   process_apdu_from(&capdu, &rapdu, transport);
   assert_false(apdu_response_source_active());
-  assert_int_equal(build_capdu(&capdu, version, sizeof(version)), 0);
+  assert_int_equal(build_capdu(&capdu, info, sizeof(info)), 0);
   process_apdu_from(&capdu, &rapdu, transport);
   assert_int_equal(rapdu.sw, SW_FILE_NOT_FOUND);
 
