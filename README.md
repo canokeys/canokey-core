@@ -1,6 +1,6 @@
 # CanoKey Core
 
-CanoKey Core is a Rust implementation of FIDO2/U2F, OpenPGP, PIV, OATH,
+CanoKey Core is a Rust implementation of FIDO2, OpenPGP, PIV, OATH,
 ADMIN/PASS and NDEF. It owns applet policy, APDU sessions and transport state
 machines. Platform repositories supply hardware drivers and firmware startup.
 

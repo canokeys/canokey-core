@@ -162,7 +162,7 @@ hmac!(
     64,
     32
 );
-#[cfg(feature = "oath")]
+#[cfg(any(feature = "ctap", feature = "oath"))]
 hmac!(
     sha512,
     sha512_init,
@@ -174,7 +174,7 @@ hmac!(
 );
 
 /// See [`canokey_platform_api::Crypto::mac`]. SHA-256 serves every profile
-/// with a MAC; OATH also selects SHA-1 and SHA-512.
+/// with a MAC. CTAP and OATH select SHA-512, and OATH selects SHA-1.
 #[cfg(feature = "platform-mac")]
 pub(crate) fn mac(
     algorithm: u8,
@@ -186,14 +186,14 @@ pub(crate) fn mac(
     #[cfg(feature = "oath")]
     const SHA1: u8 = 0x01;
     const SHA256: u8 = 0x02;
-    #[cfg(feature = "oath")]
+    #[cfg(any(feature = "ctap", feature = "oath"))]
     const SHA512: u8 = 0x03;
     out.fill(0);
     match algorithm {
         #[cfg(feature = "oath")]
         SHA1 => sha1(key, input, out.first_chunk_mut().unwrap()),
         SHA256 => sha256(key, input, out.first_chunk_mut().unwrap()),
-        #[cfg(feature = "oath")]
+        #[cfg(any(feature = "ctap", feature = "oath"))]
         SHA512 => sha512(key, input, out),
         _ => return Err(CryptoError::Failure),
     }

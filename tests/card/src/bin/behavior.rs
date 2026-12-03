@@ -516,11 +516,11 @@ fn ndef() {
 #[cfg(feature = "ctap")]
 fn ctap_sessions() {
     let mut f = Fixture::new();
-    const U2F_VERSION: u8 = 3;
+    const LEGACY_VERSION: u8 = 3;
     for owner in [OWNER_CCID, OWNER_WEBUSB, OWNER_NFC] {
         f.owner = owner;
         f.reset();
-        f.command(U2F_VERSION, 0, 0, &[], Some(6), Sw::FILE_NOT_FOUND);
+        f.command(LEGACY_VERSION, 0, 0, &[], Some(6), Sw::FILE_NOT_FOUND);
         let (allowed, denied) = if owner == OWNER_NFC {
             (FIDO_NFC_AID, FIDO_AID)
         } else {
@@ -528,8 +528,8 @@ fn ctap_sessions() {
         };
         f.select(denied, Sw::FILE_NOT_FOUND);
         f.select(allowed, Sw::SUCCESS);
-        f.command(U2F_VERSION, 0, 0, &[], Some(6), Sw::SUCCESS);
-        assert_eq!(&f.buffer[..6], b"U2F_V2");
+        assert_eq!(&f.buffer[..8], b"FIDO_2_0");
+        f.command(LEGACY_VERSION, 0, 0, &[], Some(6), Sw::INS_NOT_SUPPORTED);
         if owner != OWNER_NFC {
             // Unknown/standard AID and invalid P2 must revoke USB FIDO.
             for (aid, p2, error) in [
@@ -539,7 +539,7 @@ fn ctap_sessions() {
             ] {
                 f.select(allowed, Sw::SUCCESS);
                 f.command(INS_SELECT, SELECT_BY_NAME, p2, aid, None, error);
-                f.command(U2F_VERSION, 0, 0, &[], None, Sw::FILE_NOT_FOUND);
+                f.command(LEGACY_VERSION, 0, 0, &[], None, Sw::FILE_NOT_FOUND);
                 f.command(
                     INS_GET_RESPONSE,
                     0,
@@ -562,7 +562,7 @@ fn ctap_sessions() {
         authenticate(&mut f);
         f.command(INS_CONFIG, 6, 0x1f, &[], None, Sw::SUCCESS);
         f.reset();
-        f.command(U2F_VERSION, 0, 0, &[], Some(6), Sw::FILE_NOT_FOUND);
+        f.command(LEGACY_VERSION, 0, 0, &[], Some(6), Sw::FILE_NOT_FOUND);
         f.select(ADMIN_AID, Sw::SUCCESS);
         authenticate(&mut f);
         f.command(INS_CONFIG, 6, 0x3f, &[], None, Sw::SUCCESS);

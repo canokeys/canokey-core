@@ -47,10 +47,6 @@ impl<P: Provider> Scratch for RequestScratch<P> {
     fn capacity(&self) -> usize {
         pke::capacity::<P>()
     }
-    fn continuation_pending(&mut self) -> bool {
-        // SAFETY: The serialized main loop owns Core, and this call uses the installed Provider.
-        unsafe { engine::with_core::<P, _>(|core, _| core.ctap_continuation_pending()) }
-    }
     fn begin(&mut self, use_pke: bool, preserve_context: bool) -> Result<(), Error> {
         if preserve_context {
             return Ok(());
@@ -85,9 +81,9 @@ impl<P: Provider> Scratch for RequestScratch<P> {
             Err(Error::Other)
         }
     }
-    fn begin_request(&mut self, message_length: Option<usize>) {
+    fn begin_request(&mut self) {
         // SAFETY: The serialized main loop owns Core, and this call uses the installed Provider.
-        unsafe { engine::with_core::<P, _>(|core, p| core.begin_hid_request(message_length, p)) };
+        unsafe { engine::with_core::<P, _>(|core, p| core.begin_hid_request(p)) };
     }
     fn consume_request(&mut self, bytes: &[u8]) {
         // SAFETY: The serialized main loop owns Core, and this call uses the installed Provider.
@@ -119,19 +115,6 @@ impl<P: Provider> Scratch for RequestScratch<P> {
         // SAFETY: The serialized main loop owns Core, and this call uses the installed Provider.
         unsafe { engine::with_core::<P, _>(|core, p| core.close_ctap(p)) };
     }
-    fn complete_response(&mut self) {
-        // SAFETY: The serialized main loop owns Core, and this call uses the installed Provider.
-        unsafe { engine::with_core::<P, _>(|core, p| core.complete_ctap(p)) };
-    }
-    fn discard_continuation(&mut self) {
-        // SAFETY: The serialized main loop owns Core, and this call uses the installed Provider.
-        unsafe { engine::with_core::<P, _>(|core, p| core.discard_ctap_continuation(p)) };
-    }
-    fn continue_message(&mut self, bytes: &[u8]) -> Option<usize> {
-        // SAFETY: The serialized main loop owns Core, and this call uses the installed Provider.
-        unsafe { engine::with_core::<P, _>(|core, p| core.continue_ctap_message(bytes, p)) }
-    }
-
     fn close(&mut self) {
         // SAFETY: The serialized main loop owns Core, and this call uses the installed Provider.
         unsafe {
@@ -153,8 +136,7 @@ pub unsafe fn reset<P: Provider>() {
 }
 /// input is null or one full report; output is a distinct writable report.
 /// Called only when the previous USB IN report has completed. Bit 0 indicates
-/// output, bit 1 holds the shared session through RX and final TX completion,
-/// bit 2 retains a native MSG continuation after packet-level completion.
+/// output and bit 1 holds the shared session through RX and final TX completion.
 #[inline(never)]
 ///
 /// # Safety
@@ -179,7 +161,6 @@ pub unsafe fn poll<P: Provider>(
         };
         let produced =
             produced || hid.timeout(now, out, &mut scratch) || hid.transmit(out, &mut scratch);
-        let retained = engine::with_core::<P, _>(|core, _| core.ctap_continuation_pending());
-        u8::from(produced) | (u8::from(hid.active()) << 1) | (u8::from(retained) << 2)
+        u8::from(produced) | (u8::from(hid.active()) << 1)
     }
 }

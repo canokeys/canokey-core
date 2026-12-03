@@ -89,6 +89,10 @@ fn header() -> String {
         ),
         ("CK_KEY_AGREE", crypto::KeyOperation::Agree as usize),
         ("CK_KEY_EC_SIGN", crypto::KeyOperation::EcSign as usize),
+        (
+            "CK_KEY_EC_SIGN_SHA384",
+            crypto::KeyOperation::EcSignSha384 as usize,
+        ),
         ("CK_KEY_RSA_RAW", crypto::KeyOperation::RsaRaw as usize),
         (
             "CK_KEY_SM2_EXCHANGE",

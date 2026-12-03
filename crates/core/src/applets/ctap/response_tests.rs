@@ -48,46 +48,31 @@ fn certificate_progress_never_skips_or_publishes_the_unread_suffix() {
     let mut workspace = SessionWorkspace::new();
     let workspace = workspace.classic();
     workspace.output[..4].copy_from_slice(&[0x10, 0x11, 0x90, 0x91]);
-    for registration in [false, true] {
-        let response = Response::Authentication {
-            registration,
-            prefix: 2,
-            auth: 0,
-            certificate: Some((2, 4)),
-            total: ENCODED.len(),
-        };
-        for partial in [false, true] {
-            for offset in 0..=ENCODED.len() {
-                for length in 0..=ENCODED.len() - offset {
-                    let cert_start = offset.max(2);
-                    let cert_end = (offset + length).min(6);
-                    let requested = cert_end.saturating_sub(cert_start);
-                    for returned in 0..=5 {
-                        let mut storage = Certificate { returned, calls: 0 };
-                        let mut out = [POISON; 10];
-                        let result = response.read_window(
-                            &workspace,
-                            offset,
-                            &mut out[1..1 + length],
-                            &mut storage,
-                            partial,
-                        );
-                        let expected = if requested == 0 || returned == requested {
-                            Ok(length)
-                        } else if returned > requested || !registration || !partial {
-                            Err(Sw::UNABLE_TO_PROCESS)
-                        } else {
-                            Ok(cert_start - offset + returned)
-                        };
-                        assert_eq!(result, expected);
-                        if let Ok(n) = result {
-                            assert_eq!(&out[1..1 + n], &ENCODED[offset..offset + n]);
-                        }
-                        assert_eq!(storage.calls, usize::from(requested != 0));
-                        assert_eq!(out[0], POISON);
-                        assert!(out[1 + length..].iter().all(|&byte| byte == POISON));
-                    }
+    let response = Response::Authentication {
+        prefix: 2,
+        auth: 0,
+        certificate: Some((2, 4)),
+        total: ENCODED.len(),
+    };
+    for offset in 0..=ENCODED.len() {
+        for length in 0..=ENCODED.len() - offset {
+            let cert_start = offset.max(2);
+            let cert_end = (offset + length).min(6);
+            let requested = cert_end.saturating_sub(cert_start);
+            for returned in 0..=5 {
+                let mut storage = Certificate { returned, calls: 0 };
+                let mut out = [POISON; 10];
+                let result =
+                    response.read(&workspace, offset, &mut out[1..1 + length], &mut storage);
+                if requested == 0 || returned == requested {
+                    assert_eq!(result, Ok(()));
+                    assert_eq!(&out[1..1 + length], &ENCODED[offset..offset + length]);
+                } else {
+                    assert_eq!(result, Err(Sw::UNABLE_TO_PROCESS));
                 }
+                assert_eq!(storage.calls, usize::from(requested != 0));
+                assert_eq!(out[0], POISON);
+                assert!(out[1 + length..].iter().all(|&byte| byte == POISON));
             }
         }
     }

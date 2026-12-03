@@ -221,7 +221,7 @@ pub unsafe fn poll<P: Provider>() {
             provider: core::marker::PhantomData,
         };
         let transport = ccid();
-        // Foreign HID RX/TX or a retained MSG source permits only independent
+        // Foreign HID RX/TX permits only independent
         // control replies and refused-body drain, never shared APDU execution.
         let busy = hid_busy();
         let first = ck_ccid_io_peek();

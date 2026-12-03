@@ -11,14 +11,11 @@ import sys
 import tempfile
 import threading
 
-from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.asymmetric import ec
 from fido2 import cbor
 from fido2.ctap2.base import AuthenticatorData
 from fido2.ctap2.pin import PinProtocolV1
 
 from wire_replay import digest
-from large_blob_vectors import hid_reports
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests/integration"))
@@ -130,7 +127,6 @@ class Usb(Nfc):
     def __init__(self, runner, kind):
         super().__init__(runner, kind)
         self.sequence = 0
-        self.selected = None
         assert self.ccid(0x62, b"")
 
     def event(self, command, data=b""):
@@ -189,62 +185,11 @@ class Usb(Nfc):
         self.event("OUT")
         return reply
 
-    def message(self, frame):
-        # The public test client writes short ISO envelopes. Native MSG carries
-        # the same fields in its fixed Lc16 header and optional Le16 trailer.
-        cla, ins, p1, p2 = frame[:4]
-        body, le = b"", b""
-        if len(frame) == 5:
-            le = (frame[4] or 256).to_bytes(2, "big")
-        elif len(frame) > 5:
-            extended = frame[4] == 0
-            start = 7 if extended else 5
-            n = int.from_bytes(frame[5:7], "big") if extended else frame[4]
-            body = frame[start:start + n]
-            if extended:
-                assert len(frame) in (start + n, start + n + 2)
-                le = frame[start + n:]
-            elif len(frame) == 6 + n:
-                le = (frame[-1] or 256).to_bytes(2, "big")
-            else:
-                assert len(frame) == 5 + n
-        raw = bytes([cla, ins, p1, p2, 0]) + len(body).to_bytes(2, "big") + body + le
-        reports = bytearray()
-        for packet in hid_reports(0x83, raw):
-            result = self.event("HID", packet)
-            assert not result["WIRE"] and not result["BULK"]
-            reports.extend(result["HID"])
-        reply, total, sequence = bytearray(), None, 0
-        for offset in range(0, len(reports), 64):
-            packet = reports[offset:offset + 64]
-            assert packet[:4] == bytes.fromhex("12345678")
-            if packet[4] == 0xbb:
-                assert packet[5:8] in (b"\0\x01\x01", b"\0\x01\x02")
-                continue
-            if total is None:
-                assert packet[4] == 0x83, packet.hex()
-                total = int.from_bytes(packet[5:7], "big")
-                start = 7
-            else:
-                assert packet[4] == sequence
-                sequence += 1
-                start = 5
-            reply.extend(packet[start:start + min(64 - start, total - len(reply))])
-        assert total is not None and len(reply) == total
-        return bytes(reply)
-
     def transmit(self, frame):
-        # ADMIN provisioning always uses the real CCID endpoint. Native MSG
-        # needs no SELECT; this also keeps the common client usable for setup.
-        select = frame[1] == 0xa4
-        if self.kind == "msg" and not select and self.selected == USB_AID:
-            reply = self.message(frame)
-        elif self.kind == "webusb":
+        if self.kind == "webusb":
             reply = self.web(frame)
         else:
             reply = self.ccid(0x6f, frame)
-        if select:
-            self.selected = frame[5:5 + frame[4]] if reply[-2:] == b"\x90\0" else None
         assert len(reply) >= 2, reply.hex()
         self.apdus.append(dict(request=frame.hex(), response=reply.hex()))
         return reply[:-2], reply[-2], reply[-1]
@@ -261,7 +206,7 @@ class Checks:
             aid = NFC_AID if self.wire.kind == "nfc" else USB_AID
         reply = self.card.cmd("select", 0xa4, 4, data=aid)
         if aid in (NFC_AID, USB_AID):
-            assert reply == b"U2F_V2"
+            assert reply == b"FIDO_2_0"
 
     def fresh_nfc_presence(self):
         if self.wire.kind == "nfc":
@@ -279,7 +224,7 @@ class Checks:
     def command(self, label, ins, data=b"", cla=0, limit=256, source=False,
                 extended=False, drain=True):
         start = len(self.wire.apdus)
-        if extended or self.wire.kind == "msg":
+        if extended:
             raw = bytes([cla, ins, 0, 0, 0]) + len(data).to_bytes(2, "big") + data
             raw += (limit % 65536).to_bytes(2, "big")
             part, hi, lo = self.wire.transmit(raw)
@@ -301,9 +246,7 @@ class Checks:
             assert hi * 256 + lo == SUCCESS, (label, response.hex(), hex(hi * 256 + lo))
             remaining = total
             for index, (length, status, le) in enumerate(windows):
-                if self.wire.kind == "msg" and not source:
-                    capacity = BUFFER_CHUNK
-                elif extended and index == 0 or self.wire.kind == "msg" and remaining <= le:
+                if extended and index == 0:
                     capacity = le
                 else:
                     capacity = min(le, SOURCE_CHUNK if source else BUFFER_CHUNK)
@@ -347,7 +290,7 @@ def suite(wire):
     rp = "response.example"
     challenge = hashlib.sha256(b"CTAP response source contract").digest()
     credentials = []
-    for algorithm in (-7, -8, -49, -48):
+    for algorithm in (-7, -8, -35, -49, -48):
         params = {1: challenge, 2: {"id": rp}, 3: {"id": bytes([len(credentials) + 1]) * 64},
                   4: [{"type": "public-key", "alg": algorithm}]}
         result = checks.ctap_with_presence(f"make-{algorithm}", 1, params, source=True)
@@ -398,10 +341,6 @@ def suite(wire):
         verify_attestation(result, challenge)
         result = checks.ctap_with_presence("make-extended-finite", 1, classic, source=True, extended=True, limit=251)
         verify_attestation(result, challenge)
-    elif wire.kind == "msg":
-        result = checks.ctap("make-native-unlimited", 1, classic, source=True, limit=65536)
-        verify_attestation(result, challenge)
-
     # Classical credential-management output is Prepared in Rust. Long user
     # metadata makes it exceed256; PQ enumeration shares the same command path.
     protocol = PinProtocolV1()
@@ -466,46 +405,9 @@ def suite(wire):
         assert len(cbor.encode(result)) + 1 == target
         verify_credential(auth.credential_data.public_key, result[2] + challenge, result[3])
 
-    if wire.kind == "msg":
-        agreement = checks.ctap("buffered-native-ignores-small-Le", 6, {1: 1, 2: 2}, limit=1)
-        protocol.encapsulate(agreement[1])
-
-    if wire.kind != "nfc":
-        return checks.cases
-
-    # U2F REGISTER always uses a source, including an opaque provisioned
-    # certificate that makes its total lie strictly between250 and256.
-    # This tests the file transport contract, not X.509 certificate validity.
-    private = ec.generate_private_key(ec.SECP256R1())
-    checks.select(ADMIN_AID)
-    checks.card.cmd("verify admin", 0x20, data=b"123456")
-    checks.card.cmd("attestation key", 1, data=private.private_numbers().private_value.to_bytes(32, "big"))
-    checks.card.cmd("opaque certificate", 2, data=b"c")
-    checks.select()
-    app = hashlib.sha256(rp.encode()).digest()
-
-    def register(label):
-        checks.fresh_nfc_presence()
-        result = checks.command(label, 1, challenge + app, source=True)
-        assert result[:2] == b"\x05\x04"
-        handle = result[67:67 + result[66]]
-        tail = result[67 + len(handle):]
-        return result, handle, tail
-
-    result, handle, tail = register("register-tiny-certificate")
-    assert tail[:1] == b"c"
-    private.public_key().verify(tail[1:], b"\0" + app + challenge + handle + result[1:66], ec.ECDSA(hashes.SHA256()))
-    certificate = b"c" * (254 - (67 + len(handle)) - 71)
-    assert certificate
-    checks.certificate(certificate)
-    result, handle, tail = register("register-source-below256")
-    assert 250 < len(result) <= BUFFER_CHUNK, len(result)
-    assert tail[:len(certificate)] == certificate
-    private.public_key().verify(tail[len(certificate):], b"\0" + app + challenge + handle + result[1:66], ec.ECDSA(hashes.SHA256()))
-
-    # Replacement closes a partially consumed certificate source.
+    # Reselecting closes a partially consumed CTAP response source.
     checks.fresh_nfc_presence()
-    checks.command("register-abandoned", 1, challenge + app, source=True, limit=1, drain=False)
+    checks.command("get-info-abandoned", 0x10, b"\x04", cla=0x80, source=True, limit=1, drain=False)
     checks.select()
     assert wire.transmit(bytes.fromhex("00c0000000")) == (b"", 0x69, 0x86)
     checks.cases.append(dict(case="replacement-closes-source", passed=True))
@@ -515,7 +417,7 @@ def suite(wire):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rust-runner", type=Path, required=True)
-    parser.add_argument("--transport", choices=("nfc", "ccid", "webusb", "msg"), action="append")
+    parser.add_argument("--transport", choices=("nfc", "ccid", "webusb"), action="append")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     args.output.parent.mkdir(parents=True, exist_ok=True)

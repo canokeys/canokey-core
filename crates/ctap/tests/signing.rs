@@ -20,7 +20,7 @@ impl signing::Primitive for Fixture<'_> {
         self.events.push(match algorithm {
             Algorithm::Es256 => "sha256",
             Algorithm::Sm2 => "sm2-za-digest",
-            Algorithm::Ed25519 => panic!("Ed25519 must sign the original message"),
+            Algorithm::Ed25519 | Algorithm::Es384 => panic!("algorithm signs the original message"),
         });
         if self.failure == Some(Error::Digest) {
             return Err(Error::Digest);

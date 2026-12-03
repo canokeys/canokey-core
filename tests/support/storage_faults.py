@@ -5,9 +5,6 @@ import argparse
 import json
 from pathlib import Path
 
-from cryptography import x509
-from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.asymmetric import ec
 from fido2 import cbor
 
 from auth_response import Checks, Nfc, Usb, ROOT, SOURCE_CHUNK, provision
@@ -16,10 +13,6 @@ from large_blob_vectors import hid_reports
 
 RECORD_BLOB = 0x69
 RECORD_CERTIFICATE = 0x6c
-# A host-polled registration must observe a complete100 ms raw-sensor cycle.
-U2F_POLL_INTERVAL_MS = 10
-U2F_POLL_RETRIES = 20
-PRESENCE_REQUIRED = 0x6985
 # Unknown CTAP data forces the actual NFC body through PKE staging (>279 B).
 EXTENDED_PADDING = b'\x5a' * 300
 EXTENDED_PADDING_LABEL = 0x7f
@@ -131,8 +124,7 @@ class FaultUsb(Faults, Usb):
 
 def request(wire, ins, data, cla=0, encoding='short'):
     """Drain one response, retaining published prefixes and exact failure kind."""
-    windows, payload, polling = [], bytearray(), []
-    pending_fault = wire.control('STATUS') if ins == 1 and wire.kind != 'nfc' else None
+    windows, payload = [], bytearray()
     try:
         if wire.kind == 'cbor':
             assert ins == 0x10 and cla == 0x80
@@ -144,8 +136,6 @@ def request(wire, ins, data, cla=0, encoding='short'):
             raw = bytes([cla, ins, 0, 0, 0]) + len(data).to_bytes(2, 'big') + data
             if encoding != 'case3e':
                 raw += (257 if encoding == 'case4e-257' else 0).to_bytes(2, 'big')
-        elif wire.kind == 'msg':
-            raw = bytes([cla, ins, 0, 0, 0]) + len(data).to_bytes(2, 'big') + data + b'\0\0'
         else:
             parts = [data[i:i + 193] for i in range(0, len(data), 193)] or [b'']
             for part in parts[:-1]:
@@ -154,16 +144,6 @@ def request(wire, ins, data, cla=0, encoding='short'):
         while True:
             part, hi, lo = wire.transmit(raw)
             sw = hi * 256 + lo
-            if ins == 1 and wire.kind != 'nfc' and sw == PRESENCE_REQUIRED:
-                # CTAP1 is host-polled. Advance the raw sensor waveform through
-                # the ordinary main-loop sampler; never supply a poll result.
-                assert not part and not windows and not payload
-                assert len(polling) < U2F_POLL_RETRIES, f'No completed CTAP1 gesture within {U2F_POLL_INTERVAL_MS * U2F_POLL_RETRIES} ms'
-                status = wire.control('STATUS')
-                assert status == pending_fault, (pending_fault, status)
-                polling.append(dict(sw=sw, fault_status=status))
-                wire.tick(U2F_POLL_INTERVAL_MS)
-                continue
             if sw != 0x9000 and hi != 0x61:
                 if encoding != 'short' and not windows:
                     # Previously published internal chunks cannot be retracted.
@@ -174,10 +154,10 @@ def request(wire, ins, data, cla=0, encoding='short'):
             windows.append(dict(length=len(part), sw=sw, data=part.hex()))
             payload.extend(part)
             if hi != 0x61:
-                return dict(outcome='success' if sw == 0x9000 else 'iso-error', windows=windows, payload=payload.hex(), sw=sw, polling=polling)
+                return dict(outcome='success' if sw == 0x9000 else 'iso-error', windows=windows, payload=payload.hex(), sw=sw)
             raw = bytes.fromhex('00c0000000')
     except HidFailure as error:
-        return dict(outcome='hid-error', windows=windows, payload=payload.hex(), error=str(error), polling=polling)
+        return dict(outcome='hid-error', windows=windows, payload=payload.hex(), error=str(error))
 
 
 def suite(wire, encoding='short'):
@@ -187,7 +167,6 @@ def suite(wire, encoding='short'):
     checks.select()
     challenge = hashlib.sha256(b'CTAP response storage faults').digest()
     rp = 'fault.example'
-    app = hashlib.sha256(rp.encode()).digest()
     blob = bytes(range(256)) * 4
     blob += hashlib.sha256(blob).digest()[:16]
     for offset in range(0, len(blob), 400):
@@ -202,14 +181,9 @@ def suite(wire, encoding='short'):
               4: [{'type': 'public-key', 'alg': -7}]}
     baseline = checks.ctap('baseline-make', 1, params, source=True)
     verify(baseline, challenge)
-    attestation = x509.load_der_x509_certificate(baseline[3]['x5c'][0]).public_key()
     sources = [('make-classical', RECORD_CERTIFICATE, 0x10, b'\x01' + cbor.encode(params), 0x80),
                ('large-blob', RECORD_BLOB, 0x10, b'\x0c' + cbor.encode({1: len(blob), 3: 0}), 0x80)]
-    # Native CBOR has no CTAP1 envelope; all ISO and native MSG paths use the
-    # real U2F command and ordinary presence policy.
-    if wire.kind != 'cbor':
-        sources.append(('u2f-register', RECORD_CERTIFICATE, 1, challenge + app, 0))
-    for algorithm in (-49, -48):
+    for algorithm in (-35, -49, -48):
         sources.append((f'make-{algorithm}', RECORD_CERTIFICATE, 0x10,
                         b'\x01' + cbor.encode(params | {4: [{'type': 'public-key', 'alg': algorithm}]}), 0x80))
     if encoding != 'short':
@@ -236,14 +210,6 @@ def suite(wire, encoding='short'):
             verify(cbor.decode(payload[1:]), challenge)
         elif label == 'large-blob':
             assert payload == b'\0' + cbor.encode({1: blob})
-        else:
-            assert payload[:2] == b'\x05\x04'
-            handle = payload[67:67 + payload[66]]
-            tail = payload[67 + len(handle):]
-            cert = baseline[3]['x5c'][0]
-            assert tail[:len(cert)] == cert
-            attestation.verify(tail[len(cert):], b'\0' + app + challenge + handle + payload[1:66], ec.ECDSA(hashes.SHA256()))
-
     cases = []
     for label, record, ins, data, cla in sources:
         for skip in (0, 1):
@@ -257,14 +223,9 @@ def suite(wire, encoding='short'):
                 active, hits, offset, requested, observed = map(int, wire.control('STATUS').split())
                 assert (active, hits, observed) == (0, 1, returned), (label, skip, returned, result)
                 assert requested > max(returned, 0)
-                # Generic CTAP file segments and native HID require full reads.
-                # ISO U2F allows positive progress and retries short reads.
-                partial_success = label == 'u2f-register' and wire.kind != 'msg' and (returned == 1 or skip == 0 and returned == 0)
-                expected = 'success' if partial_success else 'hid-error' if wire.kind in ('msg', 'cbor') else 'iso-error'
+                expected = 'hid-error' if wire.kind == 'cbor' else 'iso-error'
                 assert result['outcome'] == expected, (label, skip, returned, expected, result)
-                if partial_success:
-                    verify_success(label, result)
-                elif wire.kind not in ('msg', 'cbor'):
+                if wire.kind != 'cbor':
                     assert result['sw'] == 0x6900
                 if label == 'large-blob':
                     # All published bytes precede the failed exact-read chunk;
@@ -275,8 +236,7 @@ def suite(wire, encoding='short'):
                 # Probe before recovery so command replacement cannot mask a
                 # source that incorrectly survived the failed read.
                 probe = wire.transmit(bytes.fromhex('00c0000000'))
-                expected_probe = (b'', 0x6d, 0) if wire.kind == 'msg' else (b'', 0x69, 0x86)
-                assert probe == expected_probe, probe
+                assert probe == (b'', 0x69, 0x86), probe
                 if wire.kind == 'nfc' and label != 'large-blob':
                     wire.retap()
                     checks.select()
@@ -286,19 +246,13 @@ def suite(wire, encoding='short'):
                                   fault=dict(record=record, skip=skip, returned=returned, offset=offset, requested=requested),
                                   result=result, source_probe=dict(data=probe[0].hex(), sw=probe[1] * 256 + probe[2]),
                                   recovery=recovery, trace=wire.trace[start:]))
-    if wire.kind in ('ccid', 'webusb', 'msg'):
-        registrations = [case for case in cases if case['case'].startswith('u2f-register')]
-        # A completed gesture is consumed once. At least one following request
-        # must wait for a new sampled release, with the file-fault state intact.
-        assert any(case['result']['polling'] for case in registrations)
-        assert any(case['recovery']['polling'] for case in registrations)
     return cases
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--rust-runner', type=Path, required=True)
-    parser.add_argument('--transport', choices=('ccid', 'webusb', 'msg', 'cbor', 'nfc'), action='append')
+    parser.add_argument('--transport', choices=('ccid', 'webusb', 'cbor', 'nfc'), action='append')
     parser.add_argument('--nfc-extended', action='store_true',
                         help='exercise staged NFC Case3E and Case4E (Le257/65536) response-file faults')
     parser.add_argument('--output', type=Path, required=True)
@@ -314,7 +268,7 @@ def main():
     report = dict(schema=1, scope='Response-file faults and observable recovery; independent assertions, not byte equality or physical storage acceptance',
                   fixtures=[dict(path=str(p.relative_to(ROOT)), sha256=digest(p)) for p in files], results=[])
     try:
-        for kind in args.transport or ['ccid', 'webusb', 'msg', 'cbor', 'nfc']:
+        for kind in args.transport or ['ccid', 'webusb', 'cbor', 'nfc']:
             for encoding in NFC_EXTENDED_ENCODINGS if args.nfc_extended else ('short',):
                 wire = FaultNfc(runner) if kind == 'nfc' else FaultUsb(runner, kind)
                 entry = dict(transport=kind, encoding=encoding,

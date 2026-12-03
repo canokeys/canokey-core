@@ -259,7 +259,7 @@ if(BUILD_TESTING)
           add_test(NAME auth-response-wire COMMAND "${Python3_EXECUTABLE}"
             "${CANOKEY_ROOT}/tests/support/auth_response.py"
             --rust-runner $<TARGET_FILE:nfc-wire-image>
-            --transport ccid --transport webusb --transport msg --transport nfc
+            --transport ccid --transport webusb --transport nfc
             --output "${CMAKE_CURRENT_BINARY_DIR}/auth-response-rust.json")
           set_tests_properties(auth-response-wire PROPERTIES TIMEOUT 120)
           add_test(NAME storage-response-wire COMMAND "${Python3_EXECUTABLE}"
@@ -348,8 +348,6 @@ if(BUILD_TESTING)
   endif()
   if(CANOKEY_APPLET_CTAP)
     if(CANOKEY_APPLET_ADMIN)
-      add_test(NAME ctap-u2f COMMAND "${Python3_EXECUTABLE}"
-        "${CANOKEY_ROOT}/tests/integration/ctap_u2f.py" --host $<TARGET_FILE:ctap-host-image>)
       add_test(NAME ctap-config COMMAND "${Python3_EXECUTABLE}"
         "${CANOKEY_ROOT}/tests/integration/ctap_config.py" --host $<TARGET_FILE:ctap-host-image>)
     endif()

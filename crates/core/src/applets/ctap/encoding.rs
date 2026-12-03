@@ -44,6 +44,8 @@ pub(super) fn public_key(
             credential::cose_algorithm(algorithm, sm2),
             if algorithm == alg::SM2 {
                 sm2.curve
+            } else if algorithm == alg::P384 {
+                i32::from(cose::P384)
             } else {
                 i32::from(cose::P256)
             },

@@ -34,9 +34,7 @@ impl<B: Backends> shared::Profile<B> for Profile {
             &mut super::adapter::Certificate(p.storage),
             offset,
             output,
-            canokey_ctap::response::ReadMode::Exact,
         )
-        .map(|_| ())
         .map_err(|_| Sw::UNABLE_TO_PROCESS)
     }
 }

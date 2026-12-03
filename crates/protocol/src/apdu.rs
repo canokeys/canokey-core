@@ -6,7 +6,7 @@ mod header;
 pub use chain::{ChainStep, CommandChain};
 pub use decode::{FrameDecoder, FrameEvent, parse, validate_envelope};
 pub use header::*;
-// FIDO Alliance AID: RID A000000647, PIX 2F0001 (FIDO/U2F applet).
+// FIDO Alliance AID: RID A000000647, PIX 2F0001 (FIDO applet).
 pub const FIDO_AID: [u8; 8] = [0xa0, 0x00, 0x00, 0x06, 0x47, 0x2f, 0x00, 0x01];
 // CanoKey USB-only private FIDO selector, separating USB probes from NFC FIDO.
 pub const FIDO_USB_AID: [u8; 8] = [0xf0, 0x43, 0x41, 0x4e, 0x4f, 0x46, 0x49, 0x44];
@@ -24,15 +24,12 @@ impl Transport {
         }
     }
 }
-// FIDO/U2F APDU dispatch assignments after explicit applet selection.
+// FIDO APDU dispatch assignments after explicit applet selection.
 pub const CLA_CHAINING: u8 = 0x10;
 pub const CLA_FIDO: u8 = 0x80;
 pub const INS_SELECT: u8 = 0xa4;
 pub const SELECT_BY_NAME: u8 = 0x04;
 pub const FIDO_CBOR_INS: u8 = 0x10;
-pub const U2F_REGISTER: u8 = 0x01;
-pub const U2F_AUTHENTICATE: u8 = 0x02;
-pub const U2F_VERSION: u8 = 0x03;
 pub const STATUS_BYTES: usize = 2;
 pub const SHORT_DATA_BYTES: usize = 256;
 pub const SHORT_HEADER_BYTES: usize = 5;

@@ -94,11 +94,7 @@ mod tests {
         let capacity = output.len();
         let mut e = canokey_protocol::cbor::Encoder::new(output);
         let result = (|| {
-            let versions = if flags & pin::ALWAYS_UV != 0 {
-                ["FIDO_2_0", "FIDO_2_1", "FIDO_2_3"].as_slice()
-            } else {
-                ["U2F_V2", "FIDO_2_0", "FIDO_2_1", "FIDO_2_3"].as_slice()
-            };
+            let versions = ["FIDO_2_0", "FIDO_2_1", "FIDO_2_3"];
             e.map(if flags & pin::FORCE_CHANGE != 0 {
                 22
             } else {
@@ -138,11 +134,11 @@ mod tests {
             } else {
                 e.array(1).str("usb");
             }
-            let algorithms = [-7, -8, -49, -48, sm2_algorithm];
+            let algorithms = [-7, -8, -35, -49, -48, sm2_algorithm];
             let algorithms = &algorithms[..if cfg!(feature = "ctap-restrict-algorithms") {
                 2
             } else {
-                5
+                6
             }];
             e.u8(10).array(algorithms.len() as u64);
             for &algorithm in algorithms {

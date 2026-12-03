@@ -209,16 +209,7 @@ impl Device for Clock {
         }
     }
     fn wink(&mut self) {
-        host(|h| h.presence.wink(now_unlocked(h)));
-    }
-    fn poll_presence(&mut self) -> bool {
-        host(|h| {
-            let accepted = h.presence.take(now_unlocked(h));
-            if accepted {
-                h.led = false;
-            }
-            accepted
-        })
+        host(|h| h.presence.start(now_unlocked(h)));
     }
 }
 fn now_unlocked(h: &super::Host) -> u32 {
@@ -229,9 +220,8 @@ pub(crate) fn presence_sample() {
     if host(|h| h.nfc) {
         return;
     }
-    let pressed = touched();
     host(|h| {
-        if let Some(on) = h.presence.sample(pressed, now_unlocked(h)) {
+        if let Some(on) = h.presence.sample(now_unlocked(h)) {
             h.led = on;
         }
     });

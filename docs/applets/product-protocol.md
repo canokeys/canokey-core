@@ -4,7 +4,7 @@
 
 Core implementations of an open-source security key, supporting:
 
-* U2F / FIDO2 with ed25519 and HMAC-secret
+* FIDO2 with ES256, ES384, Ed25519 and hmac-secret
 * OpenPGP Card V3.4, [Supported Algorithm List](https://docs.canokeys.org/userguide/openpgp/#supported-algorithm)
 * PIV (NIST SP 800-73-4 plus CanoKey RSA, EC, Ed/X25519, SM2, and PQC
   algorithm extensions)
@@ -13,7 +13,7 @@ Core implementations of an open-source security key, supporting:
 
 The USB mode contains four interfaces:
 
-* Interface 0: U2F / FIDO2, which is an HID interface
+* Interface 0: FIDO2, which is an HID interface
 * Interface 1: PIV/OpenPGP/OATH Card, which is a CCID interface
 * Interface 2: WebUSB, which is not a standard interface
 * Interface 3: Keyboard

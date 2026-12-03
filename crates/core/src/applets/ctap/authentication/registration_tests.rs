@@ -362,7 +362,7 @@ fn actual_registration_stages_before_signing_and_publishes_only_after_complete_c
                     assert!(applet.session.pending_registration.is_resident());
                     trace.borrow_mut().push("command-returned");
                 }
-                applet.complete(&mut workspace, &mut platform, None);
+                applet.complete(&mut workspace, &mut platform);
                 let response = &applet.response;
                 if cfg!(feature = "ctap-restrict-algorithms") && algorithm != -7 {
                     assert!(matches!(
@@ -479,7 +479,7 @@ fn abandoning_deferred_registration_discards_staging_and_seed_once() {
             _ => unreachable!(),
         }
         applet.close(&mut workspace, &mut platform);
-        applet.complete(&mut workspace, &mut platform, None);
+        applet.complete(&mut workspace, &mut platform);
         assert!(!applet.session.pending_registration.is_resident());
         let view = workspace.classic_with(&memory);
         assert!(

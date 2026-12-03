@@ -67,17 +67,11 @@ impl Core {
             let previous = self.runtime.replace_owner(Some(OWNER_CTAP));
             self.runtime.handoff_mut().previous = previous;
         }
-        self.runtime.router_mut().resume_ctap(p);
+        self.runtime.router_mut().close_ctap(p);
     }
     #[cfg(feature = "ctap")]
-    pub fn begin_hid_request(
-        &mut self,
-        message_length: Option<usize>,
-        p: &mut Platform<'_, impl crate::platform_api::Backends>,
-    ) {
-        self.runtime
-            .router_mut()
-            .begin_hid_request(message_length, p);
+    pub fn begin_hid_request(&mut self, p: &mut Platform<'_, impl crate::platform_api::Backends>) {
+        self.runtime.router_mut().begin_hid_request(p);
     }
     #[cfg(feature = "ctap")]
     pub fn consume_hid_request(&mut self, bytes: &[u8]) {
@@ -99,14 +93,6 @@ impl Core {
         self.runtime.router_mut().execute_ctap(command, p)
     }
     #[cfg(feature = "ctap")]
-    pub fn execute_ctap_message(
-        &mut self,
-        command: crate::applets::ctap::message::Message,
-        p: &mut Platform<'_, impl crate::platform_api::Backends>,
-    ) -> usize {
-        self.runtime.router_mut().execute_ctap_message(command, p)
-    }
-    #[cfg(feature = "ctap")]
     pub fn read_ctap(
         &mut self,
         offset: usize,
@@ -114,33 +100,6 @@ impl Core {
         p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Sw> {
         self.runtime.router_mut().read_ctap(offset, out, p)
-    }
-    #[cfg(feature = "ctap")]
-    pub fn discard_ctap_continuation(
-        &mut self,
-        p: &mut Platform<'_, impl crate::platform_api::Backends>,
-    ) {
-        // An idle HID reset/INIT must never close another transport's backing.
-        if self.runtime.owner() == Some(OWNER_CTAP) {
-            self.runtime.router_mut().close_ctap(p);
-        }
-    }
-    #[cfg(feature = "ctap")]
-    pub fn complete_ctap(&mut self, p: &mut Platform<'_, impl crate::platform_api::Backends>) {
-        self.runtime.router_mut().complete_ctap(p);
-    }
-    /// Serialized transport query after acknowledging the final HID report.
-    #[cfg(feature = "ctap")]
-    pub fn ctap_continuation_pending(&self) -> bool {
-        self.runtime.owner() == Some(OWNER_CTAP) && self.runtime.router().native_pending()
-    }
-    #[cfg(feature = "ctap")]
-    pub fn continue_ctap_message(
-        &mut self,
-        bytes: &[u8],
-        p: &mut Platform<'_, impl crate::platform_api::Backends>,
-    ) -> Option<usize> {
-        self.runtime.router_mut().continue_ctap_message(bytes, p)
     }
     #[cfg(feature = "ctap")]
     pub fn close_ctap(&mut self, p: &mut Platform<'_, impl crate::platform_api::Backends>) {

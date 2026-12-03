@@ -12,6 +12,7 @@ pub fn public_key_text() -> &'static [u8] {
 
 pub mod cose {
     pub const ES256: i32 = -7;
+    pub const ES384: i32 = -35;
     pub const EDDSA: i32 = -8;
     pub const MLDSA65: i32 = canokey_platform_api::mldsa::DSA65.cose;
     pub const MLDSA44: i32 = canokey_platform_api::mldsa::DSA44.cose;
@@ -19,6 +20,7 @@ pub mod cose {
     pub const X: i8 = -2;
     pub const Y: i8 = -3;
     pub const P256: i8 = 1;
+    pub const P384: i8 = 2;
 }
 // CTAP 2.1 credential-management response labels; byte keys in canonical order.
 pub mod management {
@@ -119,7 +121,7 @@ pub fn management_tail(
 }
 
 /// COSE EC2 key: kty(1)=2, alg(3), crv(-1), x(-2), y(-3).
-/// Product crypto validates the supplied 64-byte affine point.
+/// The product validates the supplied affine point.
 #[inline(always)]
 pub fn ec2(
     e: &mut Encoder<&mut [u8]>,
@@ -127,14 +129,20 @@ pub fn ec2(
     curve: i32,
     public: &[u8],
 ) -> Result<(), EncodeError> {
+    let coordinate = match public.len() {
+        64 => 32,
+        96 => 48,
+        _ => return Err(EncodeError),
+    };
+    let (x, y) = public.split_at(coordinate);
     e.encoded(COSE_EC2)
         .i32(algorithm)
         .i8(cose::CRV)
         .i32(curve)
         .i8(cose::X)
-        .bytes(&public[..32])
+        .bytes(x)
         .i8(cose::Y)
-        .bytes(&public[32..64]);
+        .bytes(y);
     e.finish()
 }
 /// COSE OKP key: kty(1)=1, alg(3)=-8, crv(-1)=6, x(-2).

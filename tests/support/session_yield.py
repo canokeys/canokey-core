@@ -71,16 +71,16 @@ def suite(wire, entry):
         info = cbor.decode(payload[1:])
         check(label + '-capacity', info[5], 1296)
 
-    def version(label):
+    def reject_msg(label):
         check(label, wire.hid(0x83, bytes.fromhex('00030000000000')),
-              (0x83, b'U2F_V2\x90\0'))
+              (0xbf, b'\x01'))
 
     def busy(label, command, body, staged=False):
         check(label, wire.hid(command, body, staged), (0xbf, b'\x06'))
 
     piv.select()
     piv.verify()
-    for label, operation in [('idle-getinfo', get_info), ('idle-version', version)]:
+    for label, operation in [('idle-getinfo', get_info), ('idle-msg-rejected', reject_msg)]:
         operation(label)
         piv.cmd(label + '-pin-survives', 0x20, 0, 0x80, le=None)
     # Both authentication modes keep their challenge outside shared scratch.
@@ -92,7 +92,7 @@ def suite(wire, entry):
         check(label + '-challenge-size', len(challenge), 16)
         control(label + '-ping', 0x81, b'preserve challenge')
         get_info(label + '-getinfo')
-        version(label + '-version')
+        reject_msg(label + '-msg-rejected')
         if mutual:
             host = bytes(range(16))
             response = piv.cmd(label + '-proof', 0x87, 0x0a, 0x9b,
@@ -118,10 +118,9 @@ def suite(wire, entry):
         for length in (0, 58, 192):
             control(label + '-wink-' + str(length), 0x88, bytes(range(length)))
         busy(label + '-getinfo-busy', 0x90, b'\x04')
-        busy(label + '-version-busy', 0x83, bytes.fromhex('00030000000000'))
+        reject_msg(label + '-msg-rejected')
         check(label + '-empty-cbor', wire.hid(0x90, b''), (0xbf, b'\x03'))
-        check(label + '-short-msg', wire.hid(0x83, bytes(6)), (0xbf, b'\x03'))
-        busy(label + '-malformed-msg-busy', 0x83, bytes.fromhex('00030000000001'))
+        check(label + '-short-msg', wire.hid(0x83, bytes(6)), (0xbf, b'\x01'))
         busy(label + '-staged-ping-busy', 0x81, bytes(193), True)
         busy(label + '-staged-cbor-busy', 0x90, b'\x04' + bytes(192), True)
         reply = piv.cmd(label + '-finish', 0x87, 0x54, 0x9a, finish)

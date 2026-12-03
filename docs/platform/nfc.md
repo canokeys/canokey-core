@@ -107,7 +107,7 @@ carried over. ADMIN `07` resets NDEF and `08` sets read-only mode (P1=0/1); both
 require ADMIN authentication. Read-only failure reloads persisted permissions.
 NDEF read/write commands enforce the CC access bytes.
 
-The NFC firmware skips the touch sensor. CTAP1 and CTAP2 credential commands
+The NFC firmware skips the touch sensor. CTAP2 credential commands
 share the [NFC power-on UP grant](../applets/ctap.md#nfc-credential-user-presence).
 Other ordinary presence waits check transport liveness. ADMIN factory reset
 returns `0x6985` in NFC mode. Five-touch ADMIN reset requires a contact interface.
@@ -134,7 +134,7 @@ The native-endian configuration-page layout is preserved by `runtime::config`.
 NFC enable/disable (`14`, P1=0 read or P1=1 authenticated write, P2=0/1), ADMIN
 configuration (`40`) and six-byte configuration readback (`42`, Le>=6) share that
 policy. OpenPGP/PIV use independent NFC/contact bits; WebAuthn guards APDU and
-CTAPHID CBOR/MSG; NDEF selection and PASS output honor their flags. Factory reset
+CTAPHID CBOR; NDEF selection and PASS output honor their flags. Factory reset
 restores ADMIN flags while retaining the NFC bit and unrelated identity/keymap/
 TLV fields. The page buffer is aligned, local to configuration calls and never
 live across crypto. No additional static configuration page is allocated.

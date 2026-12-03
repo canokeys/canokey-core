@@ -11,9 +11,6 @@ pub(crate) mod workspace;
 #[cfg(feature = "ctap")]
 pub mod ctaphid;
 
-#[cfg(feature = "ctap")]
-pub use presence::Polling;
-
 pub mod ccid;
 
 pub mod config;

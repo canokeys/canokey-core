@@ -195,17 +195,7 @@ pub(super) unsafe fn ck_pcsc_power(
 // Contactless FIDO clients receive one assembled reply. Other applets retain
 // APDU-level 61xx paging so GET RESPONSE remains visible to the caller.
 fn aggregate(request: &[u8]) -> bool {
-    if request.len() >= 4 && request[0] == apdu_wire::CLA_FIDO {
-        return true;
-    }
-    request.len() >= apdu_wire::EXTENDED_HEADER_BYTES
-        && request[0] == 0
-        && request[4] == 0
-        && (matches!(
-            request[1],
-            apdu_wire::U2F_REGISTER | apdu_wire::U2F_AUTHENTICATE | apdu_wire::U2F_VERSION
-        ) || (request[1] == apdu_wire::INS_SELECT
-            && request[2..4] != [apdu_wire::SELECT_BY_NAME, 0x00]))
+    request.len() >= 4 && request[0] == apdu_wire::CLA_FIDO
 }
 fn reboot() -> Result<(), ()> {
     // SAFETY: The single-threaded host uses its installed Provider without reentering Core.
@@ -297,11 +287,7 @@ pub(super) unsafe fn ck_pcsc_transmit(
     let auto = nfc && aggregate(request);
     // External interoperability suites simulate a fresh tap for each FIDO
     // command while keeping the card session alive for PIN and assertion state.
-    let u2f_credential = matches!(
-        request,
-        [0, apdu_wire::U2F_REGISTER | apdu_wire::U2F_AUTHENTICATE, ..]
-    );
-    if nfc && (auto || u2f_credential) && flag("CANOKEY_TEST_NFC_AUTO_TAP", false) {
+    if auto && flag("CANOKEY_TEST_NFC_AUTO_TAP", false) {
         host(|h| h.nfc_up_since = Some(Instant::now()));
     }
     let mut pending = request;

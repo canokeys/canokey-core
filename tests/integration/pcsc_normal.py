@@ -161,7 +161,7 @@ def run(library):
             assert d.raw(b'\x00')[1] == b'\x67\x00'
             assert d.raw(getinfo, capacity=1)[0] == 618
             card.cmd('reselect after malformed input', 0xa4, 4, data=bytes.fromhex('a0000006472f0001'))
-            assert d.raw(bytes.fromhex('00030000000000'))[1] == b'U2F_V2\x90\x00'
+            assert d.raw(bytes.fromhex('00030000000000'))[1] == b'\x6d\x00'
             for action in (502, 501):
                 assert d.power(action)[0] == 0
                 if action == 501:
@@ -170,7 +170,7 @@ def run(library):
                              '80100000000001040000'):
                     assert d.raw(bytes.fromhex(apdu))[1] == b'\x6a\x82', apdu
                 card.cmd('reselect after slot reset', 0xa4, 4, data=bytes.fromhex('a0000006472f0001'))
-                assert d.raw(bytes.fromhex('0003000000'))[1] == b'U2F_V2\x90\x00'
+                assert d.raw(bytes.fromhex('0003000000'))[1] == b'\x6d\x00'
 
             def ctap(command, params=None, expected=0):
                 payload = bytes([command]) + (cbor.encode(params) if params is not None else b'')
@@ -198,12 +198,6 @@ def run(library):
                 assert d.power(501)[0] == 0
                 assert d.power(500)[0] == 0
                 select_nfc_fido()
-
-            def u2f_authenticate(control, handle, rp_hash, challenge):
-                body = challenge + rp_hash + bytes([len(handle)]) + handle
-                rc, reply, _ = d.raw(bytes([0x00, 0x02, control, 0x00, len(body)]) + body)
-                assert rc == 0
-                return reply
 
             def mixed_ctap(command, params=None, status=0):
                 if command in (1, 2):
@@ -233,8 +227,6 @@ def run(library):
             ctap(1, excluded, expected=0x3b)
             select_nfc_fido()
             ctap(2, interactive, expected=0x3b)
-            assert u2f_authenticate(0x03, auth.credential_data.credential_id,
-                                    hashlib.sha256(rp.encode()).digest(), digest) == b'\x69\x85'
             assert d.power(502)[0] == 0
             select_nfc_fido()
             ctap(2, interactive, expected=0x3b)
@@ -264,49 +256,22 @@ def run(library):
             assert AuthenticatorData(answer[2]).counter > counter
 
             # Real PC/SC callers may use a different daemon thread per call.
+            pin_retries = bytes.fromhex('801000000606a20101020100')
+            expected = d.raw(pin_retries)[1]
+            assert expected[0] == 0 and expected[-2:] == b'\x90\x00'
+            assert cbor.decode(expected[1:-2])[3] > 0
             with concurrent.futures.ThreadPoolExecutor(max_workers=4) as threads:
-                replies = list(threads.map(lambda _: d.raw(bytes.fromhex('00030000000000'))[1], range(40)))
-            assert replies == [b'U2F_V2\x90\x00']*40
+                replies = list(threads.map(lambda _: d.raw(pin_retries)[1], range(40)))
+            assert replies == [expected]*40
 
-            # NFC registration needs no touch polling; USB still requires it.
-            challenge, app = hashlib.sha256(b'challenge').digest(), hashlib.sha256(b'app').digest()
+            # Short and extended U2F commands are rejected on their former transports.
             for nfc in [False, True]:
-                # USB uses short APDUs; retain the extended vector on NFC.
-                register = bytes.fromhex('00010000000040' if nfc else '0001000040')+challenge+app
                 os.environ['CANOKEY_TEST_NFC'] = str(int(nfc))
                 card.cmd('select reader transport', 0xa4, 4, data=bytes.fromhex(
                     'a0000006472f0001' if nfc else 'f043414e4f464944'))
-                rc, reply, _ = d.raw(register)
-                assert rc == 0
-                if nfc:
-                    assert len(reply) > 258 and reply[-2:] == b'\x90\x00'
-                else:
-                    assert reply == b'\x69\x85'
-                    for _ in range(80):
-                        time.sleep(.025)
-                        rc, reply, _ = d.raw(register)
-                        assert rc == 0
-                        if reply != b'\x69\x85': break
-                    else:
-                        raise AssertionError('U2F polling never accepted a fresh gesture')
-                registration = reply[:-2]
-                while reply[-2] == 0x61:
-                    rc, reply, _ = d.raw(bytes.fromhex('00c0000000'))
-                    assert rc == 0
-                    registration += reply[:-2]
-                assert reply[-2:] == b'\x90\x00' and registration[:2] == b'\x05\x04'
-                length = registration[66]
-                handle, tail = registration[67:67+length], registration[67+length:]
-                width = tail[1] & 127
-                cert_len = 2+width+int.from_bytes(tail[2:2+width], 'big')
-                x509.load_der_x509_certificate(tail[:cert_len]).public_key().verify(tail[cert_len:], b'\0'+app+challenge+handle+registration[1:66], ec.ECDSA(hashes.SHA256()))
-                if nfc:
-                    assert u2f_authenticate(0x03, handle, app, challenge) == b'\x69\x85'
-                    retap()
-                    assert u2f_authenticate(0x07, handle, app, challenge) == b'\x69\x85'
-                    signature = u2f_authenticate(0x03, handle, app, challenge)
-                    assert signature[0] == 0x01 and signature[-2:] == b'\x90\x00'
-                    ctap(2, interactive, expected=0x3b)
+                for ins in (1, 2):
+                    apdu = bytes([0, ins, 0, 0])
+                    assert d.raw(apdu + (b"\0\0\0" if nfc else b""))[1] == b'\x6d\x00'
 
             assert d.lib.IFDHCloseChannel(d.lun) == 0
             assert d.lib.IFDHICCPresence(d.lun) == 616
@@ -323,7 +288,7 @@ def run(library):
     finally:
         if saved_touch is None: touch.unlink(missing_ok=True)
         else: touch.write_bytes(saved_touch)
-    print('Rust PC/SC: ABI bounds, power/auth, APDU/extended/NFC, persistence, faults, threads and U2F passed')
+    print('Rust PC/SC: ABI bounds, power/auth, APDU/extended/NFC, persistence, faults, threads and legacy-command rejection passed')
 
 if __name__ == '__main__':
     run(sys.argv[1])

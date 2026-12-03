@@ -4,6 +4,7 @@
 #include "crypto_ops.h"
 #include <ecc.h>
 #include <rsa.h>
+#include <sha.h>
 #include <sm3.h>
 #include <memzero.h>
 #include <stddef.h>
@@ -80,6 +81,30 @@ int32_t ck_key_ec_sign(uint8_t alg, rsa_key_t *material, const uint8_t *input, s
   if (K__short_weierstrass_sign_with_scratch(alg, key, input, n, out, scratch, ECC_SCRATCH_BYTES) != 0) return -1;
   return (int32_t)SIGNATURE_LENGTH[alg];
 }
+
+#ifdef CANOKEY_APPLET_CTAP
+#ifndef USE_MBEDCRYPTO
+void ck_platform_sha384(const uint8_t *input, size_t n, uint8_t out[SHA384_DIGEST_LENGTH]);
+#endif
+
+int32_t ck_key_es384_sign(rsa_key_t *material, const uint8_t *input, size_t n, uint8_t *out, size_t capacity) {
+  uint8_t digest[SHA384_DIGEST_LENGTH];
+#ifdef USE_MBEDCRYPTO
+  size_t written;
+  if (psa_crypto_init() != PSA_SUCCESS ||
+      psa_hash_compute(PSA_ALG_SHA_384, input, n, digest, sizeof(digest), &written) != PSA_SUCCESS ||
+      written != sizeof(digest)) {
+    memzero(digest, sizeof(digest));
+    return -1;
+  }
+#else
+  ck_platform_sha384(input, n, digest);
+#endif
+  int32_t result = ck_key_ec_sign(SECP384R1, material, digest, sizeof(digest), out, capacity);
+  memzero(digest, sizeof(digest));
+  return result;
+}
+#endif
 
 int32_t ck_key_ec_agree(uint8_t alg, rsa_key_t *material, const uint8_t *input, size_t n, uint8_t *out) {
   if (alg == ED25519 || n != PUBLIC_KEY_LENGTH[alg] || ecdh(alg, ecc_view(material)->pri, input, out) != 0) return -1;

@@ -156,11 +156,7 @@ pub enum SessionWorkspace {
     Working(Working),
     #[cfg(feature = "ctap")]
     CtapRequest(crate::applets::ctap::Request),
-    #[cfg(feature = "ctap")]
-    CtapMessage(crate::applets::ctap::message::MessageParser),
-    #[cfg(feature = "ctap")]
-    U2fRequest(crate::applets::ctap::u2f::Request),
-    #[cfg(feature = "piv")]
+    #[cfg(any(feature = "ctap", feature = "piv"))]
     Stream(crate::platform_api::CryptoScratch),
     #[cfg(feature = "piv")]
     Attestation(crate::applets::piv::attestation::Attestation),
@@ -172,16 +168,12 @@ impl SessionWorkspace {
     pub(crate) fn wipe_active(&mut self, memory: &(impl crate::platform_api::Memory + ?Sized)) {
         match self {
             Self::Working(w) => w.clear(memory),
-            #[cfg(feature = "ctap")]
-            Self::U2fRequest(r) => r.clear(memory),
-            #[cfg(feature = "piv")]
+            #[cfg(any(feature = "ctap", feature = "piv"))]
             Self::Stream(s) => memory.wipe(s.bytes_mut()),
             #[cfg(feature = "piv")]
             Self::Attestation(a) => a.clear(memory),
             #[cfg(feature = "ctap")]
             Self::CtapRequest(request) => request.clear(memory),
-            #[cfg(feature = "ctap")]
-            Self::CtapMessage(request) => request.clear(memory),
         }
     }
     #[inline(never)]

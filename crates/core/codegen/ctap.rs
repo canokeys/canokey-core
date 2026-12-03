@@ -6,6 +6,7 @@ pub fn generate_info(firmware: u32) {
     let nfc = std::env::var_os("CARGO_FEATURE_CTAP_NFC").is_some();
     let mut algorithms = vec![Algorithm::Fixed(-7), Algorithm::Fixed(-8)];
     if !restricted {
+        algorithms.push(Algorithm::Fixed(-35));
         algorithms.extend(
             canokey_platform_api::mldsa::PARAMETER_SETS
                 .into_iter()
@@ -14,10 +15,7 @@ pub fn generate_info(firmware: u32) {
         algorithms.push(Algorithm::Configured);
     }
     let source = get_info(&[
-        Field::Versions {
-            u2f: true,
-            vendor: &[],
-        },
+        Field::Versions(&[]),
         Field::Extensions(&[
             "credBlob",
             "credProtect",

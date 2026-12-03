@@ -24,7 +24,6 @@ mod info;
 mod install;
 mod large_blob;
 mod management;
-pub mod message;
 mod pin;
 pub(crate) mod pq;
 pub(crate) mod provision;
@@ -34,7 +33,6 @@ mod resident;
 #[cfg(test)]
 mod response_tests;
 pub(crate) mod settings;
-pub mod u2f;
 mod wire;
 
 const MAKE_CREDENTIAL: u8 = canokey_ctap::config::Command::MakeCredential as u8;
@@ -59,9 +57,6 @@ pub enum Response {
     Pending(pq::Pending),
     Stream(usize),
     Authentication {
-        // U2F ISO registration permits partial certificate progress; generic
-        // CTAP segments and native HID still require exact reads.
-        registration: bool,
         prefix: usize,
         auth: usize,
         certificate: Option<(usize, usize)>,
@@ -93,7 +88,7 @@ impl Response {
     #[inline(never)]
     fn source_backed(&self) -> bool {
         // Ordinary CBOR becomes a memory source above the short buffer limit.
-        // Attested MC and U2F REGISTER use a source even when they fit it.
+        // Packed attestation keeps its certificate in a source.
         match self {
             Self::MemoryStream(_) | Self::Stream(_) | Self::Blob { .. } => true,
             Self::Authentication {
@@ -120,20 +115,8 @@ impl Response {
         out: &mut [u8],
         storage: &mut (impl crate::platform_api::Storage + ?Sized),
     ) -> Result<(), canokey_protocol::response::StatusWord> {
-        self.read_window(workspace, offset, out, storage, false)
-            .map(|_| ())
-    }
-    fn read_window(
-        &self,
-        workspace: &crate::runtime::workspace::Workspace,
-        offset: usize,
-        out: &mut [u8],
-        storage: &mut (impl crate::platform_api::Storage + ?Sized),
-        partial: bool,
-    ) -> Result<usize, canokey_protocol::response::StatusWord> {
         use canokey_protocol::response::StatusWord as Sw;
         if let Self::Authentication {
-            registration,
             prefix,
             auth,
             certificate,
@@ -154,35 +137,23 @@ impl Response {
                 &workspace.output[split..output_len],
             ];
             let mut window = canokey_protocol::response::ReadWindow::new(offset, out);
-            let mut copied = 0;
             for (index, segment) in segments.iter().enumerate() {
                 let length = if index == 3 { cert_len } else { segment.len() };
                 let (start, dest) = window.take(length);
                 if !dest.is_empty() {
                     if index == 3 {
-                        use canokey_ctap::response::{self, ReadMode};
-                        let mode = if partial && registration {
-                            ReadMode::Partial
-                        } else {
-                            ReadMode::Exact
-                        };
-                        let count = response::certificate(
+                        canokey_ctap::response::certificate(
                             &mut adapter::Certificate(storage),
                             start as u32,
                             dest,
-                            mode,
                         )
                         .map_err(|_| Sw::UNABLE_TO_PROCESS)?;
-                        if count < dest.len() {
-                            return Ok(copied + count);
-                        }
                     } else {
                         dest.copy_from_slice(&segment[start..start + dest.len()]);
                     }
                 }
-                copied += dest.len();
             }
-            return Ok(copied);
+            return Ok(());
         }
         if let Self::Blob {
             offset: start,
@@ -206,7 +177,7 @@ impl Response {
                     )
                     .map_err(|_| Sw::UNABLE_TO_PROCESS)?;
             }
-            return Ok(out.len());
+            return Ok(());
         }
         let status;
         let bytes = match self {
@@ -221,7 +192,7 @@ impl Response {
             | Self::Pending(_)
             | Self::Stream(_) => unreachable!(),
         };
-        crate::applets::read_response_chunk(bytes, bytes.len(), offset, out).map(|()| out.len())
+        crate::applets::read_response_chunk(bytes, bytes.len(), offset, out)
     }
 }
 
@@ -321,6 +292,11 @@ impl Session {
                         .iter()
                         .find_map(|id| match *id {
                             wire::cose::ES256 => Some(crate::platform_api::alg::P256),
+                            wire::cose::ES384
+                                if credential::permitted(crate::platform_api::alg::P384) =>
+                            {
+                                Some(crate::platform_api::alg::P384)
+                            }
                             wire::cose::EDDSA => Some(crate::platform_api::alg::ED25519),
                             n if n == self.sm2.algorithm
                                 && credential::permitted(crate::platform_api::alg::SM2) =>

@@ -22,10 +22,8 @@ The registry routes operations without absorbing applet policy.
 
 `crates/ctap` defines the reusable CTAP contracts. The applet at
 `crates/core/src/applets/ctap` applies product policy, manages storage and owns
-the single CTAP/U2F session and response backing shared by
-native HID and APDU transports. `ctap/apdu.rs` handles FIDO SELECT and command
-envelopes; `ctap/message.rs` handles HID MSG envelopes and continuation. Neither
-adapter reserves a second session or response buffer. ADMIN invokes typed CTAP
+the shared CTAP2 session and response backing for HID and APDU transports.
+`ctap/apdu.rs` handles FIDO SELECT and ISO command envelopes. ADMIN invokes typed CTAP
 provisioning/settings services; the certificate transaction owns its complete
 begin/append/commit/abort lifecycle.
 
@@ -163,8 +161,7 @@ support with `canokey_platform_api::unsupported_crypto!`.
 
 ## Product request limits
 
-`canokey-platform-api::RequestLimits` carries static logical CTAP and native HID MSG
-budgets. CanoKey defines its 1296-byte profile in `crates/core/src/config.rs`;
+`canokey-platform-api::RequestLimits` carries the static logical CTAP request budget. CanoKey defines its 1296-byte profile in `crates/core/src/config.rs`;
 `canokey_ctap::config::RequestConfig<L>` derives the GetInfo `u16` value, CBOR
 parser budget (one less than the command-plus-CBOR limit), and owned algorithm
 capacity. GetInfo code generation, CTAP parsing, PC/SC admission and transport

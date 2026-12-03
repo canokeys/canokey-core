@@ -13,17 +13,10 @@ pub trait CertificateStage {
     fn abort(&mut self);
 }
 
-/// Read only the provisioned certificate. No source handle or output borrow
-/// escapes this call. Products retain validation, backing and close ownership;
-/// exact and partial modes preserve distinct backend error/short-read behavior.
+/// Read one window of the provisioned certificate.
 pub trait Certificate {
     type Error;
-    fn read(
-        &mut self,
-        offset: u32,
-        output: &mut [u8],
-        mode: crate::response::ReadMode,
-    ) -> Result<usize, Self::Error>;
+    fn read(&mut self, offset: u32, output: &mut [u8]) -> Result<usize, Self::Error>;
 }
 
 /// Read only provisioned attestation key bytes and certificate metadata. Product
@@ -62,7 +55,6 @@ pub trait Presence {
     fn progress(&mut self) -> bool;
     fn led(&mut self, on: bool);
     fn led_idle(&mut self);
-    fn poll_presence(&mut self) -> bool;
 }
 
 // CanoKey Device already enforces the synchronous transport-only contract.
@@ -88,8 +80,5 @@ impl<T: canokey_platform_api::Device + ?Sized> Presence for T {
     }
     fn led_idle(&mut self) {
         canokey_platform_api::Device::led_idle(self);
-    }
-    fn poll_presence(&mut self) -> bool {
-        canokey_platform_api::Device::poll_presence(self)
     }
 }

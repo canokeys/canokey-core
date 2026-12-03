@@ -36,23 +36,10 @@ impl<S: canokey_platform_api::Storage + ?Sized> canokey_ctap::platform_api::Cert
     for Certificate<'_, S>
 {
     type Error = canokey_platform_api::StorageError;
-    fn read(
-        &mut self,
-        offset: u32,
-        output: &mut [u8],
-        mode: canokey_ctap::response::ReadMode,
-    ) -> Result<usize, Self::Error> {
-        match mode {
-            canokey_ctap::response::ReadMode::Exact => {
-                self.0
-                    .read_at(crate::platform_api::Record::CtapCertificate, offset, output)?;
-                Ok(output.len())
-            }
-            canokey_ctap::response::ReadMode::Partial => {
-                self.0
-                    .read_some_at(crate::platform_api::Record::CtapCertificate, offset, output)
-            }
-        }
+    fn read(&mut self, offset: u32, output: &mut [u8]) -> Result<usize, Self::Error> {
+        self.0
+            .read_at(crate::platform_api::Record::CtapCertificate, offset, output)?;
+        Ok(output.len())
     }
 }
 

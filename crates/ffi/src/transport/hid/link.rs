@@ -30,7 +30,6 @@ static mut CONTROL: [u8; 64] = [0; 64];
 struct Link {
     deadline: TransmissionDeadline,
     active: bool,
-    retained: bool,
     transmitting: bool,
     execution: Execution,
     keepalive_status: u8,
@@ -40,7 +39,6 @@ impl Link {
         Self {
             deadline: TransmissionDeadline::new(),
             active: false,
-            retained: false,
             transmitting: false,
             execution: Execution::inactive(),
             // Execution begin supplies the wire status before any keepalive.
@@ -82,7 +80,7 @@ pub unsafe extern "C" fn ck_hid_active() -> u8 {
 /// Read the HID link from the serialized main loop.
 pub unsafe extern "C" fn ck_hid_busy() -> u8 {
     // SAFETY: The serialized main loop owns the HID link; only the IRQ mailbox can change asynchronously.
-    unsafe { u8::from(LINK.active || LINK.retained || LINK.transmitting) }
+    unsafe { u8::from(LINK.active || LINK.transmitting) }
 }
 ///
 /// # Safety
@@ -255,12 +253,12 @@ pub unsafe fn poll<P: Provider>() -> u8 {
                 .flatten();
             let requested = header.is_some_and(|(cid, command, _)| {
                 !matches!(cid, 0 | wire::BROADCAST)
-                    && matches!(command, wire::PING | wire::MSG | wire::CBOR | wire::WINK)
+                    && matches!(command, wire::PING | wire::CBOR | wire::WINK)
             });
             // Idle INIT/CANCEL touch only HID state. Process them without
             // revoking the foreign context or leaving the mailbox blocked.
             let control = header.is_some_and(|(_, command, length)| {
-                matches!(command, wire::INIT | wire::CANCEL)
+                matches!(command, wire::INIT | wire::CANCEL | wire::MSG)
                     || canokey_core::runtime::ctaphid::preserves_context(
                         command,
                         usize::from(length),
@@ -282,7 +280,6 @@ pub unsafe fn poll<P: Provider>() -> u8 {
             {
                 ck_hid_reset::<P>();
                 LINK.active = false;
-                LINK.retained = false;
                 LINK.transmitting = false;
             }
             return 0;
@@ -315,14 +312,12 @@ pub unsafe fn poll<P: Provider>() -> u8 {
         if execution().abandoned() {
             execution().clear_abandonment();
             LINK.active = false;
-            LINK.retained = false;
             LINK.transmitting = false;
             // Drop the suppressed response before processing the queued INIT.
             ck_hid_reset::<P>();
             return 0;
         }
         LINK.active = result & 2 != 0;
-        LINK.retained = result & 4 != 0;
         if result & 1 != 0 {
             if ck_hid_io_send(core::ptr::addr_of_mut!(OUTGOING).cast(), generation) == 0 {
                 ck_hid_reset::<P>();

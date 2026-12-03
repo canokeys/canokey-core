@@ -71,14 +71,6 @@ impl Request {
     pub fn wait(&mut self, device: &mut (impl Presence + ?Sized)) -> bool {
         self.wait_result(device).is_ok()
     }
-    pub fn poll(&mut self, device: &mut (impl Presence + ?Sized)) -> bool {
-        self.attempted = true;
-        if device.contactless() {
-            claim_nfc_up(device).is_ok()
-        } else {
-            device.poll_presence()
-        }
-    }
     pub fn wait_result(&mut self, device: &mut (impl Presence + ?Sized)) -> Result<(), Error> {
         self.attempted = true;
         wait(device, 0)

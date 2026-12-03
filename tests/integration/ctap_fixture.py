@@ -68,6 +68,12 @@ def verify_credential(key, message, signature):
         assert set(key) == {1, 3, -1} and key[1] == 7 and len(key[-1]) == public_bytes
         assert len(signature) == signature_bytes
         public_type.from_public_bytes(key[-1]).verify(signature, message)
+    elif key[3] == -35:
+        assert key[1] == 2 and key[-1] == 2
+        assert len(key[-2]) == len(key[-3]) == 48
+        ec.EllipticCurvePublicKey.from_encoded_point(
+            ec.SECP384R1(), b"\x04" + key[-2] + key[-3]
+        ).verify(signature, message, ec.ECDSA(hashes.SHA384()))
     else:
         key.verify(message, signature)
 

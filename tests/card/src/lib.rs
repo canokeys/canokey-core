@@ -9,7 +9,7 @@ pub const CCID_OWNER: u8 = 1;
 pub struct Clock {
     ticks: u32,
     #[cfg(feature = "ctap")]
-    polling: canokey_platform_api::Polling,
+    polling: canokey_platform_api::Wink,
 }
 impl Clock {
     fn pressed(&self) -> bool {
@@ -17,7 +17,7 @@ impl Clock {
     }
     #[cfg(feature = "ctap")]
     pub fn sample(&mut self) {
-        self.polling.sample(self.pressed(), self.ticks);
+        self.polling.sample(self.ticks);
     }
 }
 impl Device for Clock {
@@ -50,12 +50,8 @@ impl Device for Clock {
     }
     fn led(&mut self, _: bool) {}
     #[cfg(feature = "ctap")]
-    fn poll_presence(&mut self) -> bool {
-        self.polling.take(self.ticks)
-    }
-    #[cfg(feature = "ctap")]
     fn wink(&mut self) {
-        self.polling.wink(self.ticks);
+        self.polling.start(self.ticks);
     }
 }
 pub type Backend = canokey_platform_api::BackendTypes<
@@ -81,7 +77,7 @@ impl Card {
             clock: Clock {
                 ticks: 0,
                 #[cfg(feature = "ctap")]
-                polling: canokey_platform_api::Polling::new(),
+                polling: canokey_platform_api::Wink::new(),
             },
             crypto: unsafe { canokey_crypto_backend::CryptoBackend::new() },
             memory: MemoryBackend,

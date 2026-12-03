@@ -59,6 +59,7 @@ fn master(
 fn native_algorithm(scheme: Scheme) -> u8 {
     match scheme {
         Scheme::P256 => alg::P256,
+        Scheme::P384 => alg::P384,
         Scheme::Ed25519 => alg::ED25519,
         Scheme::Sm2 => alg::SM2,
         Scheme::MlDsa65 => alg::MLDSA65,
@@ -97,6 +98,48 @@ fn derive(
     )
 }
 
+fn seed_length(scheme: Scheme) -> usize {
+    if scheme == Scheme::P384 {
+        shared::P384_SCALAR_BYTES
+    } else {
+        shared::KEY_BYTES
+    }
+}
+
+fn derive_seed(
+    id: &Id,
+    rp: &[u8; 32],
+    master: &[u8; 32],
+    sm2: super::settings::Sm2,
+    out: &mut [u8],
+    p: &mut Platform<'_, impl crate::platform_api::Backends>,
+) -> Result<(), Status> {
+    if out.len() == shared::KEY_BYTES {
+        return derive(
+            id,
+            rp,
+            master,
+            sm2,
+            HandleDomain::Seed,
+            out.try_into().unwrap(),
+            p,
+        );
+    }
+    const HMAC_SHA512: u8 = 0x03;
+    let mut message = [0; shared::HANDLE_TRANSCRIPT_MAX_BYTES];
+    let transcript = shared::handle_transcript(id, rp, HandleDomain::Seed, None);
+    let length = transcript.copy_to(&mut message).ok_or(Status::Other)?;
+    let mut digest = [0; 64];
+    let result = p
+        .crypto
+        .mac(HMAC_SHA512, master, &message[..length], &mut digest);
+    if result.is_ok() {
+        out.copy_from_slice(&digest[..shared::P384_SCALAR_BYTES]);
+    }
+    p.memory.wipe(&mut digest);
+    result.map_err(|_| Status::Other)
+}
+
 pub(super) fn create(
     algorithm: u8,
     flags: u8,
@@ -109,6 +152,7 @@ pub(super) fn create(
     let result = (|| {
         let scheme = match algorithm {
             alg::P256 => Scheme::P256,
+            alg::P384 => Scheme::P384,
             alg::ED25519 => Scheme::Ed25519,
             alg::SM2 => Scheme::Sm2,
             alg::MLDSA65 => Scheme::MlDsa65,
@@ -161,16 +205,12 @@ impl<B: crate::platform_api::Backends> shared::Creation for CreateCredential<'_,
                 &mut tag,
                 self.platform,
             )?;
-            // KeyMaterial reserves a fixed-width seed prefix.
-            derive(
+            derive_seed(
                 id,
                 self.rp,
                 self.master,
                 self.sm2,
-                HandleDomain::Seed,
-                (&mut self.key.bytes[..shared::KEY_BYTES])
-                    .try_into()
-                    .unwrap(),
+                &mut self.key.bytes[..seed_length(self.scheme)],
                 self.platform,
             )
         })();
@@ -184,12 +224,8 @@ impl<B: crate::platform_api::Backends> shared::Creation for CreateCredential<'_,
         self.platform.memory.wipe(tag);
     }
     fn accept(&mut self, id: &Id) -> Option<Id> {
-        // The fixed-width prefix is the seed previously prepared above.
-        shared::valid_signing_seed(
-            self.scheme,
-            (&self.key.bytes[..shared::KEY_BYTES]).try_into().unwrap(),
-        )
-        .then_some(*id)
+        shared::valid_signing_seed(self.scheme, &self.key.bytes[..seed_length(self.scheme)])
+            .then_some(*id)
     }
 }
 struct OpenCredential<'a, 'p, B: crate::platform_api::Backends> {
@@ -239,19 +275,8 @@ impl<B: crate::platform_api::Backends> shared::Opening for OpenCredential<'_, '_
         {
             return Ok(Some(native_algorithm(self.scheme)));
         }
-        // The seed view takes exactly KEY_BYTES from the fixed key workspace.
-        let seed: &mut [u8; shared::KEY_BYTES] = (&mut self.key.bytes[..shared::KEY_BYTES])
-            .try_into()
-            .unwrap();
-        derive(
-            id,
-            self.rp,
-            self.master,
-            self.sm2,
-            HandleDomain::Seed,
-            seed,
-            self.platform,
-        )?;
+        let seed = &mut self.key.bytes[..seed_length(self.scheme)];
+        derive_seed(id, self.rp, self.master, self.sm2, seed, self.platform)?;
         Ok(shared::valid_signing_seed(self.scheme, seed).then_some(native_algorithm(self.scheme)))
     }
 }
@@ -379,6 +404,7 @@ pub(super) fn permitted_id(id: &Id) -> bool {
 pub(super) fn classic_cose_algorithm(algorithm: u8, sm2: super::settings::Sm2) -> i32 {
     match algorithm {
         alg::ED25519 => super::wire::cose::EDDSA,
+        alg::P384 => super::wire::cose::ES384,
         alg::SM2 => sm2.algorithm,
         _ => super::wire::cose::ES256,
     }
@@ -394,24 +420,23 @@ pub(super) fn cose_algorithm(algorithm: u8, sm2: super::settings::Sm2) -> i32 {
 // 32-byte affine coordinates of P-256/SM2 without a SEC1 point prefix.
 const ED25519_PUBLIC_BYTES: usize = 32;
 const EC2_PUBLIC_BYTES: usize = 64;
+const P384_PUBLIC_BYTES: usize = 2 * shared::P384_SCALAR_BYTES;
 /// AuthData construction dispatches streamed public keys before this capability.
 /// Keep their large lengths out of the contiguous public-output check.
 #[inline(always)]
 pub(super) fn classic_public_length(algorithm: u8) -> usize {
-    if algorithm == alg::ED25519 {
-        ED25519_PUBLIC_BYTES
-    } else {
-        EC2_PUBLIC_BYTES
+    match algorithm {
+        alg::ED25519 => ED25519_PUBLIC_BYTES,
+        alg::P384 => P384_PUBLIC_BYTES,
+        _ => EC2_PUBLIC_BYTES,
     }
 }
+
 pub(super) fn public_length(algorithm: u8) -> usize {
-    if algorithm == alg::ED25519 {
-        ED25519_PUBLIC_BYTES
-    } else if let Some(params) = crate::platform_api::mldsa::parameters(algorithm) {
-        params.public_bytes
-    } else {
-        EC2_PUBLIC_BYTES
-    }
+    crate::platform_api::mldsa::parameters(algorithm).map_or_else(
+        || classic_public_length(algorithm),
+        |params| params.public_bytes,
+    )
 }
 
 #[cfg(test)]

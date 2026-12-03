@@ -19,8 +19,8 @@
 +        response, sw1, sw2 = self.apdu_exchange(bytes.fromhex("00A4040008") + aid)
 +        if (sw1, sw2) != (0x90, 0):
 +            raise ValueError("FIDO applet selection failure")
-+        if bytes(response) == b"U2F_V2":
-+            self._capabilities |= CAPABILITY.NMSG
++        if bytes(response) != b"FIDO_2_0":
++            raise ValueError("Unexpected FIDO applet version")
 +
      def apdu_exchange(self, apdu, protocol = None):
          try:

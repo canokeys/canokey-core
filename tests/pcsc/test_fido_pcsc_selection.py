@@ -57,7 +57,7 @@ class Connection:
                 self.card.selected = False
                 return [], *SW_NO_APPLET
             self.card.selected = True
-            return list(b"U2F_V2"), *SW_SUCCESS
+            return list(b"FIDO_2_0"), *SW_SUCCESS
         if not self.card.selected:
             return [], *SW_NO_APPLET
         # CTAP success and an empty CBOR map suffice for the capability probe.

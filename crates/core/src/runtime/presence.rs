@@ -247,9 +247,6 @@ mod tests {
     }
 }
 
-#[cfg(feature = "ctap")]
-pub use canokey_platform_api::Polling;
-
 #[cfg(all(
     test,
     feature = "ctap",
@@ -293,7 +290,6 @@ mod contactless_tests {
         assert_eq!(request.wait_result(&mut device), Ok(()));
         assert_eq!(request.wait_long(&mut device), Ok(()));
         assert_eq!(request.wait_for_credential(&mut device), Ok(()));
-        assert!(!request.poll(&mut device));
         assert_eq!(
             request.wait_for_credential(&mut device),
             Err(Error::UpRequired)
@@ -301,6 +297,5 @@ mod contactless_tests {
         assert!(!strong(&mut device));
         device.live = false;
         assert_eq!(request.wait_result(&mut device), Err(Error::Cancelled));
-        assert!(!request.poll(&mut device));
     }
 }

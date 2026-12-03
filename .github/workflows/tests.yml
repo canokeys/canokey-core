@@ -200,7 +200,6 @@ jobs:
         cache-name: cache_fido_tools
       with:
         path: |
-          u2f-ref-code
           libfido2
           fido2-tests
         key: ${{ runner.os }}-ubuntu-24.04-build-${{ env.cache-name }}-${{ hashFiles('./tests/pcsc/build_fido_tests.sh') }}
@@ -267,7 +266,7 @@ jobs:
       run: |
         echo 0 >/tmp/canokey-test-up && echo 0 >/tmp/canokey-test-nfc # Emulate the USB mode
         sudo killall -9 pcscd || true
-        sudo cp build/libu2f-virt-card.so /usr/local/lib/
+        sudo cp build/libcanokey-virt-card.so /usr/local/lib/
         sudo cp tests/pcsc/pcscd-reader.conf /etc/reader.conf.d/
         bash -c 'sudo CANOKEY_TEST_NFC_AUTO_TAP=1 LD_PRELOAD="$(gcc -print-file-name=libasan.so) $(gcc -print-file-name=libubsan.so)" pcscd --disable-polkit -a -f >/tmp/pcscd.log &'
         sleep 15 # wait for admin applet reset
@@ -288,7 +287,8 @@ jobs:
       run: |
         echo 1 >/tmp/canokey-test-nfc # Emulate the NFC mode for PCSC/NFC tests
         cd fido2-tests
-        .venv/bin/python -m pytest --color=yes --vendor canokeys --nfc tests/standard/
+        .venv/bin/python -m pytest --color=yes --vendor canokeys --nfc \
+          --ignore=tests/standard/u2f --ignore=tests/standard/fido2/test_ctap1_interop.py tests/standard/
         .venv/bin/python -m pytest --color=yes --vendor canokeys --nfc \
           --ignore=tests/vendor/canokeys/test_mldsa65.py tests/vendor/canokeys/
 
@@ -353,13 +353,6 @@ jobs:
         .venv/bin/python -m pytest --color=yes --vendor canokeys --sim tests/vendor/canokeys/test_mldsa65.py -s
         kill "$(cat /tmp/fido-hid-over-udp.pid)" || true
         trap - EXIT
-
-    - name: Tests - U2F applet
-      timeout-minutes: 5
-      run: |
-        echo 1 >/tmp/canokey-test-nfc
-        echo 0 | ./u2f-ref-code/u2f-tests/NFC/u2f_nfc_test -v | tee /tmp/u2f_nfc_test.log
-        test "$(grep -c 'PASS(signCheckSignature(regReq, regRsp, authReq, authRsp, rapduLen))' /tmp/u2f_nfc_test.log)" -eq 6
 
     - name: Tests - OATH applet
       run: |

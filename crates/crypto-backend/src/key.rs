@@ -14,6 +14,14 @@ unsafe extern "C" {
         out: *mut u8,
         capacity: usize,
     ) -> i32;
+    #[cfg(feature = "ctap")]
+    fn ck_key_es384_sign(
+        key: *mut KeyMaterial,
+        input: *const u8,
+        len: usize,
+        out: *mut u8,
+        capacity: usize,
+    ) -> i32;
     fn ck_key_ec_agree(
         alg: u8,
         key: *mut KeyMaterial,
@@ -36,7 +44,9 @@ pub(super) fn operate(
     input: &[u8],
     out: &mut [u8],
 ) -> Result<usize, CryptoError> {
-    if algorithm > alg::SM2 || (out.len() < RSA_OUTPUT_BYTES && !matches!(op, EcSign)) {
+    if algorithm > alg::SM2
+        || (out.len() < RSA_OUTPUT_BYTES && !matches!(op, EcSign | EcSignSha384))
+    {
         return Err(CryptoError::Failure);
     }
     #[cfg(feature = "stack-report")]
@@ -65,6 +75,14 @@ pub(super) fn operate(
             Public => ck_key_ec_public(algorithm, key, out.as_mut_ptr()),
             EcSign => ck_key_ec_sign(
                 algorithm,
+                key,
+                input.as_ptr(),
+                input.len(),
+                out.as_mut_ptr(),
+                out.len(),
+            ),
+            #[cfg(feature = "ctap")]
+            EcSignSha384 if algorithm == alg::P384 => ck_key_es384_sign(
                 key,
                 input.as_ptr(),
                 input.len(),

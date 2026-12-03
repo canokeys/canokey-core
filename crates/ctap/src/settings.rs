@@ -36,9 +36,9 @@ impl Sm2 {
             algorithm: i32::from_be_bytes(wire[IDENTIFIER_BYTES..].try_into().ok()?),
         };
         // Keep configured SM2 identifiers disjoint from the supported standard
-        // COSE curves and ES256/EdDSA/ML-DSA algorithm assignments.
+        // COSE curves and ES256/ES384/EdDSA/ML-DSA algorithm assignments.
         if matches!(value.curve, 0..=8 | 256..=259)
-            || matches!(value.algorithm, ES256 | EDDSA)
+            || matches!(value.algorithm, ES256 | EDDSA | -35)
             || canokey_platform_api::mldsa::from_cose(value.algorithm).is_some()
         {
             return None;

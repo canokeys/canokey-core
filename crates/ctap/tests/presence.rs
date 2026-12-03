@@ -18,7 +18,6 @@ enum Call {
     Idle,
     Contactless(bool),
     TakeNfcUp,
-    Poll,
 }
 #[derive(Clone)]
 struct Trace {
@@ -66,10 +65,6 @@ impl Device for Trace {
     }
     fn led_idle(&mut self) {
         self.calls.push(Call::Idle);
-    }
-    fn poll_presence(&mut self) -> bool {
-        self.calls.push(Call::Poll);
-        true
     }
 }
 
@@ -122,46 +117,6 @@ fn blocking_wait_preserves_all_device_calls_cancellation_and_wraparound() {
 }
 
 #[test]
-fn polling_attempt_is_consumed_even_after_contactless_cancellation() {
-    for nfc in [false, true] {
-        for cancel_at in [0, usize::MAX] {
-            let mut trace = Trace {
-                now: 0,
-                step: 1,
-                touch_bits: 0x00,
-                samples: 0,
-                progress: 0,
-                cancel_at,
-                nfc,
-                nfc_up: nfc,
-                calls: Vec::new(),
-            };
-            let mut request = Request::new();
-            assert_eq!(request.poll(&mut trace), !nfc || cancel_at != 0);
-            assert!(request.take_attempt());
-            assert!(!request.take_attempt());
-            assert_eq!(
-                trace.calls,
-                if nfc && cancel_at == 0 {
-                    vec![Call::Contactless(true), Call::Progress(false)]
-                } else if nfc {
-                    vec![
-                        Call::Contactless(true),
-                        Call::Progress(true),
-                        Call::TakeNfcUp,
-                    ]
-                } else {
-                    vec![Call::Contactless(false), Call::Poll]
-                }
-            );
-            if nfc {
-                assert_eq!(trace.nfc_up, cancel_at == 0);
-            }
-        }
-    }
-}
-
-#[test]
 fn debounced_gesture_matches_fixed_product_reference_at_all_boundaries() {
     let mut samples = 0;
     // Enumerate every eight-sample gesture with boundary, bounce, timeout and
@@ -211,9 +166,6 @@ fn capability_only_device_needs_no_product_or_backing() {
         }
         fn led_idle(&mut self) {
             panic!("contactless path has no LED lease")
-        }
-        fn poll_presence(&mut self) -> bool {
-            panic!("contactless path must not poll touch")
         }
     }
     let mut request = Request::new();

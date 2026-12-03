@@ -94,9 +94,9 @@ production authenticator.
 
 ## PC/SC IFD library
 
-`libu2f-virt-card.so` now uses the same Rust core and durable host backend. The
+`libcanokey-virt-card.so` now uses the same Rust core and durable host backend. The
 native shim uses the system `ifdhandler.h` ABI (including Linux/macOS DWORD width)
-and translates IFD constants only. Build with `--target u2f-virt-card`; existing
+and translates IFD constants only. Build with `--target canokey-virt-card`; existing
 `tests/pcsc/pcscd-reader.conf` remains the daemon configuration. Install
 `libpcsclite-dev` on Debian/Ubuntu, or specify `PCSC_INCLUDE_DIR` when the headers
 are outside the compiler's normal search path. Header availability is required,
@@ -130,7 +130,7 @@ as UDP injection. These controls are absent from firmware and APDU replay.
 
 `virtual-pcsc` loads the actual shared library and checks ABI buffer bounds,
 thread migration/serialization, power/reset authorization, full GetInfo,
-extended CTAP input, NFC aggregation, independent credential/U2F signatures,
+extended CTAP input, NFC aggregation, independent CTAP2 credential signatures,
 persistence and injected failures. This establishes the IFD boundary; it does
 not substitute for a live pcscd/client compatibility run or physical tests.
 
@@ -145,7 +145,7 @@ isolated reader configuration and refuses to operate on the system daemon path:
 .venv-host/bin/python -m pip install pyscard
 .venv-host/bin/python tests/integration/pcsc_daemon.py \
   --daemon /path/to/private-build/pcscd \
-  --library build-host/libu2f-virt-card.so \
+  --library build-host/libcanokey-virt-card.so \
   --ipc-dir /absolute/private/ipc \
   --client-library-dir /path/to/private-build/.libs \
   --log /tmp/rust-pcscd.log

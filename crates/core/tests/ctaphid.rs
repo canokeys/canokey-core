@@ -22,7 +22,6 @@ struct ProfileMemory<L> {
     response_failure: bool,
     response_closes: usize,
     request: Option<canokey_core::applets::ctap::Request>,
-    message: Option<canokey_core::applets::ctap::message::MessageParser>,
 }
 impl<L: canokey_platform_api::RequestLimits> Scratch for ProfileMemory<L> {
     type Limits = L;
@@ -63,30 +62,15 @@ impl<L: canokey_platform_api::RequestLimits> Scratch for ProfileMemory<L> {
         bytes.copy_from_slice(&self.bytes[offset..offset + bytes.len()]);
         Ok(())
     }
-    fn begin_request(&mut self, message_length: Option<usize>) {
-        if let Some(length) = message_length {
-            self.message = Some(canokey_core::applets::ctap::message::MessageParser::new(
-                length,
-            ));
-        } else {
-            self.request = Some(canokey_core::applets::ctap::Request::new());
-        }
+    fn begin_request(&mut self) {
+        self.request = Some(canokey_core::applets::ctap::Request::new());
     }
     fn consume_request(&mut self, bytes: &[u8]) {
-        if let Some(request) = &mut self.request {
-            request.consume(bytes);
-        }
-        if let Some(request) = &mut self.message {
-            request.consume(bytes);
-        }
+        self.request.as_mut().unwrap().consume(bytes);
     }
     fn finish_request(&mut self, cid: u32) -> usize {
-        if let Some(mut request) = self.request.take() {
-            self.execute(cid, request.finish())
-        } else {
-            let command = self.message.take().unwrap().finish();
-            self.execute_message(cid, command)
-        }
+        let command = self.request.take().unwrap().finish();
+        self.execute(cid, command)
     }
     fn wink(&mut self, _cid: u32) {}
     fn read_response(&mut self, offset: usize, out: &mut [u8]) -> Result<(), Error> {
@@ -99,7 +83,6 @@ impl<L: canokey_platform_api::RequestLimits> Scratch for ProfileMemory<L> {
     fn close_response(&mut self) {
         self.response_closes += 1;
         self.request = None;
-        self.message = None;
         self.response.clear();
     }
     fn close(&mut self) {
@@ -221,7 +204,7 @@ fn channel_contention_resync_sequence_and_wrapping_timeout() {
     assert_eq!(
         &out[7..24],
         &[
-            1, 2, 3, 4, 5, 6, 7, 8, 0x12, 0x34, 0x56, 0x78, 2, 0, 0, 0, 0x05
+            1, 2, 3, 4, 5, 6, 7, 8, 0x12, 0x34, 0x56, 0x78, 2, 0, 0, 0, 0x0d
         ]
     );
     assert_eq!(mem.closes, 3);
@@ -268,7 +251,7 @@ fn cbor_releases_input_before_response_and_cancel_is_silent() {
     assert_eq!(
         &out[9..20],
         &[
-            1, 0x84, 0x66, b'U', b'2', b'F', b'_', b'V', b'2', 0x68, b'F'
+            1, 0x83, 0x68, b'F', b'I', b'D', b'O', b'_', b'2', b'_', b'0'
         ]
     );
     hid.completed(&mut mem);
@@ -328,7 +311,7 @@ fn cancel_during_unknown_value_rx_is_sequence_error_before_parser_entry() {
         &mut memory
     ));
     assert_eq!(&out[4..8], &[wire::ERROR, 0, 1, Error::Sequence as u8]);
-    assert!(memory.request.is_none() && memory.message.is_none());
+    assert!(memory.request.is_none());
     for (seq, bytes) in body[57..].chunks(59).enumerate() {
         // The abandoned request never feeds the CBOR parser. Its remaining
         // continuations are spurious; a complete new request must recover.
@@ -386,99 +369,43 @@ fn apdu_input_abort_preserves_response_backing() {
         ctap.abort_command(p);
         let mut prefix = [0; 8];
         ctap.read_response(2, &mut prefix, p).unwrap();
-        assert_eq!(prefix, [1, 0x84, 0x66, b'U', b'2', b'F', b'_', b'V']);
+        assert_eq!(prefix, [1, 0x83, 0x68, b'F', b'I', b'D', b'O', b'_']);
         ctap.close_response(p);
         assert!(ctap.read_response(0, &mut prefix, p).is_err());
     });
 }
 
 #[test]
-fn msg_apdu_status_and_source_release() {
-    for (body, expected) in [
-        (vec![0, 3, 0, 0, 0, 0, 0, 0, 0], b"U2F_V2\x90\x00".to_vec()),
-        (vec![0, 3, 0, 0, 0, 0, 0], b"U2F_V2\x90\x00".to_vec()),
-        (vec![0x81, 3, 0, 0, 0, 0, 0], vec![0x6e, 0]),
-        // Extended input exceeds the inline area; parsing closes PKE before execution.
-        (
-            [vec![0, 3, 0, 0, 0, 1, 0], vec![0; 256]].concat(),
-            vec![0x67, 0],
-        ),
-        (vec![0x80, 0x10, 0, 0, 0, 0, 1, 0x7f], vec![0xf1, 0x90, 0]),
-    ] {
-        let mut hid = Transport::new();
-        let mut memory = Memory::default();
-        request(&mut hid, &mut memory, wire::MSG, &body);
-        assert_eq!(memory.closes, 1);
-        let mut out = [0; 64];
-        assert!(hid.transmit(&mut out, &mut memory));
-        assert_eq!(&out[4..7], &[wire::MSG, 0, expected.len() as u8]);
-        assert_eq!(&out[7..7 + expected.len()], expected);
-        hid.completed(&mut memory);
-        assert_eq!(memory.closes, 1);
+fn native_msg_is_rejected_without_acquiring_request_storage() {
+    let mut hid = Transport::new();
+    let mut memory = Memory::default();
+    let mut out = [0; 64];
+    for length in [7, 256] {
+        assert!(hid.receive(
+            &initial(1, wire::MSG, length, &[0; 7]),
+            0,
+            &mut out,
+            &mut memory
+        ));
+        assert_eq!(&out[4..8], &[wire::ERROR, 0, 1, Error::Command as u8]);
+        assert!(!memory.leased);
     }
 }
 
 #[test]
-fn polling_presence_is_fresh_single_use_and_expires() {
-    use canokey_core::runtime::Polling;
-    let mut touch = Polling::new();
-    touch.sample(true, 0); // A preexisting hold must first be released.
-    touch.sample(false, 10);
-    assert!(!touch.take(10));
-    touch.sample(true, 20);
-    touch.sample(false, 30);
-    assert!(touch.take(31));
-    assert!(!touch.take(32));
-    touch.sample(true, 40);
-    touch.sample(false, 50);
-    assert!(!touch.take(1050));
-    touch.sample(true, u32::MAX - 2);
-    touch.sample(false, u32::MAX);
-    assert!(touch.take(1));
-    touch.sample(true, 2);
-    touch.sample(false, 3);
-    touch.clear();
-    assert!(!touch.take(4));
-}
-
-#[test]
-fn polling_prompt_deadlines_survive_repeated_requests_and_clock_wrap() {
-    use canokey_core::runtime::Polling;
-    // Presence flashes every 100 ms for 2 s; wink every 50 ms for 1 s.
-    const PRESENCE_INTERVAL_MS: u32 = 100;
-    const PRESENCE_DURATION_MS: u32 = 2_000;
-    const WINK_INTERVAL_MS: u32 = 50;
-    const WINK_DURATION_MS: u32 = 1_000;
+fn wink_led_deadline_survives_clock_wrap() {
     for start in [0, u32::MAX - 10] {
-        let mut touch = Polling::new();
-        assert!(!touch.take(start));
-        assert_eq!(touch.sample(false, start), Some(true));
-        let off = start.wrapping_add(PRESENCE_INTERVAL_MS);
-        assert!(!touch.take(off));
-        assert_eq!(touch.sample(false, off), Some(false));
-        assert_eq!(
-            touch.sample(false, start.wrapping_add(PRESENCE_DURATION_MS)),
-            Some(false)
-        );
-        assert!(!touch.prompt_active());
-        assert_eq!(
-            touch.sample(false, start.wrapping_add(PRESENCE_DURATION_MS + 1)),
-            None
-        );
-        touch.wink(start);
-        assert!(!touch.take(start.wrapping_add(1)));
-        assert_eq!(
-            touch.sample(false, start.wrapping_add(WINK_INTERVAL_MS)),
-            Some(false)
-        );
-        assert_eq!(
-            touch.sample(false, start.wrapping_add(WINK_DURATION_MS)),
-            Some(false)
-        );
-        assert!(!touch.prompt_active());
-        touch.wink(start);
-        touch.clear();
-        assert_eq!(touch.sample(false, start), None);
+        let mut wink = canokey_platform_api::Wink::new();
+        wink.start(start);
+        assert_eq!(wink.sample(start), Some(true));
+        assert_eq!(wink.sample(start.wrapping_add(50)), Some(false));
+        assert_eq!(wink.sample(start.wrapping_add(100)), Some(true));
+        assert_eq!(wink.sample(start.wrapping_add(1_000)), Some(false));
+        assert!(!wink.active());
+        assert_eq!(wink.sample(start.wrapping_add(1_001)), None);
+        wink.start(start);
+        wink.clear();
+        assert_eq!(wink.sample(start), None);
     }
 }
 
@@ -505,32 +432,11 @@ impl<L: canokey_platform_api::RequestLimits> ProfileMemory<L> {
         self.response = support::execute(&mut canokey_core::Core::new(), command);
         self.response.len()
     }
-    fn execute_message(
-        &mut self,
-        _: u32,
-        command: canokey_core::applets::ctap::message::Message,
-    ) -> usize {
-        assert!(
-            !self.leased,
-            "MSG crypto must execute only after source release"
-        );
-        if let Some(length) = self.override_response() {
-            return length;
-        }
-        self.response = support::with_platform(&mut support::Backend::default(), |p| {
-            let mut core = canokey_core::Core::new();
-            let n = core.execute_ctap_message(command, p);
-            let mut out = vec![0; n];
-            core.read_ctap(0, &mut out, p).unwrap();
-            out
-        });
-        self.response.len()
-    }
 }
 
 #[test]
 fn parser_workspace_is_released_after_staged_read_failure() {
-    for command in [wire::CBOR, wire::MSG] {
+    for command in [wire::CBOR] {
         let mut hid = Transport::new();
         let mut mem = Memory {
             fail_read: true,
@@ -545,7 +451,7 @@ fn parser_workspace_is_released_after_staged_read_failure() {
         assert!(!hid.active());
         assert!(!mem.leased);
         assert_eq!(mem.closes, 1);
-        assert!(mem.request.is_none() && mem.message.is_none());
+        assert!(mem.request.is_none());
     }
 }
 
@@ -565,7 +471,7 @@ fn disabled_webauthn_rejects_cbor_and_msg_without_disabling_ping() {
             &mut memory
         ));
         assert_eq!(&out[4..8], &[wire::ERROR, 0, 1, Error::Command as u8]);
-        assert!(memory.request.is_none() && memory.message.is_none());
+        assert!(memory.request.is_none());
         assert!(!memory.leased);
     }
     request(&mut hid, &mut memory, wire::PING, &[1, 2, 3]);
@@ -575,10 +481,7 @@ fn disabled_webauthn_rejects_cbor_and_msg_without_disabling_ping() {
 
 #[test]
 fn response_limits_and_read_failure_close_once() {
-    for (command, body) in [
-        (wire::CBOR, &[4][..]),
-        (wire::MSG, &[0, 3, 0, 0, 0, 0, 0][..]),
-    ] {
+    for (command, body) in [(wire::CBOR, &[4][..])] {
         for length in [
             0,
             1,
@@ -661,7 +564,6 @@ fn total_message_limit_applies_before_staging_for_all_commands() {
     for (command, length) in [
         (wire::PING, canokey_core::config::CTAP_MAX_REQUEST + 1),
         (wire::CBOR, canokey_core::config::CTAP_MAX_REQUEST + 1),
-        (wire::MSG, canokey_core::config::CTAP_MAX_REQUEST + 1),
     ] {
         assert!(hid.receive(&initial(1, command, length, &[]), 0, &mut out, &mut mem));
         assert_eq!(&out[4..8], &[wire::ERROR, 0, 1, Error::Length as u8]);
@@ -673,13 +575,12 @@ fn total_message_limit_applies_before_staging_for_all_commands() {
 struct LargeRequests;
 impl canokey_platform_api::RequestLimits for LargeRequests {
     const CTAP_REQUEST_MAX_BYTES: usize = 2048;
-    const NATIVE_MSG_MAX_BYTES: usize = 1536;
 }
 
 #[test]
 fn product_profile_controls_admission_independently_of_backing_capacity() {
     // The same 3072-byte backing must not determine either protocol limit.
-    for (command, limit) in [(wire::CBOR, 2048), (wire::MSG, 1536)] {
+    for (command, limit) in [(wire::CBOR, 2048)] {
         for length in [limit - 1, limit, limit + 1] {
             let mut hid = Transport::new();
             let mut memory = ProfileMemory::<LargeRequests>::default();

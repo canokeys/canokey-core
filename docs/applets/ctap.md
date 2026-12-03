@@ -1,8 +1,7 @@
-# CTAP and U2F
+# CTAP2
 
 `ctap::Applet` owns shared session/execution/response state. The APDU adapter is
-in `apdu.rs`; HID MSG framing and continuation are in `message.rs`. Native HID
-and APDU commands use the same container and transient workspace. ADMIN reset
+in `apdu.rs`. Native HID and APDU commands use the same container and transient workspace. ADMIN reset
 uses `reset_persistent`; ordinary transport/session reset does not erase records.
 Provisioning and SM2 settings return typed errors mapped by ADMIN to its existing
 status words. Certificate staging owns begin, append, commit and abort together.
@@ -31,15 +30,11 @@ writes and measures capacity across credential sizes.
 The `ctap` feature enables the Rust applet. A product selects its transports
 through its platform profile.
 
-- CTAPHID INIT, PING, WINK, LOCK and CBOR dispatch; INIT advertises WINK and
-  CBOR (`0x05`). NMSG is not advertised. U2F/MSG handling is available through
-  the native transport path.
-- USB CCID/WebUSB FIDO SELECT (`00 A4 04 00`, AID `F043414E4F464944`) returns the legacy six-byte `U2F_V2` response.
-  NFC uses standard AID `A0000006472F0001`.
-  CTAP2 GetInfo continues to advertise the supported FIDO2 versions; keeping
-  SELECT at six bytes preserves existing U2F/NFC client buffers. Unknown U2F
-  instructions return `6D00` for both short and well-formed extended APDUs;
-  malformed framing and command-size limits still reject invalid lengths.
+- CTAPHID supports INIT, PING, WINK, LOCK and CBOR. INIT advertises WINK,
+  CBOR and NMSG (`0x0d`). CTAPHID MSG returns INVALID_CMD (`01`).
+- FIDO SELECT (`00 A4 04 00`) returns `FIDO_2_0`. USB CCID and WebUSB use
+  AID `F043414E4F464944`, and NFC uses `A0000006472F0001`.
+  Legacy U2F APDU instructions return `6D00` after selecting FIDO.
   `80 10 00 00` carries CTAP bytes; ISO chaining uses CLA `90` and final CLA `80`.
   GetInfo is command `04`, with no parameters. Unknown CTAP commands return
   CTAP UNHANDLED_REQUEST (`F1`) inside a successful APDU envelope.
@@ -53,7 +48,7 @@ through its platform profile.
   encoder writes them and current state directly into the response workspace.
   `forcePINChange` is present only when true. Product capability declarations
   do not install command implementations or enable algorithms.
-  It reports resident credentials, ES256/Ed25519/ML-DSA-65/ML-DSA-44/SM2, credential management,
+  It reports resident credentials, ES256/Ed25519/ES384/ML-DSA-65/ML-DSA-44/SM2, credential management,
   largeBlobs and the implemented extensions. The AAGUID is
   `244eb29e-e090-4e49-81fe-1f20f8d3b8f4`.
 - authenticatorSelection (`0b`) waits up to 30 seconds for a fresh press/release.
@@ -67,10 +62,8 @@ through its platform profile.
   cached authorization but does not restore retry counters. Future CTAP records
   must join this reset path when their owning commands are added.
 
-- makeCredential/getAssertion/getNextAssertion support ES256, Ed25519, both ML-DSA parameter sets and default-profile SM2 with
+- makeCredential/getAssertion/getNextAssertion support ES256, ES384, Ed25519, both ML-DSA parameter sets and SM2 with
   independently verified packed self-attestation and assertion signatures.
-  U2F registration continues to require the provisioned attestation key and
-  certificate because its wire format has no packed self-attestation variant.
   ML-DSA makeCredential also requires provisioned P-256 attestation material;
   their 3309/2420-byte signatures cannot fit the bounded packed framing workspace.
   Discoverable credentials, exclusion, credProtect, minPinLength (RP allowlist),
@@ -140,6 +133,19 @@ last two also serve the crypto dependency's code generator). Host success does
 not establish device stack high-water or timing; use the independent DevKit
 profile and boot gate for target validation.
 
+## ES384 credentials
+
+ES384 uses COSE algorithm `-35`, EC2 curve `2` and 48-byte affine
+coordinates. Assertions and packed self-attestation use DER ECDSA signatures
+over SHA-384 of `authData || clientDataHash`. Provisioned packed attestation
+uses the device's existing ES256 key and certificate.
+
+The credential ID keeps its 34-byte layout with a dedicated scheme byte.
+The seed transcript is authenticated with HMAC-SHA-512 and truncated to
+48 bytes. Credential creation retries with a new nonce if the scalar falls
+outside the secp384r1 group. Existing credential schemes retain their format
+and derivation.
+
 ## SM2 credential profile
 
 The default C profile uses COSE algorithm -54 and curve 9. Rust supports the
@@ -151,7 +157,7 @@ with a fresh nonce without modular reduction.
 
 SM2 signs `SM3(ZA || authData || clientDataHash)` with the standard identity
 `1234567812345678`. Signatures are the 64 raw big-endian bytes r||s, matching C;
-only ES256 signatures use DER. A small key-service digest operation computes ZA
+ES256 and ES384 signatures use DER. A small key-service digest operation computes ZA
 and SM3 using existing primitives. It keeps the SM3 context in a separate frame
 from ordinary ECC signing. The host test uses the independent Python SM2 group
 and SM3 implementation for self-attestation and assertion verification, including
@@ -296,8 +302,7 @@ retained APDU selection or PIN grant. A completed, preemptable session may yield
 to an actual competing command. Rejected admission, INIT/CANCEL traffic and
 passive polling must not revoke another interface's grant.
 
-Native MSG continuations retain explicit HID ownership across arbitrary idle
-gaps. CCID slot discovery and power requests remain responsive as permitted by
+CCID slot discovery and power requests remain responsive as permitted by
 execution/ownership state; slot power revokes APDU context. Active HID execution
 still excludes general CCID dispatch until its borrowed Core state returns;
 presence progress services only the permitted mailbox operations. USB IRQs never
@@ -316,13 +321,8 @@ copy, never to PKE. The command is moved out before the workspace changes to its
 crypto view; crypto, hashing and storage run only after request release.
 A source must not become a persistent collection of offsets into PKE.
 
-Generic CTAP file segments and native HID require exact record reads. ISO U2F
-registration instead uses `Storage::read_some_at`: a short certificate read
-returns the already copied registration prefix plus actual certificate bytes,
-then resumes at that exact offset on GET RESPONSE. Signature bytes are copied
-only after the complete certificate. Zero total progress or excessive counts
-fail and close the response source; bytes outside the returned prefix are never
-published. Exact-only Storage backends keep their existing failure semantics.
+CTAP certificate and large-blob response segments require exact record reads.
+A failed read closes the response source without publishing the failed chunk.
 
 PING is a transport-only exception: it echoes the staged request in ascending
 chunks, without invoking applets/crypto, while retaining exclusive ownership.
@@ -354,11 +354,8 @@ Receive timeout occurs strictly after800 ms since the last packet's **receipt** 
 wrapping subtraction. Process queued input before checking current time. A foreign
 CID gets CHANNEL_BUSY without altering the current transaction; same-CID INIT
 resynchronizes it. Wrong sequence, timeout and staging failure release unfinished
-input; pre-parser errors preserve an older native response continuation. Bind
-that continuation to its producing CID, independently of the current request
-CID. Other-channel CBOR, PING/WINK and malformed requests cannot transfer it;
-foreign MSG returns busy without reading or advancing it. Bounded WINK payloads
-are consumed and ignored. Reset/INIT close the continuation explicitly.
+input. Bounded WINK payloads are consumed and ignored. The HID response
+source is released after final IN completion or an abort/reset.
 After a one-second IN stall, release the source/session but retain the
 submitted report until actual completion/reset. CIU's `FlushEP` is a no-op and
 must not be used as permission to overwrite endpoint-owned bytes.
@@ -382,8 +379,7 @@ must not be used as permission to overwrite endpoint-owned bytes.
 HID and APDU use `ctap::Request` to consume fragments and produce an owned
 `Command` or CTAP error. `Session::execute` runs only after request storage closes.
 APDU and HID semantic parsing occupy alternative views of the shared session
-workspace (including HID MSG parsing); they
-never add an applet-sized request buffer. Response cleanup preserves key agreement,
+workspace. Response cleanup preserves key agreement,
 while session reset wipes authorization. HID reuses its 192-byte inline area as
 its PKE read window. Prepared response reads never repeat crypto or encoding.
 
@@ -470,12 +466,10 @@ first fragment fails; a truly bare CONFIG keeps its legacy status.
 ### NFC credential user presence
 
 On NFCC, NFC power-on establishes one user-presence grant for at most
-120 seconds. CTAP1 and CTAP2 credential commands share the grant,
-including when a client retries using U2F. With a spent or expired grant,
-CTAP2 returns `CTAP2_ERR_UP_REQUIRED` and U2F returns `0x6985` for commands
-that require UP. FIDO applet selection and ISO-DEP or CTAP session resets do
-not replenish the grant. A silent CTAP2 assertion, a zero-length
-`pinUvAuthParam` probe, or U2F check-only leaves it available.
+120 seconds. A spent or expired grant returns `CTAP2_ERR_UP_REQUIRED` for
+credential commands that require UP. FIDO applet selection and ISO-DEP or CTAP
+session resets do not replenish the grant. Silent assertions and zero-length
+`pinUvAuthParam` probes leave it available.
 [CTAP 2.3 §5](https://fidoalliance.org/specs/fido-v2.3-ps-20260226/fido-client-to-authenticator-protocol-v2.3-ps-20260226.html#evidence-of-user-interaction)
 
 ## Endianness and USB composition
@@ -528,7 +522,7 @@ NFCCTAP_GETRESPONSE polling hint used by python-fido2; the synchronous engine
 finishes directly with a response and `9000`, as the prior C engine did. It does
 not promise an asynchronous `9100` response or invent a second command/session
 workspace. Other P1 bits and nonzero P2 remain rejected with `6A86`. This admission
-is shared by short/chained APDUs, standalone extended CTAP input and HID MSG.
+is shared by short/chained APDUs and standalone extended CTAP input.
 The PC/SC daemon/client regression uses the client's default P1=80; disabling
 that flag on the client would hide a firmware compatibility failure.
 
@@ -543,16 +537,7 @@ Core reset from this callback. The `usb-sessions` fixture exercises two polls,
 IN backpressure, deferred power-on and cancellation inside a real HID selection
 presence wait.
 
-### U2F and clientPIN size boundaries
-
-U2F accepts only P-256 handles and does not load SM2 provisioning. Missing or
-malformed SM2 settings therefore do not gate VERSION, registration or
-P-256 authentication; other handle algorithms are rejected before key opening.
-Registration exports the public point directly at output offset 2, with the
-remaining 526-byte buffer preserving the native generic operation's 512-byte
-capacity contract. P-256 signatures are written and DER-encoded in their final
-output position through the existing typed signing port. Authentication uses
-Prepared backing; registration retains the common certificate-splicing response.
+### clientPIN size boundaries
 
 PIN policy-only readers share one complete-record load/validation/erasure path
 and return just the four public policy bytes. This is not a policy cache or a
@@ -629,11 +614,10 @@ Providers without retained public bytes close and reopen the stream.
 decrypts hmac-secret-mc results and compares full/metadata mixed enumeration.
 Hardware stack measurements remain required for the repaired call paths.
 
-Firmware HID CBOR/MSG and APDU execution finish parsing and dispatch in a
+Firmware HID CBOR and APDU execution finish parsing and dispatch in a
 separate frame before preparing a pending PQ response. This releases the
 large parsed command object before ML-DSA stream initialization and signing.
-HID MSG's requested response window and final APDU status cross that boundary
-as scalar values; response backing stays in the same shared workspace. The
+Response backing stays in the shared workspace. The
 transport execution guard still covers both stages, including keepalive and
 cancellation. Classic crypto still runs while its semantic command is live;
 this boundary does not establish a bound for all crypto call paths.
@@ -664,37 +648,16 @@ removal must not be reported as success; retry requires fresh PIN authorization.
 Host coverage verifies preserved records after rejected replacement/deletion
 and session reset, but does not establish LittleFS power-loss atomicity.
 
-### HID MSG response windows
-
-HID MSG preserves Le for both CTAP and U2F responses. Absent Le returns the full
-response; encoded zero follows the APDU format maximum. A limited response ends
-in 61xx and retains its backing in the shared session workspace. GET RESPONSE
-accepts ISO/proprietary CLA, absent/short/extended Le and the legacy nine-byte
-empty-Lc form. Other nonempty-data forms are rejected; general APDU parsing is
-unchanged. Exhausted or abandoned continuations return 6986.
-
-Only acknowledged final HID IN completion advances the response window. A
-continuation parses its bounded header without overwriting the shared workspace.
-New commands, malformed continuations, INIT, channel changes, transport reset
-and cross-transport preemption discard pending backing. New PKE-staged input
-closes the preceding response before borrowing accelerator scratch. HID cleanup
-checks core ownership so it cannot close another interface's response.
-
-`hid-core` compares full case 3/case 4 responses against native CBOR, checks
-limited/multiple windows, held-IN completion, file-backed payloads and aborts.
-`usb-sessions` verifies that CCID/WebUSB cannot take over a pending HID
-continuation across two3000ms gaps, and that takeover becomes possible after
-the final response completes. Two word-sized window fields are added to the
-applet; no private response buffer or protocol implementation is moved to C.
+### Packed attestation material
 
 Ordinary makeCredential admits missing or empty attestation certificates as
 self-attestation without reading the manufacturing private key. A nonempty
 certificate must fit the 1152-byte limit before loading the exactly 32-byte
 private key. Missing/short keys and storage errors return CTAP 7F without
 fallback or a partial response. Temporary key bytes are wiped on every exit.
-ML-DSA and U2F require a nonempty certificate; their stricter material admission
+ML-DSA credentials require a nonempty certificate; their stricter material admission
 is independent of ordinary self-attestation. The configuration fixture verifies
-ES256/Ed25519 self signatures, strict ML-DSA rejection, deferred key-read faults
+ES256/ES384/Ed25519 self signatures, strict ML-DSA rejection, deferred key-read faults
 and recovery through authorized ADMIN provisioning.
 
 ### Optional credential algorithm restriction
@@ -703,7 +666,7 @@ The standalone Core host's `CTAP_RESTRICT_ALGORITHMS=ON` CMake option enables
 the `ctap-restrict-algorithms` Cargo feature. GetInfo
 advertises only ES256/Ed25519; makeCredential chooses the first permitted RP
 algorithm or returns UnsupportedAlgorithm (26). Allow/exclude lists and
-discoverable assertion enumeration ignore existing SM2/ML-DSA credentials;
+discoverable assertion enumeration ignore existing ES384/SM2/ML-DSA credentials;
 authentication with only such credentials returns NoCredentials (2e).
 Credential management still lists their original public keys and can delete
 them. CIU product presets use the full algorithm set.

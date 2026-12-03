@@ -42,11 +42,6 @@ class Native:
         self.apdus.append(dict(request=raw.hex(), response=reply.hex()))
         return reply[:-2], reply[-2], reply[-1]
 
-    def tick(self, milliseconds):
-        # The native fixture advances one millisecond and samples raw presence
-        # per POLL iteration, using its real Device adapter and Polling latch.
-        assert self.command(f'POLL {milliseconds}') == '9000'
-
     def close(self):
         self.process.stdin.close()
         try:
@@ -69,9 +64,6 @@ def main():
                   runner_sha256=digest(args.host), passed=False)
     try:
         report['cases'] = suite(wire)
-        registrations = [c for c in report['cases'] if c['case'].startswith('u2f-register')]
-        assert any(c['result']['polling'] for c in registrations)
-        assert any(c['recovery']['polling'] for c in registrations)
         report['passed'] = True
     except Exception as error:
         report['error'] = repr(error)

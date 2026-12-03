@@ -31,7 +31,7 @@ pub fn begin_message(header: Header) -> Result<(), StatusWord> {
 
 /// INS dispatch occurs after the last fragment. The caller then requires a
 /// CTAP command byte from the complete logical request, even if this final
-/// fragment has no body. U2F CLA 0x00 is a separate product capability.
+/// fragment has no body.
 #[inline]
 pub fn finish_message(header: Header) -> Result<(), StatusWord> {
     if header.ins != FIDO_CBOR_INS {

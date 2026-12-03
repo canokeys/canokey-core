@@ -10,6 +10,7 @@ pub const MAX_ES256_SIGNATURE_BYTES: usize = 72;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Algorithm {
     Es256,
+    Es384,
     Ed25519,
     Sm2,
 }
@@ -37,9 +38,9 @@ pub trait Backend: Primitive {
 }
 
 /// ES256 signs SHA-256; SM2 signs its ZA-prefixed digest; Ed25519 signs the
-/// original message. Admit only the exact raw signature length. The result can
-/// remain a native return value until certificate response assembly; no second
-/// signature output is required. Erasure/publication remain caller-owned.
+/// original message. The native ES384 operation hashes the message with SHA-384.
+/// Validate the raw signature length before certificate response assembly.
+/// Erasure and publication remain caller-owned.
 #[inline(always)]
 pub fn prepare<B: Primitive>(
     algorithm: Algorithm,
@@ -47,26 +48,31 @@ pub fn prepare<B: Primitive>(
 ) -> Result<B::Signature, B::Error> {
     let mut digest = [0x00; DIGEST_BYTES];
     let prepared = match algorithm {
-        Algorithm::Ed25519 => None,
+        Algorithm::Ed25519 | Algorithm::Es384 => None,
         Algorithm::Es256 | Algorithm::Sm2 => {
             backend.digest(algorithm, &mut digest)?;
             Some(&digest)
         }
     };
     let signature = backend.sign(prepared)?;
-    if backend.length(&signature) != RAW_SIGNATURE_BYTES {
+    let expected = if algorithm == Algorithm::Es384 {
+        96
+    } else {
+        RAW_SIGNATURE_BYTES
+    };
+    if backend.length(&signature) != expected {
         return Err(B::invalid_signature());
     }
     Ok(signature)
 }
 
-/// Prepare and encode using the caller's existing output. Only ES256 uses
+/// Prepare and encode using the caller's existing output. ECDSA uses
 /// ASN.1 DER; Ed25519/SM2 retain fixed-width r || s or native raw bytes.
 #[inline(always)]
 pub fn sign<B: Backend>(algorithm: Algorithm, mut backend: B) -> Result<usize, B::Error> {
     let signature = prepare(algorithm, &mut backend)?;
     match algorithm {
-        Algorithm::Es256 => backend.der(signature),
+        Algorithm::Es256 | Algorithm::Es384 => backend.der(signature),
         Algorithm::Ed25519 | Algorithm::Sm2 => backend.raw(signature),
     }
 }

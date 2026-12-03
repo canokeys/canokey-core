@@ -60,14 +60,14 @@ if(CANOKEY_VIRTUAL_CARD)
   target_include_directories(virtual-card-pcsc-poll PRIVATE "${PCSC_INCLUDE_DIR}")
   set_property(TARGET virtual-card-pcsc-poll PROPERTY POSITION_INDEPENDENT_CODE ON)
   set(HOST_PCSC_LIBRARIES "$<TARGET_FILE:virtual-card-pcsc-poll>|${HOST_UDP_LIBRARIES}")
-  set(HOST_PCSC_IMAGE "${CMAKE_BINARY_DIR}/${CMAKE_SHARED_LIBRARY_PREFIX}u2f-virt-card${CMAKE_SHARED_LIBRARY_SUFFIX}")
+  set(HOST_PCSC_IMAGE "${CMAKE_BINARY_DIR}/${CMAKE_SHARED_LIBRARY_PREFIX}canokey-virt-card${CMAKE_SHARED_LIBRARY_SUFFIX}")
   set(HOST_PCSC_OPTIONS "${HOST_UDP_OPTIONS}")
   if(APPLE)
     string(APPEND HOST_PCSC_OPTIONS "|-Wl,-install_name,${HOST_PCSC_IMAGE}")
   elseif(UNIX)
-    string(APPEND HOST_PCSC_OPTIONS "|-Wl,-soname,${CMAKE_SHARED_LIBRARY_PREFIX}u2f-virt-card${CMAKE_SHARED_LIBRARY_SUFFIX}")
+    string(APPEND HOST_PCSC_OPTIONS "|-Wl,-soname,${CMAKE_SHARED_LIBRARY_PREFIX}canokey-virt-card${CMAKE_SHARED_LIBRARY_SUFFIX}")
   endif()
-  add_custom_target(u2f-virt-card ALL
+  add_custom_target(canokey-virt-card ALL
     COMMAND "${CMAKE_COMMAND}" -E env
       "CANOKEY_OATH_VERSION=${CANOKEY_OATH_VERSION}" "CANOKEY_PIV_VERSION=${CANOKEY_PIV_VERSION}"
       "CANOKEY_PCSC_LINK_LIBRARIES=${HOST_PCSC_LIBRARIES}" "CANOKEY_PCSC_LINK_OPTIONS=${HOST_PCSC_OPTIONS}"
@@ -80,9 +80,9 @@ if(CANOKEY_VIRTUAL_CARD)
       "${CMAKE_CURRENT_BINARY_DIR}/cargo-pcsc/host-test/${CMAKE_SHARED_LIBRARY_PREFIX}canokey_virtual_card${CMAKE_SHARED_LIBRARY_SUFFIX}" "${HOST_PCSC_IMAGE}"
     BYPRODUCTS "${HOST_PCSC_IMAGE}"
     DEPENDS virtual-card-pcsc-poll virtual-card-crypto-callbacks virtual-card-crypto-backend canokey-crypto tfpsacrypto VERBATIM)
-  add_library(u2f-virt-card-image SHARED IMPORTED GLOBAL)
-  set_target_properties(u2f-virt-card-image PROPERTIES IMPORTED_LOCATION "${HOST_PCSC_IMAGE}")
-  add_dependencies(u2f-virt-card-image u2f-virt-card)
+  add_library(canokey-virt-card-image SHARED IMPORTED GLOBAL)
+  set_target_properties(canokey-virt-card-image PROPERTIES IMPORTED_LOCATION "${HOST_PCSC_IMAGE}")
+  add_dependencies(canokey-virt-card-image canokey-virt-card)
   if(BUILD_TESTING OR ENABLE_TESTS)
     set(HOST_REGRESSION_IMAGE "${CMAKE_BINARY_DIR}/host-regressions")
     add_custom_target(host-regressions ALL
@@ -104,7 +104,7 @@ if(CANOKEY_VIRTUAL_CARD)
     add_executable(pcsc-abi ${CANOKEY_ROOT}/tests/native/pcsc_abi.c)
     target_include_directories(pcsc-abi PRIVATE "${PCSC_INCLUDE_DIR}")
     target_compile_options(pcsc-abi PRIVATE -Wall -Wextra -Werror -UNDEBUG)
-    target_link_libraries(pcsc-abi PRIVATE u2f-virt-card-image Threads::Threads)
+    target_link_libraries(pcsc-abi PRIVATE canokey-virt-card-image Threads::Threads)
     add_test(NAME pcsc-abi COMMAND pcsc-abi)
     add_test(NAME virtual-hid-udp COMMAND "${Python3_EXECUTABLE}"
       "${CANOKEY_ROOT}/tests/integration/udp_normal.py" "${HOST_UDP_IMAGE}")

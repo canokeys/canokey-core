@@ -79,7 +79,7 @@ def validate_baselines(binary):
                 assert (actual & 0xFF00 == sw if sw == 0x6100 else actual == sw), (name, reply, hex(sw))
                 data.append(bytes.fromhex(reply[9:]))
         if name == "fido-getinfo-chained":
-            assert data[0] == b"U2F_V2" and data[1][0] == 0 and len(data[1]) > 256
+            assert data[0] == b"FIDO_2_0" and data[1][0] == 0 and len(data[1]) > 256
         elif name == "openpgp-discovery":
             assert data[1].startswith(b"\x6e") and data[2].startswith(b"\xfa")
         elif name == "piv-discovery":

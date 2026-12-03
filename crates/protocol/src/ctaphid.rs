@@ -20,22 +20,6 @@ pub const CBOR: u8 = 0x90;
 pub const CANCEL: u8 = 0x91;
 pub const ERROR: u8 = 0xbf;
 pub const KEEPALIVE: u8 = 0xbb;
-pub const MSG_HEADER_BYTES: usize = crate::apdu::EXTENDED_HEADER_BYTES;
-
-/// Native MSG always carries a seven-byte header and Lc16, including empty
-/// bodies. Its fifth byte is ignored by the C wire contract; this is distinct
-/// from ISO Case2E and must not relax standalone APDU decoding.
-pub fn message_body_length(header: &[u8; MSG_HEADER_BYTES], total: usize) -> Result<u16, Error> {
-    let lc = u16::from_be_bytes([header[5], header[6]]);
-    let trailer = total
-        .checked_sub(MSG_HEADER_BYTES + usize::from(lc))
-        .ok_or(Error::Length)?;
-    if matches!(trailer, 0 | 2) {
-        Ok(lc)
-    } else {
-        Err(Error::Length)
-    }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]

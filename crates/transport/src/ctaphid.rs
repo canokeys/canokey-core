@@ -9,9 +9,7 @@ pub const KEEPALIVE_INTERVAL_MS: u32 = 100;
 pub const INLINE_CONTROL_BYTES: usize = 192;
 pub fn preserves_context(command: u8, length: usize) -> bool {
     length <= INLINE_CONTROL_BYTES
-        && (matches!(command, wire::PING | wire::WINK)
-            || (command == wire::CBOR && length == 0)
-            || (command == wire::MSG && length < canokey_protocol::apdu::EXTENDED_HEADER_BYTES))
+        && (matches!(command, wire::PING | wire::WINK) || (command == wire::CBOR && length == 0))
 }
 const INVALID_CHANNEL: u32 = 0x0000_0000;
 const FIRST_CHANNEL: u32 = 0x0000_0001;
@@ -45,7 +43,7 @@ pub trait Backend: Response + Completion {
 /// Output-only access cannot acquire or parse a request.
 pub trait Response {
     fn read(&mut self, offset: usize, output: &mut [u8]) -> Result<(), Error>;
-    /// Incomplete input failure may preserve an earlier native continuation.
+    /// Discard incomplete input or release the active response.
     fn abort(&mut self, receiving: bool);
 }
 /// Final endpoint acknowledgement releases only the retained response owner.

@@ -687,7 +687,7 @@ fn extended_nfc_source_is_bounded_releases_before_crypto_and_resets_old_chain() 
     assert_eq!(core.prepare_nfc(&prefix, &mut p), Err(Sw::FILE_NOT_FOUND));
     let select = b"\x00\xa4\x04\x00\x08\xa0\x00\x00\x06\x47\x2f\x00\x01\x00";
     let reply = core.receive(4, select, &mut p);
-    assert_eq!(core.transmit(reply, &mut out, &mut p).unwrap(), 8);
+    assert_eq!(core.transmit(reply, &mut out, &mut p).unwrap(), 10);
     for (head, expected) in [
         ([0x90, 0x10, 0, 0, 0, 1, 0x23], Sw::WRONG_LENGTH),
         ([0x81, 0xda, 0, 0, 0, 1, 0x23], Sw::WRONG_LENGTH),
@@ -772,7 +772,7 @@ fn fido_requires_select_after_startup_and_slot_reset() {
                 &mut p,
             );
             let n = core.transmit(reply, &mut out, &mut p).unwrap();
-            assert_eq!(&out[..n], b"U2F_V2\x90\x00");
+            assert_eq!(&out[..n], b"FIDO_2_0\x90\x00");
             let reply = core.receive(owner, RETRIES, &mut p);
             let n = core.transmit(reply, &mut out, &mut p).unwrap();
             assert_eq!(&out[..n], &[0, 0xa1, 3, 8, 0x90, 0]);
@@ -805,7 +805,7 @@ fn long_select_aids_defer_p2_and_deselect_until_complete_input() {
                 select.extend_from_slice(if owner == 4 { &FIDO_AID } else { &FIDO_USB_AID });
                 let reply = core.receive(owner, &select, &mut p);
                 let n = core.transmit(reply, &mut out, &mut p).unwrap();
-                assert_eq!(&out[..n], b"U2F_V2\x90\x00");
+                assert_eq!(&out[..n], b"FIDO_2_0\x90\x00");
                 let mut probe = vec![0, 0xa4, 4, p2, length];
                 probe.resize(5 + usize::from(length), 0x5a);
                 let reply = core.receive(owner, &probe, &mut p);
@@ -822,7 +822,7 @@ fn long_select_aids_defer_p2_and_deselect_until_complete_input() {
                 assert_eq!(
                     &out[..n],
                     if owner == 4 {
-                        &b"U2F_V2\x90\x00"[..]
+                        &b"\x6d\x00"[..]
                     } else {
                         &absent[..]
                     },
@@ -873,7 +873,7 @@ fn long_select_fragmentation_distinguishes_rejected_and_truncated_commands() {
                         } else {
                             &FIDO_USB_AID
                         });
-                        assert_eq!(exchange(&mut core, &select), b"U2F_V2\x90\x00");
+                        assert_eq!(exchange(&mut core, &select), b"FIDO_2_0\x90\x00");
                         let mut probe = vec![0, 0xa4, 4, p2, length];
                         probe.resize(5 + usize::from(length) - usize::from(!complete), 0x5a);
                         let sw = if !complete {
@@ -886,7 +886,7 @@ fn long_select_fragmentation_distinguishes_rejected_and_truncated_commands() {
                         assert_eq!(exchange(&mut core, &probe), sw.bytes());
                         let absent = Sw::FILE_NOT_FOUND.bytes();
                         let expected = if !complete || owner == 4 {
-                            &b"U2F_V2\x90\x00"[..]
+                            &b"\x6d\x00"[..]
                         } else {
                             &absent[..]
                         };

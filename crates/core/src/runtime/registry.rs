@@ -226,10 +226,6 @@ macro_rules! applets {
                     super::engine::DEFAULT_APDU_LE
                 }
             }
-            #[cfg(feature = "ctap")]
-            fn native_pending(&$this) -> bool {
-                $this.ctap.pending_message()
-            }
             fn selected(&$this) -> bool {
                 !matches!($this.applet, AppletState::None)
             }
@@ -762,28 +758,14 @@ applets! {
 impl Registry {
     // Drop parser-construction temporaries before the HID caller runs crypto.
     #[inline(never)]
-    pub fn begin_hid_request(
-        &mut self,
-        message_length: Option<usize>,
-        p: &mut Platform<'_, impl crate::platform_api::Backends>,
-    ) {
+    pub fn begin_hid_request(&mut self, p: &mut Platform<'_, impl crate::platform_api::Backends>) {
         use super::workspace::SessionWorkspace;
         self.ctap.close(&mut self.workspace, p);
         self.workspace.wipe_active(p.memory);
-        if let Some(length) = message_length {
-            self.workspace =
-                SessionWorkspace::CtapMessage(ctap::message::MessageParser::new(length));
-        } else {
-            self.workspace = SessionWorkspace::CtapRequest(ctap::Request::new());
-        }
+        self.workspace = SessionWorkspace::CtapRequest(ctap::Request::new());
     }
     pub fn consume_hid_request(&mut self, bytes: &[u8]) {
-        use super::workspace::SessionWorkspace;
-        match &mut self.workspace {
-            SessionWorkspace::CtapRequest(request) => request.consume(bytes),
-            SessionWorkspace::CtapMessage(request) => request.consume(bytes),
-            _ => unreachable!(),
-        }
+        self.workspace.ctap_request().consume(bytes);
     }
     #[inline(never)]
     pub fn finish_hid_request(
@@ -800,14 +782,6 @@ impl Registry {
         let mut command = command;
         self.ctap.execute(&mut command, &mut self.workspace, p)
     }
-    pub fn execute_ctap_message(
-        &mut self,
-        command: ctap::message::Message,
-        p: &mut Platform<'_, impl crate::platform_api::Backends>,
-    ) -> usize {
-        self.ctap
-            .execute_message(&mut { command }, &mut self.workspace, p)
-    }
     pub fn read_ctap(
         &mut self,
         offset: usize,
@@ -815,23 +789,6 @@ impl Registry {
         p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Sw> {
         self.ctap.read(offset, out, &mut self.workspace, p)
-    }
-    pub fn resume_ctap(&mut self, p: &mut Platform<'_, impl crate::platform_api::Backends>) {
-        if !self.ctap.pending_message() {
-            self.close_ctap(p);
-        }
-    }
-    pub fn complete_ctap(&mut self, p: &mut Platform<'_, impl crate::platform_api::Backends>) {
-        if !self.ctap.complete_message() {
-            self.close_ctap(p);
-        }
-    }
-    pub fn continue_ctap_message(
-        &mut self,
-        bytes: &[u8],
-        p: &mut Platform<'_, impl crate::platform_api::Backends>,
-    ) -> Option<usize> {
-        self.ctap.continue_message(bytes, &mut self.workspace, p)
     }
     pub fn close_ctap(&mut self, p: &mut Platform<'_, impl crate::platform_api::Backends>) {
         self.ctap.close(&mut self.workspace, p);

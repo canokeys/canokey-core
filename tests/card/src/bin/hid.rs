@@ -7,7 +7,6 @@ use canokey_ffi::{
 };
 use canokey_platform_api::{Record, Storage};
 use canokey_protocol::ctaphid as wire;
-use canokey_protocol::response::StatusWord;
 use canokey_test_card::transport::{self, Fake, SCRATCH_BYTES};
 use std::cell::RefCell;
 const REPORT_BYTES: usize = 64;
@@ -234,10 +233,6 @@ fn mailbox(cid: u32) {
     }
     reset();
 }
-// Extended FIDO GetInfo APDU; optional Le=0 requests the complete response.
-const MSG_INFO: &[u8] = &[0x80, 0x10, 0, 0, 0, 0, 1, 4, 0, 0];
-// Native MSG GET RESPONSE with explicit zero Lc and unlimited Le.
-const MORE: &[u8] = &[0, 0xc0, 0, 0, 0, 0, 0, 0, 0];
 fn main() {
     transport::device_hooks(|| ck_platform_now(), progress);
     assert_eq!(unsafe { engine::install::<Fake>() }, 0);
@@ -246,6 +241,7 @@ fn main() {
     command(wire::BROADCAST, wire::INIT, &nonce);
     let init = response(wire::BROADCAST, wire::INIT);
     assert_eq!(init.len(), 17);
+    assert_eq!(init[16], 0x0d);
     assert_eq!(&init[..8], nonce);
     let cid = u32::from_be_bytes(init[8..12].try_into().unwrap());
     assert!(!matches!(cid, 0 | wire::BROADCAST));
@@ -285,84 +281,16 @@ fn main() {
     command(cid, wire::CBOR, &[4]);
     let info = response(cid, wire::CBOR);
     assert!(info.len() > 256 && info[0] == 0);
-    for length in [8, 10] {
+    for body in [
+        &[][..],
+        &[0, 3, 0, 0, 0, 0, 0],
+        &[0x80, 0x10, 0, 0, 0, 0, 1, 4],
+    ] {
         clear_output();
-        command(cid, wire::MSG, &MSG_INFO[..length]);
-        assert_eq!(
-            response(cid, wire::MSG),
-            [info.as_slice(), &[0x90, 0]].concat()
-        );
+        command(cid, wire::MSG, body);
+        assert_eq!(response(cid, wire::ERROR), [1]);
     }
-    let mut limited = MSG_INFO.to_vec();
-    limited[9] = 1;
-    clear_output();
-    let mut report = packet(cid, wire::MSG, limited.len());
-    report[7..7 + limited.len()].copy_from_slice(&limited);
-    feed(&report);
-    assert_eq!(response(cid, wire::MSG), [info[0], 0x61, 0xff]);
-    assert_eq!(response(cid, wire::MSG), [info[0], 0x61, 0xff]);
-    hw(|h| h.idle = false);
-    let mut queued = packet(cid, wire::MSG, MORE.len());
-    queued[7..7 + MORE.len()].copy_from_slice(MORE);
-    feed(&queued);
-    poll();
-    assert_eq!(hw(|h| h.output.len()), 1);
-    assert_ne!(unsafe { hid::active() }, 0);
-    clear_output();
-    hw(|h| h.idle = true);
-    poll();
-    drain();
-    assert_eq!(response(cid, wire::MSG), [&info[1..], &[0x90, 0]].concat());
-    clear_output();
-    command(cid, wire::MSG, MORE);
-    assert_eq!(
-        response(cid, wire::MSG),
-        StatusWord::INS_NOT_SUPPORTED.bytes()
-    );
-    clear_output();
-    command(cid, wire::MSG, &limited);
-    clear_output();
-    command(cid, wire::MSG, &[0x80, 0xc0, 0, 0, 0, 0, 0, 0, 17]);
-    let window = response(cid, wire::MSG);
-    assert_eq!(window.len(), 19);
-    assert_eq!(&window[..17], &info[1..18]);
-    assert_eq!(window[17], 0x61);
-    clear_output();
-    command(cid, wire::MSG, &[0, 0xc0, 0, 0, 0, 0, 0]);
-    assert_eq!(response(cid, wire::MSG), [&info[18..], &[0x90, 0]].concat());
-    for mode in 0..5 {
-        clear_output();
-        command(cid, wire::MSG, &limited);
-        clear_output();
-        match mode {
-            0 => {
-                command(cid, wire::CBOR, &[4]);
-                assert_eq!(response(cid, wire::ERROR), [6]);
-                clear_output();
-                command(cid, wire::MSG, MORE);
-                assert_eq!(response(cid, wire::MSG), [&info[1..], &[0x90, 0]].concat());
-            }
-            1 => command(cid, wire::INIT, &nonce),
-            2 => {
-                command(cid + 1, wire::MSG, MORE);
-                assert_eq!(response(cid + 1, wire::ERROR), [6]);
-                clear_output();
-                command(cid, wire::MSG, MORE);
-                assert_eq!(response(cid, wire::MSG), [&info[1..], &[0x90, 0]].concat());
-            }
-            3 => reset(),
-            _ => {
-                command(cid, wire::MSG, &[0, 0xc0, 1, 0, 0, 0, 0]);
-                assert_eq!(response(cid, wire::MSG), [0x6a, 0x86]);
-            }
-        }
-        clear_output();
-        command(cid, wire::MSG, MORE);
-        assert_eq!(
-            response(cid, wire::MSG),
-            StatusWord::INS_NOT_SUPPORTED.bytes()
-        );
-    }
+    assert_eq!(unsafe { hid::active() }, 0);
     // largeBlob get: 960 bytes at offset zero, then one byte beyond its end.
     transport::records(|s| s.replace(Record::CtapLargeBlob, &data[..960]).unwrap());
     const BLOB_GET: &[u8] = &[0x0c, 0xa2, 1, 0x19, 3, 0xc0, 3, 0];
@@ -372,21 +300,6 @@ fn main() {
     assert_eq!(
         response(cid, wire::CBOR),
         [BLOB_PREFIX, &data[..960]].concat()
-    );
-    let mut blob_msg = vec![0x80, 0x10, 0, 0, 0, 0, BLOB_GET.len() as u8];
-    blob_msg.extend_from_slice(BLOB_GET);
-    blob_msg.extend_from_slice(&[0, 53]);
-    clear_output();
-    command(cid, wire::MSG, &blob_msg);
-    let first = response(cid, wire::MSG);
-    assert_eq!(first.len(), 55);
-    assert_eq!(&first[..53], [BLOB_PREFIX, &data[..47]].concat());
-    assert_eq!(first[53], 0x61);
-    clear_output();
-    command(cid, wire::MSG, MORE);
-    assert_eq!(
-        response(cid, wire::MSG),
-        [&data[47..960], &[0x90, 0]].concat()
     );
     clear_output();
     command(cid, wire::CBOR, &[0x0c, 0xa2, 1, 1, 3, 0x19, 3, 0xc0]);

@@ -73,7 +73,7 @@ def case(wire, stimulus):
     if stimulus.get('wrap'):
         # Set the fixture clock before selection gives the link its first activity.
         assert wire.raw('DEFER TICK 4294967200') == b''
-    assert wire.transmit(SELECT_FIDO) == (b'U2F_V2', 0x90, 0)
+    assert wire.transmit(SELECT_FIDO) == (b'FIDO_2_0', 0x90, 0)
     assert wire.control('{mode} {elapsed} {count} {reply}'.format(**stimulus)) == 'ARMED'
     response = wire.raw(GET_INFO_LE1)
     status = tuple(map(int, wire.control('STATUS').split()))

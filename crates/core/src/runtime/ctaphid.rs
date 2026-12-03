@@ -18,17 +18,13 @@ pub trait Scratch {
     }
     /// Available staging bytes; the wire message limit applies independently.
     fn capacity(&self) -> usize;
-    /// Main-loop query only; a retained native response may still own PKE.
-    fn continuation_pending(&mut self) -> bool {
-        false
-    }
     /// Inline controls and envelopes rejected before parsing preserve applet scratch.
     fn begin(&mut self, use_pke: bool, preserve_context: bool) -> Result<(), Error>;
     fn write(&mut self, offset: usize, bytes: &[u8]) -> Result<(), Error>;
     fn read(&mut self, offset: usize, bytes: &mut [u8]) -> Result<(), Error>;
     fn close(&mut self);
     /// Parser storage aliases the core's existing session workspace.
-    fn begin_request(&mut self, message_length: Option<usize>);
+    fn begin_request(&mut self);
     fn consume_request(&mut self, bytes: &[u8]);
     /// Source is closed before execution; response reads never reexecute crypto.
     fn finish_request(&mut self, cid: u32) -> usize;
@@ -36,21 +32,12 @@ pub trait Scratch {
     fn wink(&mut self, cid: u32);
     fn read_response(&mut self, offset: usize, out: &mut [u8]) -> Result<(), Error>;
     fn close_response(&mut self);
-    /// Successful packet completion may retain an APDU response continuation.
-    fn complete_response(&mut self) {
-        self.close_response();
-    }
-    fn discard_continuation(&mut self) {}
-    /// Header-only GET RESPONSE must not overwrite shared response backing.
-    fn continue_message(&mut self, _bytes: &[u8]) -> Option<usize> {
-        None
-    }
 }
 
 pub struct CanoKey;
 impl Profile for CanoKey {
     const DEVICE_VERSION: [u8; 3] = crate::release::CTAPHID_DEVICE;
-    const CAPABILITIES: u8 = 0x05; // WINK/CBOR; NMSG clear.
+    const CAPABILITIES: u8 = 0x0d; // WINK, CBOR and NMSG.
     const REGISTERED_CHANNELS: bool = false;
     const WRAP_CHANNELS: bool = true;
     const INCLUSIVE_TIMEOUT: bool = false;
@@ -66,7 +53,6 @@ struct Input {
     storage: Storage,
     inline: [u8; INLINE],
     response: bool,
-    continuation_cid: u32,
 }
 impl Input {
     const fn new() -> Self {
@@ -74,7 +60,6 @@ impl Input {
             storage: Storage::Released,
             inline: [0x00; INLINE],
             response: false,
-            continuation_cid: 0,
         }
     }
     #[inline(never)]
@@ -169,30 +154,19 @@ impl<S: Scratch> Backend for Adapter<'_, S> {
             self.scratch.close_response();
             self.input.response = false;
         }
-        self.scratch.discard_continuation();
-        self.input.continuation_cid = 0;
         self.input.inline.fill(0x00);
     }
 
     fn begin(&mut self, command: u8, length: usize, _cid: u32) -> Result<(), Error> {
-        let limit = if command == wire::MSG {
-            S::Limits::NATIVE_MSG_MAX_BYTES
-        } else {
-            S::Limits::CTAP_REQUEST_MAX_BYTES
-        };
-        if length > limit || (length > INLINE && length > self.scratch.capacity()) {
-            return Err(Error::Length);
-        }
-        if !matches!(
-            command,
-            wire::PING | wire::CBOR | wire::MSG | wire::WINK | wire::CANCEL
-        ) {
+        if !matches!(command, wire::PING | wire::CBOR | wire::WINK | wire::CANCEL) {
             return Err(Error::Command);
         }
-        let pke = length > INLINE;
-        if pke && self.scratch.continuation_pending() {
-            return Err(Error::Busy);
+        if length > S::Limits::CTAP_REQUEST_MAX_BYTES
+            || (length > INLINE && length > self.scratch.capacity())
+        {
+            return Err(Error::Length);
         }
+        let pke = length > INLINE;
         self.scratch
             .begin(pke, preserves_context(command, length))?;
         self.input.storage = if pke { Storage::Pke } else { Storage::Inline };
@@ -223,65 +197,28 @@ impl<S: Scratch> Backend for Adapter<'_, S> {
             scratch.wink(cid);
             total = 0;
         }
-        if command == wire::CBOR || command == wire::MSG {
+        if command == wire::CBOR {
             if !scratch.webauthn_enabled() {
                 return Err(Error::Command);
             }
-            if command == wire::CBOR {
-                if total == 0 {
-                    return Err(Error::Length);
-                }
-                if scratch.continuation_pending() {
-                    return Err(Error::Busy);
-                }
+            if total == 0 {
+                return Err(Error::Length);
             }
-            if command == wire::MSG {
-                if total < canokey_protocol::apdu::EXTENDED_HEADER_BYTES {
-                    return Err(Error::Length);
-                }
-                let mut header = [0x00; canokey_protocol::apdu::EXTENDED_HEADER_BYTES];
-                if self.input.storage == Storage::Pke {
-                    scratch.read(0, &mut header)?;
-                } else {
-                    header.copy_from_slice(
-                        &self.input.inline[..canokey_protocol::apdu::EXTENDED_HEADER_BYTES],
-                    );
-                }
-                wire::message_body_length(&header, total)?;
-                // Refused CBOR and control traffic may change the current RX
-                // CID. Only the CID that created the retained source may read
-                // or replace it; last-received CID is not response ownership.
-                if scratch.continuation_pending() && cid != self.input.continuation_cid {
-                    return Err(Error::Busy);
-                }
-            }
-            // The shared parser also needs cleanup when a staged read fails.
+            // Also close parser state if a staged read fails.
             self.input.response = true;
-            let continued = if command == wire::MSG && self.input.storage == Storage::Inline {
-                scratch.continue_message(&self.input.inline[..total])
-            } else {
-                None
-            };
-            if let Some(length) = continued {
-                self.input.close_request(scratch);
-                self.input.inline.fill(0x00);
-                total = length;
-            } else {
-                scratch.begin_request((command == wire::MSG).then_some(total));
-                if self.input.storage == Storage::Pke {
-                    for offset in (0..total).step_by(INLINE) {
-                        let n = INLINE.min(total - offset);
-                        scratch.read(offset, &mut self.input.inline[..n])?;
-                        scratch.consume_request(&self.input.inline[..n]);
-                    }
-                } else {
-                    scratch.consume_request(&self.input.inline[..total]);
+            scratch.begin_request();
+            if self.input.storage == Storage::Pke {
+                for offset in (0..total).step_by(INLINE) {
+                    let n = INLINE.min(total - offset);
+                    scratch.read(offset, &mut self.input.inline[..n])?;
+                    scratch.consume_request(&self.input.inline[..n]);
                 }
-                self.input.close_request(scratch);
-                self.input.inline.fill(0x00);
-                total = scratch.finish_request(cid);
+            } else {
+                scratch.consume_request(&self.input.inline[..total]);
             }
-            self.input.response = true;
+            self.input.close_request(scratch);
+            self.input.inline.fill(0x00);
+            total = scratch.finish_request(cid);
         }
         Ok(total)
     }
@@ -308,15 +245,10 @@ impl<S: Scratch> Response for Adapter<'_, S> {
     }
 }
 impl<S: Scratch> Completion for Adapter<'_, S> {
-    fn complete(&mut self, cid: u32) {
+    fn complete(&mut self, _cid: u32) {
         self.input.close_request(self.scratch);
         if self.input.response {
-            self.scratch.complete_response();
-            self.input.continuation_cid = if self.scratch.continuation_pending() {
-                cid
-            } else {
-                0
-            };
+            self.scratch.close_response();
             self.input.response = false;
         }
         self.input.inline.fill(0x00);

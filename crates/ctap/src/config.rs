@@ -47,7 +47,6 @@ mod capacity_tests {
     struct Limits<const BYTES: usize>;
     impl<const BYTES: usize> RequestLimits for Limits<BYTES> {
         const CTAP_REQUEST_MAX_BYTES: usize = BYTES;
-        const NATIVE_MSG_MAX_BYTES: usize = BYTES;
     }
     #[test]
     fn product_profiles_share_message_parser_and_algorithm_derivations() {

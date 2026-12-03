@@ -20,7 +20,7 @@ def run(wire):
     card = Card(wire)
     verify_attestation = provision(card)
     def select():
-        assert card.cmd("select", 0xa4, 4, data=bytes.fromhex("f043414e4f464944")) == b"U2F_V2"
+        assert card.cmd("select", 0xa4, 4, data=bytes.fromhex("f043414e4f464944")) == b"FIDO_2_0"
     def call(command, parameters=None, status=0, raw=None):
         data = bytes([command]) + (raw if raw is not None else cbor.encode(parameters) if parameters is not None else b"")
         answer = card.cmd(f"CTAP {command:02x}", 0x10, data=data, cla=0x80)
@@ -45,10 +45,10 @@ def run(wire):
     assert info[4]["credMgmt"] and info[4]["largeBlobs"] and info[11] == 4096
     # No-PIN policy changes must update advertised protocols and survive reset.
     assert info[4]["clientPin"] is False and info[4]["alwaysUv"] is False
-    assert "U2F_V2" in info[1]
+    assert info[1] == ["FIDO_2_0", "FIDO_2_1", "FIDO_2_3"]
     call(13, {1: 2})
     enabled = call(4)
-    assert enabled[4]["alwaysUv"] is True and "U2F_V2" not in enabled[1]
+    assert enabled[4]["alwaysUv"] is True and enabled[1] == info[1]
     assert enabled[4]["makeCredUvNotRqd"] is False
     assert 12 not in info and 12 not in enabled
     wire.command("RESET")
@@ -96,7 +96,7 @@ def run(wire):
     for value in (False, True):
         call(2, {1: rp, 2: assertion_hash, 5: {"rk": value}}, 0x2b)
     credentials = []
-    for algorithm in [-7, -8, -49, -48]:
+    for algorithm in [-7, -8, -35, -49, -48]:
         request = {1: client_hash, 2: {"id": rp, "name": "Example"}, 3: user,
                    4: [{"type": "public-key", "alg": -999}, {"type": "public-key", "alg": algorithm}]}
         result = call(1, request)
@@ -119,9 +119,9 @@ def run(wire):
     assert wire.command("SIZE 79") == (4).to_bytes(4, "big")
     wire.command("RESET")
     select()
-    descriptor, key = credentials[0]
+    descriptor, key = next(item for item in credentials if item[1][3] == -35)
     answer = call(2, {1: rp, 2: assertion_hash, 3: [descriptor], 5: {"up": False}})
-    key.verify(answer[2] + assertion_hash, answer[3])
+    verify_credential(key, answer[2] + assertion_hash, answer[3])
     assert not AuthenticatorData(answer[2]).is_user_present()
 
     # Rust loads the master for each operation; failures must never use an old
@@ -677,7 +677,7 @@ def run(wire):
     call(6, {1: 2, 2: 4, 3: public, 4: protocol.authenticate(secret, encrypted + hashed),
              5: encrypted, 6: hashed})
     assert 12 not in call(4)
-    return {"passed": True, "algorithms": ["ES256", "Ed25519", "SM2", "ML-DSA-65", "ML-DSA-44"], "checks": len(card.checks)}
+    return {"passed": True, "algorithms": ["ES256", "Ed25519", "ES384", "SM2", "ML-DSA-65", "ML-DSA-44"], "checks": len(card.checks)}
 
 
 def algorithm_policy(full_path, restricted_path):
@@ -694,12 +694,12 @@ def algorithm_policy(full_path, restricted_path):
                               data=bytes([command]) + (cbor.encode(params) if params is not None else b""))
             assert answer[0] == status, (command, answer.hex(), status)
             return cbor.decode(answer[1:]) if len(answer) > 1 else {}
-        assert [a["alg"] for a in call(source, 4)[10]] == [-7, -8, -49, -48, -54]
+        assert [a["alg"] for a in call(source, 4)[10]] == [-7, -8, -35, -49, -48, -54]
         assert [a["alg"] for a in call(target, 4)[10]] == [-7, -8]
         challenge = hashlib.sha256(b"policy migration").digest()
         rp = "policy.example"
         # Disallowed residents surround permitted records to check continuation.
-        algorithms = [-54, -7, -49, -48, -8]
+        algorithms = [-54, -7, -35, -49, -48, -8]
         credentials = []
         for resident in (False, True):
             for i, algorithm in enumerate(algorithms):

@@ -39,9 +39,6 @@ const VERIFY: &[u8] = b"\x00\x20\x00\x00\x06123456";
 const QUERY: &[u8] = &[0, 0x20, 0, 0];
 const PARTIAL_CONFIG: &[u8] = &[0, 0x43, 0, 0, 1];
 const NONCE: &[u8] = &[1, 2, 3, 4, 5, 6, 7, 8];
-// Native MSG uses a fixed seven-byte header; Le=1 limits GetInfo.
-const LIMITED_MSG: &[u8] = &[0x80, 0x10, 0, 0, 0, 0, 1, 4, 0, 1];
-const MSG_MORE: &[u8] = &[0, 0xc0, 0, 0, 0, 0, 0];
 const GET_RESPONSE: &[u8] = &[0, 0xc0, 0, 0, 1];
 const REST: &[u8] = &[0, 0xc0, 0, 0, 0];
 // SELECT FIDO; short GetInfo with Le=1 leaves a file-backed response.
@@ -686,43 +683,6 @@ fn ownership_and_pending() -> u32 {
     sw(&ccid_read()[ccid_wire::HEADER..], 0x6400);
     assert_eq!(now(), completed_at);
     ccid_apdu(QUERY, 0x9000); // Native HID preserved the retained CCID grant.
-    // A pending native MSG source remains owned regardless of elapsed time.
-    for via_web in [false, true] {
-        hid_send(cid, hid_wire::MSG, LIMITED_MSG);
-        let bytes = hid_read(cid, hid_wire::MSG);
-        assert!(bytes.len() == 3 && bytes[0] == 0 && bytes[1] == 0x61);
-        let mut response = vec![bytes[0]];
-        advance(IDLE_GAP_MS);
-        if via_web {
-            web_send(SELECT_ADMIN);
-            assert!(hw(|h| h.halted[1]));
-        } else {
-            ccid_send(ccid_wire::TRANSFER, SELECT_ADMIN);
-            assert!(pending(usb_wire::EP_CCID));
-        }
-        advance(IDLE_GAP_MS);
-        ccid_poll();
-        assert_eq!(pending(usb_wire::EP_CCID), !via_web);
-        loop {
-            hid_send(cid, hid_wire::MSG, MSG_MORE);
-            let bytes = hid_read(cid, hid_wire::MSG);
-            response.extend_from_slice(&bytes[..bytes.len() - 2]);
-            if bytes[bytes.len() - 2] != 0x61 {
-                sw(&bytes, 0x9000);
-                break;
-            }
-        }
-        assert_eq!(response, info);
-        if via_web {
-            web_apdu(SELECT_ADMIN, 0x9000);
-            web_apdu(QUERY, 0x63c3);
-            ccid_apdu(SELECT_ADMIN, 0x9000);
-            ccid_apdu(VERIFY, 0x9000);
-        } else {
-            sw(&ccid_read()[ccid_wire::HEADER..], 0x6400);
-            ccid_apdu(QUERY, 0x9000);
-        }
-    }
     unsafe { usb::deinit() };
     configure();
     loops();

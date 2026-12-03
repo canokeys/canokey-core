@@ -28,10 +28,7 @@ pub enum Algorithm {
 /// use increasing field order. Limits are bytes or counts as named; algorithm
 /// values are COSE identifiers. Optional product capabilities stay absent.
 pub enum Field<'a> {
-    Versions {
-        u2f: bool,
-        vendor: &'a [&'a str],
-    },
+    Versions(&'a [&'a str]),
     Extensions(&'a [&'a str]),
     Aaguid,
     Options(&'a [(&'a str, Boolean)]),
@@ -59,7 +56,7 @@ pub enum Field<'a> {
 impl Field<'_> {
     fn key(&self) -> u8 {
         match self {
-            Self::Versions { .. } => 0x01,
+            Self::Versions(_) => 0x01,
             Self::Extensions(_) => 0x02,
             Self::Aaguid => 0x03,
             Self::Options(_) => 0x04,
@@ -133,36 +130,14 @@ impl Builder {
             Ok(())
         });
         match field {
-            Field::Versions { u2f, vendor } => {
-                // CTAP suppresses U2F while alwaysUv is enabled. Vendor versions
-                // append to the standard list without changing that condition.
-                let count = 3 + vendor.len() as u64;
-                if *u2f {
-                    self.choice(
-                        Flag::AlwaysUv,
-                        |e| {
-                            e.array(count)?;
-                            Ok(())
-                        },
-                        |e| {
-                            e.array(count + 1)?.str("U2F_V2")?;
-                            Ok(())
-                        },
-                    );
-                } else {
-                    self.encoded(|e| {
-                        e.array(count)?;
-                        Ok(())
-                    });
+            Field::Versions(vendor) => self.encoded(|e| {
+                e.array(3 + vendor.len() as u64)?;
+                e.str("FIDO_2_0")?.str("FIDO_2_1")?.str("FIDO_2_3")?;
+                for version in *vendor {
+                    e.str(version)?;
                 }
-                self.encoded(|e| {
-                    e.str("FIDO_2_0")?.str("FIDO_2_1")?.str("FIDO_2_3")?;
-                    for version in *vendor {
-                        e.str(version)?;
-                    }
-                    Ok(())
-                });
-            }
+                Ok(())
+            }),
             Field::Extensions(values) => {
                 // Products declaring the shared list reference its one copy.
                 if Self::bytes(|e| strings(e, values)) == crate::extensions::NAMES {

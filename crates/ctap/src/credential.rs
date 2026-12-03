@@ -9,6 +9,7 @@ pub const TAG_OFFSET: usize = NONCE_OFFSET + NONCE_BYTES;
 pub const TAG_BYTES: usize = 16;
 pub const ID_BYTES: usize = TAG_OFFSET + TAG_BYTES;
 pub const KEY_BYTES: usize = 32;
+pub const P384_SCALAR_BYTES: usize = 48;
 pub const RP_HASH_BYTES: usize = 32;
 pub const SM2_SETTINGS_BYTES: usize = 8;
 pub const HANDLE_TRANSCRIPT_MAX_BYTES: usize = 1 + TAG_OFFSET + RP_HASH_BYTES + SM2_SETTINGS_BYTES;
@@ -27,6 +28,7 @@ pub enum Scheme {
     Sm2 = 0x02,
     MlDsa65 = 0x03,
     MlDsa44 = 0x04,
+    P384 = 0x05,
 }
 impl Scheme {
     pub fn decode(byte: u8) -> Option<Self> {
@@ -36,6 +38,7 @@ impl Scheme {
             0x02 => Some(Self::Sm2),
             0x03 => Some(Self::MlDsa65),
             0x04 => Some(Self::MlDsa44),
+            0x05 => Some(Self::P384),
             _ => None,
         }
     }
@@ -112,14 +115,23 @@ pub fn derive_handle<M: Mac>(
     out: &mut [u8; KEY_BYTES],
     mac: &mut M,
 ) -> Result<(), M::Error> {
-    let transcript = Transcript {
+    mac.hmac_sha256(root, &handle_transcript(id, rp, domain, sm2_settings), out)
+}
+/// Domain-separated credential handle input, shared by both seed widths.
+pub fn handle_transcript<'a>(
+    id: &'a Id,
+    rp: &'a [u8; RP_HASH_BYTES],
+    domain: HandleDomain,
+    sm2_settings: Option<&'a [u8; SM2_SETTINGS_BYTES]>,
+) -> Transcript<'a> {
+    Transcript {
         domain: domain as u8,
         id: &id[..TAG_OFFSET],
         rp,
         settings: sm2_settings.map_or(&[][..], |settings| settings.as_slice()),
-    };
-    mac.hmac_sha256(root, &transcript, out)
+    }
 }
+
 pub fn derive_extension<M: Mac>(
     root: &[u8; KEY_BYTES],
     id: &Id,
@@ -195,7 +207,7 @@ pub fn open<O: Opening>(id: &Id, backend: &mut O) -> Result<Option<O::Credential
 /// SEC 2 secp256r1 order n in big endian. SM2 additionally excludes n-1 because
 /// signing requires the inverse of 1+d. Non-scalar seed schemes admit all bytes.
 /// This preserves the products' existing rejection comparison, not reduction.
-pub fn valid_signing_seed(scheme: Scheme, seed: &[u8; KEY_BYTES]) -> bool {
+pub fn valid_signing_seed(scheme: Scheme, seed: &[u8]) -> bool {
     const P256_ORDER: [u8; KEY_BYTES] = [
         0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
         0xff, 0xbc, 0xe6, 0xfa, 0xad, 0xa7, 0x17, 0x9e, 0x84, 0xf3, 0xb9, 0xca, 0xc2, 0xfc, 0x63,
@@ -206,10 +218,18 @@ pub fn valid_signing_seed(scheme: Scheme, seed: &[u8; KEY_BYTES]) -> bool {
         0xff, 0x72, 0x03, 0xdf, 0x6b, 0x21, 0xc6, 0x05, 0x2b, 0x53, 0xbb, 0xf4, 0x09, 0x39, 0xd5,
         0x41, 0x22,
     ];
-    let limit = match scheme {
+    // SEC 2 secp384r1 order n, in big-endian byte order.
+    const P384_ORDER: [u8; P384_SCALAR_BYTES] = [
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xc7, 0x63, 0x4d, 0x81, 0xf4, 0x37,
+        0x2d, 0xdf, 0x58, 0x1a, 0x0d, 0xb2, 0x48, 0xb0, 0xa7, 0x7a, 0xec, 0xec, 0x19, 0x6a, 0xcc,
+        0xc5, 0x29, 0x73,
+    ];
+    let limit: &[u8] = match scheme {
+        Scheme::P384 => &P384_ORDER,
         Scheme::P256 => &P256_ORDER,
         Scheme::Sm2 => &SM2_LIMIT,
         Scheme::Ed25519 | Scheme::MlDsa65 | Scheme::MlDsa44 => return true,
     };
-    seed.iter().any(|byte| *byte != 0x00) && seed < limit
+    seed.len() == limit.len() && seed.iter().any(|byte| *byte != 0x00) && seed < limit
 }

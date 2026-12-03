@@ -10,7 +10,7 @@ thread_local! {
     static NOW: Cell<fn() -> u32> = Cell::new(|| 0);
     static PROGRESS: Cell<fn() -> bool> = Cell::new(|| false);
     static TOUCH: Cell<fn() -> bool> = Cell::new(|| false);
-    static PRESENCE: RefCell<canokey_platform_api::Polling> = const { RefCell::new(canokey_platform_api::Polling::new()) };
+    static PRESENCE: RefCell<canokey_platform_api::Wink> = const { RefCell::new(canokey_platform_api::Wink::new()) };
     static SCRATCH: RefCell<Scratch> = const { RefCell::new(Scratch {
         bytes: [0; SCRATCH_BYTES], owner: 0, leases: 0, clears: 0,
     }) };
@@ -25,13 +25,10 @@ pub fn device_hooks(now: fn() -> u32, progress: fn() -> bool) {
 pub fn touch_hook(touched: fn() -> bool) {
     TOUCH.set(touched);
 }
-/// Match the product's serialized main-loop raw sensor sampling, outside Core.
+/// Advance the main-loop WINK indication outside Core.
 pub fn presence_sample() {
     if !Clock.contactless() {
-        PRESENCE.with(|poll| {
-            poll.borrow_mut()
-                .sample(TOUCH.with(|f| f.get()()), NOW.with(|f| f.get()()))
-        });
+        PRESENCE.with(|poll| poll.borrow_mut().sample(NOW.with(|f| f.get()())));
     }
 }
 pub struct Clock;
@@ -46,11 +43,8 @@ impl Device for Clock {
         PRESENCE.with(|poll| poll.borrow_mut().clear());
         TOUCH.with(|f| f.get()())
     }
-    fn poll_presence(&mut self) -> bool {
-        PRESENCE.with(|poll| poll.borrow_mut().take(self.now()))
-    }
     fn wink(&mut self) {
-        PRESENCE.with(|poll| poll.borrow_mut().wink(self.now()));
+        PRESENCE.with(|poll| poll.borrow_mut().start(self.now()));
     }
     fn contactless(&mut self) -> bool {
         #[cfg(feature = "transport-nfc")]

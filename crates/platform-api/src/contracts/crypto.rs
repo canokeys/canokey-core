@@ -22,6 +22,8 @@ pub enum KeyOperation {
     Sm2Exchange = 8,
     /// SM3(ZA || message), with the standard SM2 identity.
     Sm2MessageDigest = 9,
+    /// ES384 signs the SHA-384 digest of the supplied message.
+    EcSignSha384 = 10,
 }
 
 /// Streamed primitive steps; emitted as `ck_stream_operation` in platform_abi.h

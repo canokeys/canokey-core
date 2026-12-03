@@ -3,7 +3,7 @@
 """Generate literal largeBlobs vectors from independent CBOR/SHA-256 values.
 
 Upload through real CTAP commands, then read file-backed responses through
-CCID, WebUSB, native HID CBOR/MSG and NFC. No storage injection, product parser
+CCID, WebUSB, native HID CBOR and NFC. No storage injection, product parser
 or recorded implementation response is used to construct expected bytes.
 """
 import argparse
@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[2]
 USB_AID = bytes.fromhex("f043414e4f464944")
 NFC_AID = bytes.fromhex("a0000006472f0001")
 SUCCESS = bytes.fromhex("9000")
-VERSION = b"U2F_V2" + SUCCESS
+VERSION = b"FIDO_2_0" + SUCCESS
 
 
 def sw(remaining):
@@ -40,7 +40,7 @@ class Transport:
         self.sequence = 0
         if kind == "ccid":
             self.ccid(0x62, b"", bytes.fromhex("3bf71100008131fe6543616e6f6b657999"))
-        if kind not in ("cbor", "msg"):
+        if kind != "cbor":
             aid = NFC_AID if kind == "nfc" else USB_AID
             self.apdu(b"\x00\xa4\x04\x00\x08" + aid + b"\x00", VERSION)
 
@@ -104,13 +104,10 @@ class Transport:
         self.number ^= 1
 
     def apdu(self, body, response, **kwargs):
-        processing = kwargs.pop("processing", False)
         if self.kind == "ccid":
             self.ccid(0x6f, body, response)
         elif self.kind == "webusb":
             self.web(body, response)
-        elif self.kind == "msg":
-            self.hid(0x83, body, response, processing)
         else:
             self.nfc(body, response, **kwargs)
 
@@ -118,26 +115,25 @@ class Transport:
         if self.kind == "cbor":
             self.hid(0x90, body, response, processing=response[0] == 0)
             return
-        native = self.kind == "msg"
         header = bytes.fromhex("80100000")
-        if native or extended:
+        if extended:
             raw = header + b"\0" + len(body).to_bytes(2, "big") + body + (limit % 65536).to_bytes(2, "big")
         else:
             parts = [body[i:i + 255] for i in range(0, len(body), 255)]
             for part in parts[:-1]:
                 self.apdu(bytes.fromhex("90100000") + bytes([len(part)]) + part, SUCCESS)
             raw = header + bytes([len(parts[-1])]) + parts[-1] + bytes([limit % 256])
-        capacity = limit if (extended or native and len(response) <= limit) else min(limit, 250)
+        capacity = limit if extended else min(limit, 250)
         n = min(capacity, len(response))
         self.apdu(raw, response[:n] + sw(len(response) - n),
-                  aggregate=extended and n > 250, retransmit=retransmit, processing=response[0] == 0)
+                  aggregate=extended and n > 250, retransmit=retransmit)
         if drain:
-            self.remaining(response, n, native)
+            self.remaining(response, n)
 
-    def remaining(self, response, offset, native):
+    def remaining(self, response, offset):
         while offset < len(response):
-            n = min(256 if native and len(response) - offset <= 256 else 250, len(response) - offset)
-            raw = bytes.fromhex("00c000000000000100" if native else "00c0000000")
+            n = min(250, len(response) - offset)
+            raw = bytes.fromhex("00c0000000")
             self.apdu(raw, response[offset:offset + n] + sw(len(response) - offset - n))
             offset += n
 
@@ -156,7 +152,7 @@ class Transport:
         for step in self.steps:
             if "in_" in step:
                 step["in"] = step.pop("in_")
-        return dict(id=f"{self.kind}-{name}", transport="usb" if self.kind in ("cbor", "msg") else self.kind,
+        return dict(id=f"{self.kind}-{name}", transport="usb" if self.kind == "cbor" else self.kind,
                     steps=self.steps)
 
 
@@ -166,7 +162,7 @@ def generate():
     assert len(blob) == 4096
     empty = b"\x80" + hashlib.sha256(b"\x80").digest()[:16]
     usb, nfc = [], []
-    for kind in ["ccid", "webusb", "cbor", "msg", "nfc"]:
+    for kind in ["ccid", "webusb", "cbor", "nfc"]:
         output = nfc if kind == "nfc" else usb
         t = Transport(kind)
         for count, offset in [(1232, 0), (0, 0), (1, 17), (1, 18), (1233, 0)]:
@@ -184,11 +180,6 @@ def generate():
             for limit in [1, 2, 3, 4, 5, 249, 250, 251, 255, 256]:
                 t.get(blob, 1232, limit=limit, retransmit=kind == "nfc")
             output.append(t.case("prefix-and-file-splits"))
-    t = Transport("msg")
-    t.upload(blob)
-    for limit in [700, 1236, 1237, 65536]:
-        t.get(blob, 1232, limit=limit)
-    usb.append(t.case("partial-window-versus-complete-native-source"))
     for limit in [1, 250, 251, 255, 256, 257, 1237, 65536]:
         t = Transport("nfc")
         t.upload(blob)

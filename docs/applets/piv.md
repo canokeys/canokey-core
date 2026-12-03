@@ -75,7 +75,7 @@ agreement roles, custom identity binding and 125..128-byte BER transitions.
 Plain ECDH is rejected for SM2. Initiator ephemeral material lives in the shared
 workspace, is checked against its public key and current slot key before use,
 and is cleared on failure, signing GA, non-GA commands, selection and reset.
-While an initiator exchange retains shared scratch, native HID MSG/CBOR and
+While an initiator exchange retains shared scratch, native HID CBOR and
 staged requests return channel-busy. Inline PING/WINK preserve that state.
 Management challenges live in applet-owned fields, so native execution may
 borrow the workspace between their two steps without revoking authorization.

@@ -64,9 +64,9 @@ unsafe extern "C" {
     fn ck_platform_serial(out: *mut u8);
 }
 #[cfg(feature = "ctap")]
-// Keep the independent polling latch out of LLVM's merged transport globals.
+// Keep WINK timing out of LLVM's merged transport globals.
 #[cfg_attr(target_os = "none", unsafe(link_section = ".bss.ck_device_presence"))]
-static mut PRESENCE: canokey_platform_api::Polling = canokey_platform_api::Polling::new();
+static mut PRESENCE: canokey_platform_api::Wink = canokey_platform_api::Wink::new();
 
 // Main loop only, including while neither transport owns a core session.
 #[cfg(all(feature = "ctap", feature = "callback-provider"))]
@@ -79,8 +79,8 @@ pub unsafe fn presence_sample<R: DeviceRuntime>() {
     // SAFETY: The device adapter is used by the serialized board loop with its callbacks installed.
     unsafe {
         let poll = &mut *core::ptr::addr_of_mut!(PRESENCE);
-        if let Some(on) = poll.sample(ck_platform_touched() != 0, ck_platform_now()) {
-            if !poll.prompt_active() {
+        if let Some(on) = poll.sample(ck_platform_now()) {
+            if !poll.active() {
                 idle_led::<R>();
             } else {
                 ck_platform_led(u8::from(on));
@@ -174,18 +174,7 @@ impl<R: DeviceRuntime> Device for DeviceBackend<R> {
     fn wink(&mut self) {
         // SAFETY: The device adapter is used by the serialized board loop with its callbacks installed.
         unsafe {
-            (&mut *core::ptr::addr_of_mut!(PRESENCE)).wink(ck_platform_now());
-        }
-    }
-    #[cfg(feature = "ctap")]
-    fn poll_presence(&mut self) -> bool {
-        // SAFETY: The device adapter is used by the serialized board loop with its callbacks installed.
-        unsafe {
-            let accepted = (&mut *core::ptr::addr_of_mut!(PRESENCE)).take(ck_platform_now());
-            if accepted {
-                idle_led::<R>();
-            }
-            accepted
+            (&mut *core::ptr::addr_of_mut!(PRESENCE)).start(ck_platform_now());
         }
     }
     fn keepalive(&mut self, waiting: bool) {

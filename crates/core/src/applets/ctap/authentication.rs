@@ -12,8 +12,8 @@ use canokey_ctap::{authorization, session::Boundary};
 
 mod selection;
 use canokey_platform_api::{Crypto as _, Device as _, Memory as _};
-// Two 33-byte positive INTEGERs plus DER tags/lengths.
-const MAX_ECDSA_SIGNATURE_BYTES: usize = 72;
+// P-384 permits two 48-byte integers with sign padding and DER headers.
+const MAX_ECDSA_SIGNATURE_BYTES: usize = 104;
 use canokey_protocol::{cbor::Encoder, der::der_signature};
 
 impl Session {
@@ -353,6 +353,7 @@ impl<B: crate::platform_api::Backends> canokey_ctap::attestation::Backend
         w.input[auth_len..message_end].copy_from_slice(request.client_hash);
         let algorithm = match sign_algorithm {
             alg::P256 => canokey_ctap::signing::Algorithm::Es256,
+            alg::P384 => canokey_ctap::signing::Algorithm::Es384,
             alg::SM2 => canokey_ctap::signing::Algorithm::Sm2,
             _ => canokey_ctap::signing::Algorithm::Ed25519,
         };
@@ -434,7 +435,6 @@ impl<B: crate::platform_api::Backends> canokey_ctap::attestation::Backend
             .wrapping_add(auth_len)
             .wrapping_add(cert_len);
         *response = Some(super::Response::Authentication {
-            registration: false,
             prefix,
             auth: auth_len,
             certificate,
@@ -499,7 +499,11 @@ impl<B: crate::platform_api::Backends> canokey_ctap::signing::Primitive
             .platform
             .crypto
             .key_operation(
-                KeyOperation::EcSign,
+                if self.algorithm == alg::P384 {
+                    KeyOperation::EcSignSha384
+                } else {
+                    KeyOperation::EcSign
+                },
                 self.algorithm,
                 &mut w.key,
                 message,

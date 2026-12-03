@@ -48,7 +48,7 @@ The `hid-usb` fixture verifies these rules and the USB fixture checks that both
 CCID and WebUSB progress dispatch reach the foreign-HID service.
 
 Completed WebUSB responses retain same-owner authorization until timeout or
-actual takeover. A queued CCID APDU or slot power command, or a valid-channel HID PING/MSG/CBOR/WINK
+actual takeover. A queued CCID APDU or slot power command, or a valid-channel HID PING/CBOR/WINK
 may immediately take a completed session with no input chain and either no unread Core response or an explicitly
 abandonable applet response source. Polling, keyboard activity, HID INIT/CANCEL and continuation reports
 do not trigger takeover. EP0 reception/execution/transmission remain exclusive.
@@ -67,7 +67,7 @@ Source admission follows the legacy full-profile sizes (256 response bytes,
 are always abandonable; other OpenPGP results above 288 bytes used a source.
 PIV object cursors, crypto streams and attestation generators are abandonable,
 as are its results above 288 bytes. NDEF reads above 288 bytes and CTAP results
-above 256 bytes used sources; U2F registration always uses a certificate source.
+above 256 bytes use sources.
 The runtime still excludes input chains and the transport still excludes
 controller-owned bytes. Taking over calls the existing response close/reset
 path, which erases workspace and revokes grants before admitting the new owner.
