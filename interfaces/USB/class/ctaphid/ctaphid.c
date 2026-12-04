@@ -613,7 +613,14 @@ static void CTAPHID_Execute_Msg(void) {
   CAPDU *capdu = &command;
   RAPDU response = {.data = shared_io_buffer};
   RAPDU *rapdu = &response;
-  if (build_capdu(capdu, channel.data, channel.bcnt_total) != 0) {
+  uint16_t apdu_len = channel.bcnt_total;
+  // U2F clients may send a zero extended Lc followed by the two-byte Le.
+  // Fold this into Case 2E before passing it to the ISO APDU parser.
+  if (apdu_len == 9 && channel.data[4] == 0 && channel.data[5] == 0 && channel.data[6] == 0) {
+    memcpy(channel.data + 5, channel.data + 7, 2);
+    apdu_len -= 2;
+  }
+  if (build_capdu(capdu, channel.data, apdu_len) != 0) {
     release_apdu_interface(DEVICE_APPLET_SESSION_CTAPHID, BUFFER_OWNER_CTAPHID);
     CTAPHID_SendErrorResponse(channel.cid, ERR_INVALID_LEN);
     return;

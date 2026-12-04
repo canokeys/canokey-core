@@ -2490,15 +2490,19 @@ static void test_ctaphid_u2f_version(void **state) {
   assert_true(init.capFlags & CAPABILITY_CBOR);
 
   frame.init.cmd = CTAPHID_MSG;
-  frame.init.bcntl = 5;
-  memcpy(frame.init.data, "\x00\x03\x00\x00\x00", 5);
-  assert_int_equal(CTAPHID_OutEvent((uint8_t *)&frame), 1);
-  assert_int_equal(CTAPHID_Loop(0), LOOP_SUCCESS);
-  assert_int_equal(hid_capture_count, 2);
-  assert_int_equal(hid_capture[1].init.cmd, CTAPHID_MSG);
-  assert_int_equal(MSG_LEN(hid_capture[1]), 8);
-  assert_memory_equal(hid_capture[1].init.data, "U2F_V2\x90\x00", 8);
-  assert_int_equal(device_applet_session_owner(), DEVICE_APPLET_SESSION_NONE);
+  memset(frame.init.data, 0, 9);
+  frame.init.data[1] = 0x03; // U2F VERSION
+  const uint8_t lengths[] = {5, 7, 9}; // Short Le, extended Le, zero extended Lc plus Le.
+  for (size_t i = 0; i < sizeof(lengths); ++i) {
+    frame.init.bcntl = lengths[i];
+    assert_int_equal(CTAPHID_OutEvent((uint8_t *)&frame), 1);
+    assert_int_equal(CTAPHID_Loop(0), LOOP_SUCCESS);
+    assert_int_equal(hid_capture_count, i + 2);
+    assert_int_equal(hid_capture[i + 1].init.cmd, CTAPHID_MSG);
+    assert_int_equal(MSG_LEN(hid_capture[i + 1]), 8);
+    assert_memory_equal(hid_capture[i + 1].init.data, "U2F_V2\x90\x00", 8);
+    assert_int_equal(device_applet_session_owner(), DEVICE_APPLET_SESSION_NONE);
+  }
 }
 
 static void test_ndef_chained_update_and_streaming_read(void **state) {
