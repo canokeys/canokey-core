@@ -1800,33 +1800,33 @@ static void test_fido_chained_cbor_after_reset_without_select(void **state) {
   assert_int_equal(rapdu.len, 0);
 }
 
-static void test_fido_rejects_u2f_apdus(void **state) {
+static void test_fido_u2f_transport_routing(void **state) {
   (void)state;
-  static const uint8_t instructions[] = {0x01, 0x02, 0x03, 0xA4};
   static const apdu_transport_t transports[] = {APDU_TRANSPORT_CCID, APDU_TRANSPORT_WEBUSB, APDU_TRANSPORT_NFC};
   uint8_t standard_aid[] = {0xA0, 0x00, 0x00, 0x06, 0x47, 0x2F, 0x00, 0x01};
   uint8_t private_aid[] = {0xF0, 0x43, 0x41, 0x4E, 0x4F, 0x46, 0x49, 0x44};
   uint8_t output[16];
   RAPDU rapdu = {.data = output};
   for (size_t t = 0; t < sizeof(transports) / sizeof(transports[0]); ++t) {
+    const bool nfc = transports[t] == APDU_TRANSPORT_NFC;
+    const char *version = nfc ? "U2F_V2" : "FIDO_2_0";
     init_apdu_buffer();
     CAPDU capdu = {.ins = 0x03, .le = sizeof(output)};
     process_apdu_from(&capdu, &rapdu, transports[t]);
     assert_int_equal(rapdu.sw, SW_FILE_NOT_FOUND);
 
     capdu = (CAPDU){.ins = 0xA4, .p1 = 4, .lc = sizeof(standard_aid), .le = sizeof(output),
-                    .data = transports[t] == APDU_TRANSPORT_NFC ? standard_aid : private_aid};
+                    .data = nfc ? standard_aid : private_aid};
     process_apdu_from(&capdu, &rapdu, transports[t]);
     assert_int_equal(rapdu.sw, SW_NO_ERROR);
-    assert_int_equal(rapdu.len, sizeof("FIDO_2_0") - 1);
-    assert_memory_equal(rapdu.data, "FIDO_2_0", rapdu.len);
+    assert_int_equal(rapdu.len, strlen(version));
+    assert_memory_equal(rapdu.data, version, rapdu.len);
 
-    for (size_t i = 0; i < sizeof(instructions); ++i) {
-      capdu = (CAPDU){.ins = instructions[i], .le = sizeof(output)};
-      process_apdu_from(&capdu, &rapdu, transports[t]);
-      assert_int_equal(rapdu.sw, SW_INS_NOT_SUPPORTED);
-      assert_int_equal(rapdu.len, 0);
-    }
+    capdu = (CAPDU){.ins = 0x03, .le = sizeof(output)};
+    process_apdu_from(&capdu, &rapdu, transports[t]);
+    assert_int_equal(rapdu.sw, nfc ? SW_NO_ERROR : SW_INS_NOT_SUPPORTED);
+    assert_int_equal(rapdu.len, nfc ? strlen(version) : 0);
+    if (nfc) assert_memory_equal(rapdu.data, version, rapdu.len);
   }
 }
 
@@ -2165,7 +2165,7 @@ static void test_ctap_hid_get_info_stream_source(void **state) {
   assert_int_equal(source.read(source.ctx, chunk, source.total_len, &written), 0);
   assert_int_equal(written, source.total_len);
   assert_int_equal(chunk[0], 0x00);
-  assert_null(find_bytes(chunk, written, "U2F_V2", sizeof("U2F_V2") - 1));
+  assert_non_null(find_bytes(chunk, written, "U2F_V2", sizeof("U2F_V2") - 1));
   assert_non_null(find_bytes(chunk, written, "FIDO_2_3", sizeof("FIDO_2_3") - 1));
   assert_non_null(find_bytes(chunk, written, "minPinLength", sizeof("minPinLength") - 1));
   assert_non_null(find_bytes(chunk, written, "thirdPartyPayment", sizeof("thirdPartyPayment") - 1));
@@ -2469,7 +2469,7 @@ static void test_ctap_hid_get_info_with_force_pin_change_is_canonical(void **sta
   if (source.close) source.close(source.ctx);
 }
 
-static void test_ctaphid_rejects_msg(void **state) {
+static void test_ctaphid_u2f_version(void **state) {
   (void)state;
   init_apdu_buffer();
   device_init();
@@ -2486,7 +2486,7 @@ static void test_ctaphid_rejects_msg(void **state) {
   assert_int_equal(hid_capture[0].init.cmd, CTAPHID_INIT);
   CTAPHID_INIT_RESP init;
   memcpy(&init, hid_capture[0].init.data, sizeof(init));
-  assert_true(init.capFlags & CAPABILITY_NMSG);
+  assert_false(init.capFlags & CAPABILITY_NMSG);
   assert_true(init.capFlags & CAPABILITY_CBOR);
 
   frame.init.cmd = CTAPHID_MSG;
@@ -2495,8 +2495,9 @@ static void test_ctaphid_rejects_msg(void **state) {
   assert_int_equal(CTAPHID_OutEvent((uint8_t *)&frame), 1);
   assert_int_equal(CTAPHID_Loop(0), LOOP_SUCCESS);
   assert_int_equal(hid_capture_count, 2);
-  assert_int_equal(hid_capture[1].init.cmd, CTAPHID_ERROR);
-  assert_int_equal(hid_capture[1].init.data[0], ERR_INVALID_CMD);
+  assert_int_equal(hid_capture[1].init.cmd, CTAPHID_MSG);
+  assert_int_equal(MSG_LEN(hid_capture[1]), 8);
+  assert_memory_equal(hid_capture[1].init.data, "U2F_V2\x90\x00", 8);
   assert_int_equal(device_applet_session_owner(), DEVICE_APPLET_SESSION_NONE);
 }
 
@@ -5470,6 +5471,7 @@ int main() {
   assert_int_equal(applets_install(), 0);
 
   const struct CMUnitTest tests[] = {
+      cmocka_unit_test(test_nfc_u2f_registration_and_authentication),
       cmocka_unit_test(test_nfc_extended_envelope_and_recovery),
       cmocka_unit_test(test_nfc_extended_mc_ga),
       cmocka_unit_test(test_nfc_extended_make_credential),
@@ -5534,7 +5536,7 @@ int main() {
       cmocka_unit_test(test_pin_uv_auth_token_invalid_auth_does_not_refresh_timer),
       cmocka_unit_test(test_pin_uv_auth_token_max_lifetime),
       cmocka_unit_test(test_fido_reset_nfc_bypasses_user_presence),
-      cmocka_unit_test(test_fido_rejects_u2f_apdus),
+      cmocka_unit_test(test_fido_u2f_transport_routing),
       cmocka_unit_test(test_fido_cbor_after_reset_without_select),
       cmocka_unit_test(test_fido_chained_cbor_after_reset_without_select),
       cmocka_unit_test(test_ctap_deselect_clears_get_next_assertion_state),
@@ -5567,7 +5569,7 @@ int main() {
       cmocka_unit_test(test_usb_string_descriptor_wire_encoding),
       cmocka_unit_test(test_ctaphid_sustains_fifty_reports),
       cmocka_unit_test(test_ctaphid_large_ping_is_consumed_incrementally),
-      cmocka_unit_test(test_ctaphid_rejects_msg),
+      cmocka_unit_test(test_ctaphid_u2f_version),
       cmocka_unit_test(test_ndef_chained_update_and_streaming_read),
       cmocka_unit_test(test_ctap_config_empty_request_is_legacy_unhandled),
       cmocka_unit_test(test_ctap_config_toggle_always_uv_without_pin),

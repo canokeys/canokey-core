@@ -97,7 +97,7 @@ typedef struct {
 #ifndef CTAPHID_STREAM_THRESHOLD
 #define CTAPHID_STREAM_THRESHOLD 192
 #endif
-#define MAX_CTAP_BUFSIZE PKE_BUFFER_SIZE
+#define MAX_CTAP_BUFSIZE CTAP_MAX_REQUEST_SIZE
 #define CTAPHID_INLINE_BUFSIZE CTAPHID_STREAM_THRESHOLD
 _Static_assert(CTAPHID_INLINE_BUFSIZE >= CTAPHID_STREAM_THRESHOLD,
                "inline response buffer must hold every non-streamed response");

@@ -4,6 +4,7 @@
 #include "ctap-internal.h"
 #include "ctap-parser.h"
 #include "secret.h"
+#include "u2f.h"
 #include <apdu.h>
 #include <applet-scratch.h>
 #include <block-cipher.h>
@@ -320,10 +321,13 @@ static uint32_t ctap_capacity_remaining_new_credentials(void) {
   ++capacity_compute_count;
 #endif
   const int free_bytes = get_fs_free_bytes();
-  if (!dc_ok || free_bytes < 0) return reusable; // Do not cache a failed computation.
+  if (!dc_ok) return 0;
+  const uint32_t available_slots = MAX_DISCOVERABLE_CREDENTIALS - MIN(attr.numbers, MAX_DISCOVERABLE_CREDENTIALS);
+  if (free_bytes < 0) return MIN(reusable, available_slots); // Retry failed free-space estimates.
   uint32_t capacity = reusable;
   if (free_bytes > CTAP_FS_RESERVE_BYTES)
     capacity += (uint32_t)(((size_t)free_bytes - CTAP_FS_RESERVE_BYTES) / ctap_dc_write_cost());
+  capacity = MIN(capacity, available_slots);
   capacity_cache.value = capacity;
   capacity_cache.generation = generation;
   capacity_cache.valid = true;
@@ -538,7 +542,7 @@ static uint8_t ctap_config_get_min_pin_length(void) {
   return cfg.min_pin_length;
 }
 
-static bool ctap_config_always_uv_enabled(void) {
+bool ctap_config_always_uv_enabled(void) {
   CTAP_persistent_config cfg;
   if (ctap_config_load(&cfg) < 0) return false;
   return cfg.always_uv != 0;
@@ -1424,7 +1428,9 @@ static uint8_t ctap_store_discoverable_credential(const CTAP_make_credential *mc
   dc->deleted = false;
 
   CTAP_dc_general_attr attr;
-  if (read_attr(DC_FILE, DC_GENERAL_ATTR, &attr, sizeof(attr)) < 0) return CTAP2_ERR_UNHANDLED_REQUEST;
+  if (read_attr(DC_FILE, DC_GENERAL_ATTR, &attr, sizeof(attr)) != sizeof(attr))
+    return CTAP2_ERR_UNHANDLED_REQUEST;
+  if (new_credential && attr.numbers >= MAX_DISCOVERABLE_CREDENTIALS) return CTAP2_ERR_KEY_STORE_FULL;
   if (new_credential) {
     attr.pending_op = CTAP_DC_PENDING_ADD;
     attr.pending_index = pos;
@@ -2424,7 +2430,8 @@ static int ctap_prepare_get_info_stream(CTAPHID_TxSource *source) {
       ctap_const_stream_add_mem(
           state, cfg.force_pin_change ? cbor_gi_prefix_before_versions_force : cbor_gi_prefix_before_versions,
           sizeof(cbor_gi_prefix_before_versions)) != 0 ||
-      ctap_const_stream_add_mem(state, cbor_gi_versions, sizeof(cbor_gi_versions)) != 0 ||
+      ctap_const_stream_add_mem(state, always_uv ? cbor_gi_versions : cbor_gi_versions_with_u2f,
+                                always_uv ? sizeof(cbor_gi_versions) : sizeof(cbor_gi_versions_with_u2f)) != 0 ||
       ctap_const_stream_add_mem(state, cbor_gi_after_versions_before_always_uv,
                                 sizeof(cbor_gi_after_versions_before_always_uv)) != 0 ||
       cbor_put_bool_inline(state, always_uv) != 0 ||
@@ -3831,7 +3838,16 @@ int ctap_process_apdu_source_with_src(const CAPDU *capdu, const ctap_req_src_t *
     EXCEPT(SW_UNABLE_TO_PROCESS);
   }
   SW = SW_NO_ERROR;
-  if (CLA == 0x80) {
+  if (CLA == 0x00) {
+    // Native U2F requests always fit inline. Complete the request lease before
+    // signing, which can overwrite PKE scratch.
+    ctap_req_lifetime_end();
+    if (req_src->read == ctap_mem_req_read) {
+      ret = u2f_process_apdu(capdu, rapdu, ctap_config_always_uv_enabled());
+    } else {
+      SW = SW_INS_NOT_SUPPORTED;
+    }
+  } else if (CLA == 0x80 && src != CTAP_SRC_HID) {
     if (INS == CTAP_INS_MSG) {
       ret = ctap_process_apdu_cbor_message(DATA, LC, rapdu);
     } else {
@@ -3840,7 +3856,7 @@ int ctap_process_apdu_source_with_src(const CAPDU *capdu, const ctap_req_src_t *
       EXCEPT(SW_INS_NOT_SUPPORTED);
     }
   } else {
-    SW = CLA == 0x00 ? SW_INS_NOT_SUPPORTED : SW_CLA_NOT_SUPPORTED;
+    SW = SW_CLA_NOT_SUPPORTED;
   }
 
   current_cmd_src = CTAP_SRC_NONE;

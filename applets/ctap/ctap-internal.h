@@ -275,6 +275,8 @@
    sizeof("hmac-secret-mc") + 2 + MAX_HMAC_SECRET_OUTPUT_IN_AUTH + sizeof("minPinLength") + 2 +                     \
    sizeof("thirdPartyPayment") + 1)
 #define MAX_CREDENTIAL_COUNT_IN_LIST  16
+#define CREDENTIAL_ID_SIZE            70
+#define MAX_DISCOVERABLE_CREDENTIALS  64
 #define MAX_CRED_BLOB_LENGTH          32
 #define LARGE_BLOB_KEY_SIZE           32
 #define LARGE_BLOB_SIZE_LIMIT         4096
@@ -306,6 +308,10 @@ typedef struct {
   uint8_t rp_id_hash[SHA256_DIGEST_LENGTH];
   int32_t alg_type;
 } __packed credential_id;
+
+bool ctap_config_always_uv_enabled(void);
+
+_Static_assert(sizeof(credential_id) == CREDENTIAL_ID_SIZE, "credential ID size must match GetInfo");
 
 typedef struct {
   credential_id credential_id;

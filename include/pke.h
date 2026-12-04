@@ -11,6 +11,7 @@
 #endif
 
 #define PKE_BUFFER_SIZE (sizeof(ck_key_t))
+_Static_assert(PKE_BUFFER_SIZE >= CTAP_MAX_REQUEST_SIZE, "PKE staging must hold a complete CTAP request");
 
 enum {
   PKE_BUFFER_OWNER_NONE,

@@ -519,7 +519,7 @@ static void process_apdu_impl(CAPDU *capdu, RAPDU *rapdu, apdu_transport_t trans
     return;
   case APPLET_FIDO:
     if (selecting) {
-      ctap_apdu_select(&rapdu_chaining.rapdu);
+      ctap_apdu_select(&rapdu_chaining.rapdu, transport);
     } else {
       if (!apdu_fido_selected()) {
         disabled_applet_response(rapdu);

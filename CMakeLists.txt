@@ -8,7 +8,8 @@ option(ENABLE_FUZZING "Build the AFL++ harness with GNU GCC" OFF)
 option(ENABLE_APDU_REPLAY "Build the differential-fuzz APDU replay tool (card semantics, without the FUZZ gates)" OFF)
 option(ENABLE_DEBUG_OUTPUT "Print debug messages" ON)
 option(ENABLE_BYPASS_USER_PRESENCE "Skip all user-presence tests (USE AT YOUR OWN RISK)" OFF)
-option(CTAP_RESTRICT_ALGORITHMS "Restrict FIDO credential algorithms to ES256 and Ed25519" OFF)
+# The certification firmware fixes the FIDO credential policy for every build.
+set(CTAP_RESTRICT_ALGORITHMS ON)
 option(VIRTCARD "Virt Card" OFF)
 
 set(CMAKE_C_STANDARD 11)
@@ -108,7 +109,6 @@ add_custom_command(
             ${CMAKE_CURRENT_SOURCE_DIR}/applets/ctap/cose-key.h
             ${CANOKEY_RELEASE_VERSION_HEADER}
         --restrict-algorithms $<BOOL:${CTAP_RESTRICT_ALGORITHMS}>
-        --credential-id-size 70
         --output ${CMAKE_CURRENT_BINARY_DIR}/ctap_get_info_cbor.inc
     DEPENDS
         ${CMAKE_CURRENT_SOURCE_DIR}/scripts/gen_ctap_get_info.py

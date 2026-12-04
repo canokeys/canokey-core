@@ -30,7 +30,7 @@ void ctap_schedule_runtime_reset(void);
 void ctap_apdu_init(void);
 bool ctap_apdu_chain_pending(void);
 bool ctap_apdu_matches_aid(const uint8_t *aid, uint16_t len, apdu_transport_t transport);
-void ctap_apdu_select(RAPDU *rapdu);
+void ctap_apdu_select(RAPDU *rapdu, apdu_transport_t transport);
 // Returns true for a prepared reply subject to Le and GET RESPONSE. Otherwise, rapdu holds the immediate response.
 bool ctap_apdu_process(CAPDU *capdu, RAPDU *rapdu, RAPDU *reply, apdu_transport_t transport,
                        const apdu_request_source_t *source);

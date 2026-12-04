@@ -87,9 +87,11 @@ static void CTAPHID_MarkCancelPending(uint32_t cid) {
 }
 
 static int CTAPHID_PKESourceRead(void *ctx, uint8_t *out, size_t max_len, size_t *written);
+static int CTAPHID_APDUResponseRead(void *ctx, uint8_t *out, size_t max_len, size_t *written);
 static void CTAPHID_SendErrorResponse(uint32_t cid, uint8_t code);
 static uint8_t CTAPHID_SendCancelResponseIfNeeded(void);
 static void CTAPHID_Execute_Init(void);
+static void CTAPHID_Execute_Msg(void);
 static void CTAPHID_Execute_Cbor(void);
 
 static void CTAPHID_ReleasePKERequestStorage(void *ctx) {
@@ -175,16 +177,22 @@ static uint8_t CTAPHID_DispatchComplete(uint8_t wait_for_user) {
   channel.executing = 1;
   channel.expire = UINT32_MAX;
   const uint8_t cmd = channel.cmd;
-  if (cmd == CTAPHID_CBOR && !device_config_is_webauthn_enabled()) {
+  if ((cmd == CTAPHID_MSG || cmd == CTAPHID_CBOR) && !device_config_is_webauthn_enabled()) {
     CTAPHID_SendErrorResponse(channel.cid, ERR_INVALID_CMD);
     goto dispatch_done;
   }
-  if (wait_for_user && (cmd == CTAPHID_CBOR || cmd == CTAPHID_INIT || cmd == CTAPHID_PING)) {
+  if (wait_for_user && (cmd == CTAPHID_MSG || cmd == CTAPHID_CBOR || cmd == CTAPHID_INIT || cmd == CTAPHID_PING)) {
     CTAPHID_SendErrorResponse(channel.cid, ERR_CHANNEL_BUSY);
     goto dispatch_done;
   }
 
   switch (cmd) {
+  case CTAPHID_MSG:
+    if (channel.bcnt_total < 4)
+      CTAPHID_SendErrorResponse(channel.cid, ERR_INVALID_LEN);
+    else
+      CTAPHID_Execute_Msg();
+    break;
   case CTAPHID_CBOR:
     if (channel.bcnt_total == 0)
       CTAPHID_SendErrorResponse(channel.cid, ERR_INVALID_LEN);
@@ -313,6 +321,21 @@ static int CTAPHID_CloseRejectedSource(const CTAPHID_TxSource *source) {
   return -1;
 }
 
+static int CTAPHID_APDUResponseRead(void *ctx, uint8_t *out, size_t max_len, size_t *written) {
+  const APDU_RESPONSE_SOURCE_VIEW *source = (const APDU_RESPONSE_SOURCE_VIEW *)ctx;
+  const size_t stream_offset = tx_stream.offset;
+  const size_t remaining = source->total_len - source->offset;
+  size_t copied = stream_offset < remaining ? MIN(remaining - stream_offset, max_len) : 0;
+  if (copied != 0) {
+    const int ret = source->read(source->ctx, source->offset + (uint32_t)stream_offset, out, (uint16_t)copied);
+    if (ret < 0 || (size_t)ret != copied) return -1;
+  }
+  if (stream_offset + copied == remaining && copied < max_len) out[copied++] = HI(source->sw);
+  if (copied < max_len) out[copied++] = LO(source->sw);
+  *written = copied;
+  return copied == max_len ? 0 : -1;
+}
+
 static int CTAPHID_MemSourceRead(void *ctx, uint8_t *out, size_t max_len, size_t *written) {
   CTAPHID_MemSource *source = (CTAPHID_MemSource *)ctx;
   size_t copied = MIN(tx_stream.len - tx_stream.offset, max_len);
@@ -334,6 +357,11 @@ void CTAPHID_ReleaseSharedBuffer(void) { release_apdu_buffer(BUFFER_OWNER_CTAPHI
 void CTAPHID_CloseSharedBufferSource(void *ctx) {
   (void)ctx;
   CTAPHID_ReleaseSharedBuffer();
+}
+
+static void CTAPHID_CloseAPDUResponse(void *ctx) {
+  apdu_response_source_clear();
+  CTAPHID_CloseSharedBufferSource(ctx);
 }
 
 static int CTAPHID_TxFillFrame(void) {
@@ -572,8 +600,52 @@ static void CTAPHID_Execute_Init(void) {
   resp->versionMajor = CANOKEY_CTAPHID_DEVICE_VERSION_0;                      // Major version number
   resp->versionMinor = CANOKEY_CTAPHID_DEVICE_VERSION_1;                      // Minor version number
   resp->versionBuild = CANOKEY_CTAPHID_DEVICE_VERSION_2;                      // Build version number
-  resp->capFlags = CAPABILITY_CBOR | CAPABILITY_NMSG;
+  resp->capFlags = CAPABILITY_CBOR;            // Capabilities flags
   CTAPHID_SendResponseAuto(channel.cid, channel.cmd, (uint8_t *)resp, sizeof(CTAPHID_INIT_RESP));
+}
+
+static void CTAPHID_Execute_Msg(void) {
+  if (acquire_apdu_interface(DEVICE_APPLET_SESSION_CTAPHID, BUFFER_OWNER_CTAPHID) != 0) {
+    CTAPHID_SendErrorResponse(channel.cid, ERR_CHANNEL_BUSY);
+    return;
+  }
+  CAPDU command = {.data = shared_io_buffer};
+  CAPDU *capdu = &command;
+  RAPDU response = {.data = shared_io_buffer};
+  RAPDU *rapdu = &response;
+  if (build_capdu(capdu, channel.data, channel.bcnt_total) != 0) {
+    release_apdu_interface(DEVICE_APPLET_SESSION_CTAPHID, BUFFER_OWNER_CTAPHID);
+    CTAPHID_SendErrorResponse(channel.cid, ERR_INVALID_LEN);
+    return;
+  }
+  if (LE == 0) LE = 0x10000;
+  ctap_process_apdu_with_src(capdu, rapdu, CTAP_SRC_HID);
+  const APDU_RESPONSE_SOURCE_VIEW *apdu_source = apdu_response_source_view();
+  if (apdu_source && apdu_source->total_len - apdu_source->offset <= capdu->le) {
+    CTAPHID_TxSource source = {
+        .total_len = apdu_source->total_len - apdu_source->offset + 2,
+        .read = CTAPHID_APDUResponseRead,
+        .close = CTAPHID_CloseAPDUResponse,
+        .ctx = (void *)apdu_source,
+    };
+    const int send_ret = CTAPHID_SendStreamSource(channel.cid, channel.cmd, &source);
+    if (send_ret != 0) {
+      device_applet_session_release(DEVICE_APPLET_SESSION_CTAPHID);
+      CTAPHID_SendErrorResponse(channel.cid, ERR_OTHER);
+      return;
+    }
+    return;
+  }
+  if (apdu_source || LL > LE) {
+    apdu_response_source_clear();
+    LL = 0;
+    SW = SW_WRONG_LENGTH;
+  }
+  shared_io_buffer[LL] = HI(SW);
+  shared_io_buffer[LL + 1] = LO(SW);
+  const int send_ret = CTAPHID_SendResponse(channel.cid, channel.cmd, shared_io_buffer, LL + 2);
+  release_apdu_interface(DEVICE_APPLET_SESSION_CTAPHID, BUFFER_OWNER_CTAPHID);
+  if (send_ret != 0) CTAPHID_SendErrorResponse(channel.cid, ERR_OTHER);
 }
 
 static void CTAPHID_Execute_Cbor(void) {
@@ -691,8 +763,11 @@ uint8_t CTAPHID_Loop(uint8_t wait_for_user) {
         goto sequence_error;
       }
       channel.bcnt_total = (uint16_t)MSG_LEN(*rx_frame);
-      if (channel.bcnt_total > MAX_CTAP_BUFSIZE) {
-        DBG_MSG("bcnt_total=%hu exceeds MAX_CTAP_BUFSIZE\n", channel.bcnt_total);
+      size_t request_limit = PKE_BUFFER_SIZE;
+      if (rx_frame->init.cmd == CTAPHID_CBOR) request_limit = CTAP_MAX_REQUEST_SIZE;
+      if (rx_frame->init.cmd == CTAPHID_MSG) request_limit = sizeof(channel.data);
+      if (channel.bcnt_total > request_limit) {
+        DBG_MSG("bcnt_total=%hu exceeds command limit\n", channel.bcnt_total);
         CTAPHID_SendErrorResponse(rx_frame->cid, ERR_INVALID_LEN);
         goto consume_frame;
       }

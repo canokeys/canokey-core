@@ -132,8 +132,9 @@ def build_segments(c, restrict_algorithms=False):
 
     segments["cbor_gi_prefix_before_versions"] = encode_map_header(21) + encode_uint(c['GI_RESP_VERSIONS'])
     segments["cbor_gi_prefix_before_versions_force"] = encode_map_header(22) + encode_uint(c['GI_RESP_VERSIONS'])
-    segments["cbor_gi_versions"] = (encode_array_header(3) +
-                                    encode_text("FIDO_2_0") + encode_text("FIDO_2_1") + encode_text("FIDO_2_3"))
+    fido2_versions = b"".join(encode_text(version) for version in ("FIDO_2_0", "FIDO_2_1", "FIDO_2_3"))
+    segments["cbor_gi_versions"] = encode_array_header(3) + fido2_versions
+    segments["cbor_gi_versions_with_u2f"] = encode_array_header(4) + encode_text("U2F_V2") + fido2_versions
 
     after_versions = bytearray()
     after_versions += encode_uint(c['GI_RESP_EXTENSIONS'])
@@ -291,7 +292,6 @@ def write_array(f, name, data):
 def main():
     parser = argparse.ArgumentParser(description="Generate const CBOR segments for CTAP GetInfo")
     parser.add_argument("--headers", nargs="+", required=True)
-    parser.add_argument("--credential-id-size", type=int, required=True)
     parser.add_argument("--restrict-algorithms", type=int, choices=(0, 1), default=0)
     parser.add_argument("--output", required=True)
     args = parser.parse_args()
@@ -320,6 +320,7 @@ def main():
         'GI_RESP_MAX_PIN_LENGTH': None,
         'GI_RESP_AUTHENTICATOR_CONFIG_COMMANDS': None,
         'MAX_CREDENTIAL_COUNT_IN_LIST': None,
+        'CREDENTIAL_ID_SIZE': None,
         'LARGE_BLOB_SIZE_LIMIT': None,
         'MAX_CRED_BLOB_LENGTH': None,
         'CTAP_MAX_RPIDS_FOR_SET_MIN_PIN_LENGTH': None,
@@ -333,7 +334,6 @@ def main():
         'CONFIG_CMD_ENABLE_LONG_TOUCH_FOR_RESET': None,
     }
     consts = parse_defines(args.headers, needed)
-    consts['CREDENTIAL_ID_SIZE'] = args.credential_id_size
 
     segments = build_segments(consts, bool(args.restrict_algorithms))
     with open(args.output, 'w') as f:

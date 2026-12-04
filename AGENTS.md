@@ -8,7 +8,7 @@
 
 `canokey-core` is a platform-independent C11 library implementing an open-source security key. It supports:
 
-- **FIDO2** (CTAP2, ES384, Ed25519, HMAC-secret, ML-DSA-65)
+- **FIDO** (CTAP2, U2F, ES256, Ed25519, HMAC-secret)
 - **OpenPGP Card V3.4** (RSA 2048/3072/4096, ECDSA, Ed25519, X25519)
 - **PIV** (NIST SP 800-73-4 plus CanoKey extensions: RSA-2048/3072/4096,
   P-256/P-384/P-521, secp256k1, SM2, Ed25519, X25519, ML-DSA-65, and
@@ -95,7 +95,6 @@ CMake 3.16+, C11. The library target is `canokey-core`.
 | `ENABLE_TESTS` | OFF | Build CMocka unit tests + virt-card |
 | `ENABLE_FUZZING` | OFF | Build AFL++ harness |
 | `ENABLE_APDU_REPLAY` | OFF | Build the host differential APDU replay tool |
-| `CTAP_RESTRICT_ALGORITHMS` | OFF | FIDO GetInfo/registration/assertion allow only ES256 and Ed25519; existing other credentials remain manageable but cannot authenticate |
 | `VIRTCARD` | OFF | Build only the virtual-card targets |
 
 ### Running unit tests

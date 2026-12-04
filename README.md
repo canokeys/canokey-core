@@ -9,7 +9,7 @@
 
 Core implementations of an open-source security key, supporting:
 
-* FIDO2 with ES256, ES384, Ed25519 and HMAC-secret
+* FIDO2 with ES256, Ed25519 and HMAC-secret, plus U2F over USB HID and NFC
 * OpenPGP Card V3.4, [Supported Algorithm List](https://docs.canokeys.org/userguide/openpgp/#supported-algorithm)
 * PIV (NIST SP 800-73-4 plus CanoKey RSA, EC, Ed/X25519, SM2, and PQC
   algorithm extensions)

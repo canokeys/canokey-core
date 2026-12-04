@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "ctap-errors.h"
+#include "ctap-internal.h"
+#include "u2f.h"
 #include <ctap.h>
 #include <device.h>
 #include <pke.h>
@@ -23,8 +25,12 @@ bool ctap_apdu_matches_aid(const uint8_t *aid, uint16_t len, apdu_transport_t tr
   return len == sizeof(FIDO_AID) && memcmp(aid, FIDO_AID, len) == 0;
 }
 
-void ctap_apdu_select(RAPDU *rapdu) {
-  // CTAP 2.2 §11.3.3 specifies this version for CTAP2-only authenticators.
+void ctap_apdu_select(RAPDU *rapdu, apdu_transport_t transport) {
+  if (transport == APDU_TRANSPORT_NFC && !ctap_config_always_uv_enabled()) {
+    u2f_select(rapdu);
+    return;
+  }
+  // Retain the CTAP2 version marker for the private USB management AID.
   static const uint8_t version[] = "FIDO_2_0";
   memcpy(rapdu->data, version, sizeof(version) - 1);
   rapdu->len = sizeof(version) - 1;
@@ -157,6 +163,12 @@ bool ctap_apdu_process(CAPDU *capdu, RAPDU *rapdu, RAPDU *reply, apdu_transport_
       return false;
     }
     capdu = &fido_capdu_chaining.capdu;
+  }
+
+  if (CLA == 0x00 && transport != APDU_TRANSPORT_NFC) {
+    LL = 0;
+    SW = SW_INS_NOT_SUPPORTED;
+    return false;
   }
 
   const apdu_request_source_t chained_source = {

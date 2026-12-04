@@ -196,8 +196,8 @@ static void nfc_test_fixture(bool le) {
   uint8_t select[] = {0, 0xA4, 4, 0, 8, 0xA0, 0, 0, 6, 0x47, 0x2F, 0, 1, 0};
   uint8_t response[32];
   size_t n = nfc_test_exchange(select, le ? 14 : 13, 4, response, sizeof(response));
-  assert_int_equal(n, 10);
-  assert_memory_equal(response, "FIDO_2_0\x90\x00", 10);
+  assert_int_equal(n, 8);
+  assert_memory_equal(response, "U2F_V2\x90\x00", 8);
 }
 
 static void test_nfc_recovery_irq_mask(void **unused) {
@@ -584,8 +584,8 @@ static void test_nfc_coalesced_activation(void **unused) {
     nfc_test_handler();
     nfc_test_loop();
     if (state == 9 || state == 10) {
-      assert_int_equal(nfc_test_tx_len, 11);
-      assert_memory_equal(nfc_test_tx + 1, "FIDO_2_0\x90\x00", 10);
+      assert_int_equal(nfc_test_tx_len, 9);
+      assert_memory_equal(nfc_test_tx + 1, "U2F_V2\x90\x00", 8);
     } else {
       assert_int_equal(nfc_test_tx_len, 0);
       assert_int_equal(next_state, TO_RECEIVE);
@@ -604,16 +604,59 @@ static void test_nfc_coalesced_activation(void **unused) {
   device_applet_session_clear();
 }
 
+static void test_nfc_u2f_registration_and_authentication(void **unused) {
+  (void)unused;
+  nfc_test_fixture(true);
+  const uint8_t key[PRI_KEY_SIZE] = {1};
+  const uint8_t cert[] = {0x30, 0x03, 0x02, 0x01, 0x01};
+  assert_int_equal(write_attr(CTAP_CERT_FILE, KEY_ATTR, key, sizeof(key)), 0);
+  assert_int_equal(write_file(CTAP_CERT_FILE, cert, 0, sizeof(cert), 1), 0);
+  uint8_t body[65 + CREDENTIAL_ID_SIZE] = {0};
+  body[0] = 0x11;  // Challenge
+  body[32] = 0x22; // Application ID
+  uint8_t command[sizeof(body) + 9], response[1536];
+  size_t size = nfc_test_extended(command, body, 64, 0);
+  command[0] = 0x00;
+  command[1] = 0x01;
+  size_t len = nfc_test_exchange(command, size, 13, response, sizeof(response));
+  assert_true(len >= 2);
+  assert_memory_equal(response + len - 2, "\x90\x00", 2);
+  assert_true(len > 67 + CREDENTIAL_ID_SIZE + 2);
+  assert_int_equal(response[0], 0x05);
+  assert_int_equal(response[1], 0x04);
+  assert_int_equal(response[66], CREDENTIAL_ID_SIZE);
+  body[64] = response[66];
+  memcpy(body + 65, response + 67, CREDENTIAL_ID_SIZE);
+
+  size = nfc_test_extended(command, body, sizeof(body), 0);
+  command[0] = 0x00;
+  command[1] = 0x02;
+  command[2] = 0x07; // Check-only
+  len = nfc_test_exchange(command, size, 13, response, sizeof(response));
+  assert_int_equal(len, 2);
+  assert_memory_equal(response, "\x69\x85", 2);
+
+  command[2] = 0x03; // Enforce user presence and sign
+  len = nfc_test_exchange(command, size, 13, response, sizeof(response));
+  assert_true(len > 7);
+  assert_int_equal(response[0], 0x01);
+  assert_int_equal(response[5], 0x30);
+  assert_memory_equal(response + len - 2, "\x90\x00", 2);
+  assert_false(apdu_response_source_active());
+  set_nfc_state(0);
+  device_applet_session_clear();
+}
+
 static void test_nfc_extended_envelope_and_recovery(void **unused) {
   (void)unused;
-  uint8_t body[PKE_BUFFER_SIZE + 1], cmd[PKE_BUFFER_SIZE + 12], out[2048], reference[2048];
+  uint8_t body[CTAP_MAX_REQUEST_SIZE + 1], cmd[CTAP_MAX_REQUEST_SIZE + 12], out[2048], reference[2048];
   memset(body, 0, sizeof(body));
   body[0] = CTAP_GET_INFO;
   size_t reference_len = 0;
   for (unsigned select_le = 0; select_le < 2; ++select_le) {
     nfc_test_fixture(select_le);
     for (unsigned split = 1; split <= 29; ++split) {
-      const size_t lengths[] = {1, 255, 256, 279, 280, 281, 288, 413, PKE_BUFFER_SIZE - 1, PKE_BUFFER_SIZE};
+      const size_t lengths[] = {1, 255, 256, 279, 280, 281, 288, 413, CTAP_MAX_REQUEST_SIZE - 1, CTAP_MAX_REQUEST_SIZE};
       for (size_t i = 0; i < sizeof(lengths) / sizeof(*lengths); ++i) {
         size_t len = nfc_test_extended(cmd, body, lengths[i], 0);
         for (unsigned case3 = 0; case3 < 2; ++case3) {
@@ -1142,8 +1185,8 @@ static void test_nfc_deferred_cancellation(void **unused) {
     assert_memory_equal(out, "\x6A\x82", 2);
     const uint8_t select[] = {0, 0xA4, 4, 0, 8, 0xA0, 0, 0, 6, 0x47, 0x2F, 0, 1, 0};
     n = nfc_test_exchange(select, sizeof(select), 3, out, sizeof(out));
-    assert_int_equal(n, 10);
-    assert_memory_equal(out, "FIDO_2_0\x90\x00", 10);
+    assert_int_equal(n, 8);
+    assert_memory_equal(out, "U2F_V2\x90\x00", 8);
     n = nfc_test_exchange(cmd, len, 7, out, sizeof(out));
     assert_int_equal(out[0], 0);
     assert_memory_equal(out + n - 2, "\x90\x00", 2);
@@ -1157,10 +1200,10 @@ static void test_nfc_deferred_cancellation(void **unused) {
 static void test_nfc_drain_validation_and_control(void **unused) {
   (void)unused;
   nfc_test_fixture(true);
-  uint8_t body[PKE_BUFFER_SIZE + 1] = {CTAP_GET_INFO};
-  uint8_t cmd[PKE_BUFFER_SIZE + 80], out[2048];
+  uint8_t body[CTAP_MAX_REQUEST_SIZE + 1] = {CTAP_GET_INFO};
+  uint8_t cmd[CTAP_MAX_REQUEST_SIZE + 80], out[2048];
   size_t len, n;
-  const size_t lengths[] = {1, 413, PKE_BUFFER_SIZE + 1};
+  const size_t lengths[] = {1, 413, CTAP_MAX_REQUEST_SIZE + 1};
   for (size_t i = 0; i < sizeof(lengths) / sizeof(*lengths); ++i) {
     for (unsigned field = 2; field <= 3; ++field) {
       len = nfc_test_extended(cmd, body, lengths[i], 0);
@@ -1196,7 +1239,7 @@ static void test_nfc_drain_validation_and_control(void **unused) {
   // Extra bytes span several chained I-blocks, including after the expected
   // Le. The transport must drain them all rather than silence the RF field.
   for (unsigned shape = 0; shape < 4; ++shape) {
-    len = nfc_test_extended(cmd, body, shape == 0 ? PKE_BUFFER_SIZE + 1 : 413, 0);
+    len = nfc_test_extended(cmd, body, shape == 0 ? CTAP_MAX_REQUEST_SIZE + 1 : 413, 0);
     if (shape < 2) {
       memset(cmd + len, 0xEE, 60);
       len += 60;
@@ -1215,7 +1258,7 @@ static void test_nfc_drain_validation_and_control(void **unused) {
   static const uint8_t pending[300] = {0};
   stream_ctx = (streaming_source_ctx){.data = pending, .total = sizeof(pending)};
   apdu_response_source_set(sizeof(pending), SW_NO_ERROR, streaming_source_read, streaming_source_close, &stream_ctx);
-  len = nfc_test_extended(cmd, body, PKE_BUFFER_SIZE + 1, 0);
+  len = nfc_test_extended(cmd, body, CTAP_MAX_REQUEST_SIZE + 1, 0);
   n = nfc_test_exchange(cmd, len, 7, out, sizeof(out));
   assert_memory_equal(out, "\x39\x90\x00", n);
   assert_int_equal(stream_ctx.closes, 1);
@@ -1258,7 +1301,7 @@ static void test_nfc_large_blob_stream(void **unused) {
   (void)unused;
   nfc_test_fixture(true);
   uint8_t blob[MAX_FRAGMENT_LENGTH], actual[MAX_FRAGMENT_LENGTH];
-  uint8_t body[PKE_BUFFER_SIZE], cmd[PKE_BUFFER_SIZE + 9], out[PKE_BUFFER_SIZE + 32];
+  uint8_t body[CTAP_MAX_REQUEST_SIZE], cmd[CTAP_MAX_REQUEST_SIZE + 9], out[CTAP_MAX_REQUEST_SIZE + 32];
   for (size_t i = 0; i < sizeof(blob) - 16; ++i) blob[i] = (uint8_t)i;
   uint8_t hash[32];
   sha256_raw(blob, sizeof(blob) - 16, hash);
@@ -1336,7 +1379,7 @@ static void test_nfc_large_blob_stream(void **unused) {
   assert_false(apdu_response_source_active());
   // Short response chaining and both GET RESPONSE classes retain identical
   // content while retries exercise every file-stream refill boundary.
-  uint8_t short_cmd[64], joined[PKE_BUFFER_SIZE + 32];
+  uint8_t short_cmd[64], joined[CTAP_MAX_REQUEST_SIZE + 32];
   memcpy(short_cmd, "\x80\x10\0\0", 4);
   short_cmd[4] = p - body;
   memcpy(short_cmd + 5, body, p - body);
@@ -1362,16 +1405,16 @@ static size_t nfc_test_pad_message(uint8_t *body, uint8_t *p) {
   *p++ = 0x18;
   *p++ = 0x40;
   *p++ = 0x59;
-  size_t padding = PKE_BUFFER_SIZE - (p - body) - 2;
+  size_t padding = CTAP_MAX_REQUEST_SIZE - (p - body) - 2;
   *p++ = HI(padding);
   *p++ = LO(padding);
   memset(p, 0x55, padding);
-  return PKE_BUFFER_SIZE;
+  return CTAP_MAX_REQUEST_SIZE;
 }
 
 static void test_nfc_other_ctap_handlers(void **unused) {
   (void)unused;
-  uint8_t body[PKE_BUFFER_SIZE], cmd[PKE_BUFFER_SIZE + 9], out[2048];
+  uint8_t body[CTAP_MAX_REQUEST_SIZE], cmd[CTAP_MAX_REQUEST_SIZE + 9], out[2048];
   for (unsigned protocol = 1; protocol <= 2; ++protocol) {
     for (unsigned handler = 0; handler < 3; ++handler) {
       nfc_test_fixture(true);
@@ -1459,9 +1502,9 @@ static void test_nfc_other_ctap_handlers(void **unused) {
   memset(body, 0, sizeof(body));
   body[0] = CTAP_GET_INFO;
   for (unsigned extra = 0; extra <= 1; ++extra) {
-    for (size_t off = 0; off < PKE_BUFFER_SIZE + extra;) {
-      size_t count = MIN(255, PKE_BUFFER_SIZE + extra - off);
-      bool last = off + count == PKE_BUFFER_SIZE + extra;
+    for (size_t off = 0; off < CTAP_MAX_REQUEST_SIZE + extra;) {
+      size_t count = MIN(255, CTAP_MAX_REQUEST_SIZE + extra - off);
+      bool last = off + count == CTAP_MAX_REQUEST_SIZE + extra;
       cmd[0] = last ? 0x80 : 0x90;
       cmd[1] = CTAP_INS_MSG;
       cmd[2] = cmd[3] = 0;
