@@ -498,7 +498,7 @@ fn mode_pin_requires_full_high_window_and_handles_wrap() {
             ..Board::default()
         };
         // SAFETY: The transport fixture serializes this call and owns the fake controller state.
-        assert_eq!(unsafe { detect_nfc() }, low_at.is_none());
+        assert_eq!(unsafe { detect_nfc(false) }, low_at.is_none());
     }
     *board() = Board {
         scenario: 7,
@@ -506,6 +506,42 @@ fn mode_pin_requires_full_high_window_and_handles_wrap() {
         ..Board::default()
     };
     // SAFETY: The transport fixture serializes this call and owns the fake controller state.
-    assert!(unsafe { detect_nfc() });
+    assert!(unsafe { detect_nfc(false) });
     assert!(board().pin_reads >= 10);
+}
+
+#[cfg(all(
+    feature = "storage",
+    feature = "nfc",
+    feature = "usb-hid",
+    feature = "usb-keyboard",
+    feature = "usb-webusb"
+))]
+#[test]
+fn device_samples_mode_once_and_keeps_it_until_reset() {
+    let _guard = crate::TRANSPORT_TEST_LOCK.lock().unwrap();
+    for scenario in [1, 7, 10, 11] {
+        let mut flags = config::DEFAULT_FLAGS | config::INITIALIZED;
+        if scenario == 7 {
+            flags &= !config::NFC;
+        }
+        *board() = Board {
+            scenario,
+            flags,
+            ..Board::default()
+        };
+        // SAFETY: The transport fixture serializes this call and owns the fake controller state.
+        assert_eq!(
+            unsafe { run_with::<crate::callback_provider::CallbackProvider>(true) },
+            Stop::Iteration
+        );
+        let b = board();
+        let nfc = scenario == 1;
+        assert_eq!(b.tick, 0);
+        assert_eq!(b.pin_reads, usize::from(scenario != 7));
+        assert_eq!(b.active, nfc);
+        assert_eq!(b.nfc_loop, usize::from(nfc));
+        assert_eq!(b.usb_services, usize::from(!nfc));
+        assert_eq!(b.ccid, usize::from(!nfc));
+    }
 }

@@ -86,7 +86,7 @@ unsafe fn blink(on_ms: i32, off_ms: i32) -> ! {
 /// Invoke once from the board main loop with exclusive ownership of startup and the installed Provider.
 pub unsafe fn main<P: FirmwareProvider>() -> ! {
     // SAFETY: The device main loop owns the board startup and executes with its callbacks installed.
-    match unsafe { run_with::<P>() } {
+    match unsafe { run_with::<P>(P::NFC_MODE_AT_BOOT) } {
         // SAFETY: The device main loop owns the board startup and executes with its callbacks installed.
         Stop::Blink(on, off) => unsafe { blink(on, off) },
         #[cfg(feature = "nfc")]
@@ -119,20 +119,28 @@ enum Stop {
 )]
 unsafe fn run() -> Stop {
     // SAFETY: The device main loop owns the board startup and executes with its callbacks installed.
-    unsafe { run_with::<crate::callback_provider::CallbackProvider>() }
+    unsafe { run_with::<crate::callback_provider::CallbackProvider>(false) }
 }
 #[cfg(feature = "nfc")]
-unsafe fn detect_nfc() -> bool {
+unsafe fn detect_nfc(mode_at_boot: bool) -> bool {
     // SAFETY: The device main loop owns the board startup and executes with its callbacks installed.
     unsafe {
-        SETTINGS & config::NFC != 0
-            && canokey_transport::mode::detect_contactless(
+        if SETTINGS & config::NFC == 0 {
+            return false;
+        }
+        if mode_at_boot {
+            ck_board_mode_pin() != 0
+        } else {
+            canokey_transport::mode::detect_contactless(
                 || hal::ck_platform_now(),
                 || ck_board_mode_pin() != 0,
             )
+        }
     }
 }
-unsafe fn run_with<P: FirmwareProvider>() -> Stop {
+unsafe fn run_with<P: FirmwareProvider>(mode_at_boot: bool) -> Stop {
+    #[cfg(not(feature = "nfc"))]
+    let _ = mode_at_boot;
     // SAFETY: The device main loop owns the board startup and executes with its callbacks installed.
     unsafe {
         ck_board_prepare();
@@ -143,7 +151,7 @@ unsafe fn run_with<P: FirmwareProvider>() -> Stop {
         #[cfg(feature = "nfc")]
         let nfc_mode = {
             SETTINGS = flags;
-            readable && detect_nfc()
+            readable && detect_nfc(mode_at_boot)
         };
         #[cfg(not(feature = "nfc"))]
         let nfc_mode = false;
@@ -198,7 +206,7 @@ unsafe fn run_with<P: FirmwareProvider>() -> Stop {
             #[cfg_attr(test, allow(clippy::never_loop))]
             loop {
                 transport::nfc::poll::<P>();
-                if ck_board_mode_pin() == 0 {
+                if !mode_at_boot && ck_board_mode_pin() == 0 {
                     return Stop::Reset;
                 }
                 ck_board_stack_report();
@@ -209,7 +217,7 @@ unsafe fn run_with<P: FirmwareProvider>() -> Stop {
         transport::usb::init();
         while ck_board_usb_ready() == 0 {
             #[cfg(feature = "nfc")]
-            if detect_nfc() {
+            if !mode_at_boot && detect_nfc(false) {
                 return Stop::Reset;
             }
             service_usb::<P>();
@@ -225,7 +233,7 @@ unsafe fn run_with<P: FirmwareProvider>() -> Stop {
         #[cfg_attr(test, allow(clippy::never_loop))]
         loop {
             #[cfg(feature = "nfc")]
-            if detect_nfc() {
+            if !mode_at_boot && detect_nfc(false) {
                 return Stop::Reset;
             }
             #[cfg(feature = "ctap")]

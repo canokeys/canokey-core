@@ -96,6 +96,9 @@ pub trait Provider {
 /// Firmware main-loop capabilities; presence sampling must never enter Core.
 #[cfg(feature = "device-runtime")]
 pub trait FirmwareProvider: Provider {
+    /// Sample the mode pin once and keep the selected transport until reset.
+    const NFC_MODE_AT_BOOT: bool = false;
+
     ///
     /// # Safety
     /// Call before application service starts and with exclusive access to the installed storage.

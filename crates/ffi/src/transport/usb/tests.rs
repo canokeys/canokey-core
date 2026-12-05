@@ -281,7 +281,7 @@ fn usb_controller_control_endpoints_mailboxes_and_reset() {
         );
         setup(0x80, GET_DESCRIPTOR, CONFIGURATION_DESCRIPTOR, 0, 9);
         assert_eq!(read_control(&mut bytes), 9);
-        let product = option_env!("CANOKEY_USB_PRODUCT").unwrap_or("CanoKey Rust Core");
+        let product = option_env!("CANOKEY_USB_PRODUCT").unwrap_or("CanoKey Dev");
         for (index, text) in [
             (STRING_MANUFACTURER, "ACentauri"),
             (STRING_PRODUCT, product),
