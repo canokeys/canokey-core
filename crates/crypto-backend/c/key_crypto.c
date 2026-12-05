@@ -5,14 +5,13 @@
 #include "platform_callbacks.h"
 #include <ecc.h>
 #include <rsa.h>
-/* Native IDs used at the Rust adapter boundary. */
-_Static_assert(ED448 == CK_NATIVE_ED448 && X448 == CK_NATIVE_X448, "Curve448 native selectors");
-
 #include <sha.h>
 #include <sm3.h>
 #include <memzero.h>
 #include <stddef.h>
 #include <string.h>
+
+_Static_assert(ED448 == CK_ALG_ED448 && X448 == CK_ALG_X448, "Curve448 key type ABI");
 enum {
   ECC_SCRATCH_OFFSET = (sizeof(ecc_key_t) + sizeof(uint32_t) - 1) & ~(sizeof(uint32_t) - 1),
   ECC_SCRATCH_BYTES = CK_KEY_BYTES - ECC_SCRATCH_OFFSET,

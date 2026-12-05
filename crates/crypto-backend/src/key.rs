@@ -46,25 +46,17 @@ pub(super) fn operate(
     input: &[u8],
     out: &mut [u8],
 ) -> Result<usize, CryptoError> {
-    // Stored Core IDs 14/15 predate the library integration. The native enum
-    // reserves 15..18 for symmetric keys. Translate only at this boundary.
-    let native = match algorithm {
-        alg::ED448 if cfg!(any(feature = "ctap", feature = "piv", feature = "openpgp")) => {
-            curve448::NATIVE_ED448
+    if algorithm <= alg::SM2 {
+        if out.len() < RSA_OUTPUT_BYTES && !matches!(op, EcSign | EcSignSha384) {
+            return Err(CryptoError::Failure);
         }
-        alg::X448 if cfg!(any(feature = "piv", feature = "openpgp")) => curve448::NATIVE_X448,
-        a if a <= alg::SM2 => a,
-        _ => return Err(CryptoError::Failure),
-    };
-    if algorithm <= alg::SM2 && out.len() < RSA_OUTPUT_BYTES && !matches!(op, EcSign | EcSignSha384)
-    {
-        return Err(CryptoError::Failure);
-    }
-    if algorithm >= alg::ED448 {
-        let width = if algorithm == alg::ED448 {
-            curve448::ED448_BYTES
-        } else {
-            curve448::X448_BYTES
+    } else {
+        let width = match algorithm {
+            alg::ED448 if cfg!(any(feature = "ctap", feature = "piv", feature = "openpgp")) => {
+                curve448::ED448_BYTES
+            }
+            alg::X448 if cfg!(any(feature = "piv", feature = "openpgp")) => curve448::X448_BYTES,
+            _ => return Err(CryptoError::Failure),
         };
         if matches!(op, Public | Agree) && out.len() < width {
             return Err(CryptoError::Failure);
@@ -91,11 +83,11 @@ pub(super) fn operate(
     // primitive checks the algorithm-specific capacity before writing.
     let n = unsafe {
         match op {
-            Generate => ck_key_ec_generate(native, key),
-            Validate => ck_key_ec_validate(native, key),
-            Public => ck_key_ec_public(native, key, out.as_mut_ptr()),
+            Generate => ck_key_ec_generate(algorithm, key),
+            Validate => ck_key_ec_validate(algorithm, key),
+            Public => ck_key_ec_public(algorithm, key, out.as_mut_ptr()),
             EcSign => ck_key_ec_sign(
-                native,
+                algorithm,
                 key,
                 input.as_ptr(),
                 input.len(),
@@ -110,7 +102,7 @@ pub(super) fn operate(
                 out.as_mut_ptr(),
                 out.len(),
             ),
-            Agree => ck_key_ec_agree(native, key, input.as_ptr(), input.len(), out.as_mut_ptr()),
+            Agree => ck_key_ec_agree(algorithm, key, input.as_ptr(), input.len(), out.as_mut_ptr()),
             #[cfg(any(feature = "ctap", feature = "piv"))]
             Sm2MessageDigest if algorithm == alg::SM2 => ck_sm2_message_digest(
                 key.bytes.as_mut_ptr(),

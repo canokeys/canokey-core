@@ -222,9 +222,6 @@ pub mod sm2_packet {
 
 /// Raw point, private key and signature encodings from RFC 7748 and RFC 8032.
 pub mod curve448 {
-    // canokey-crypto's key_type_t follows the existing symmetric-key IDs.
-    pub const NATIVE_ED448: u8 = 19;
-    pub const NATIVE_X448: u8 = 20;
     pub const X448_BYTES: usize = 56;
     pub const ED448_BYTES: usize = 57;
     pub const SIGNATURE_BYTES: usize = 2 * ED448_BYTES;
