@@ -3,13 +3,6 @@
 #ifndef _NFC_H_
 #define _NFC_H_
 
-#define NFC_CHIP_FM11NT 1
-#define NFC_CHIP_NA -1
-
-#ifndef NFC_CHIP
-#define NFC_CHIP NFC_CHIP_NA
-#endif
-
 // clang-format off
 #define FM_REG_USER_CFG0     0xFFE0
 #define FM_REG_USER_CFG1     0xFFE1

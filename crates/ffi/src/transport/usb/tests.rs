@@ -8,6 +8,8 @@ const EXTENSION_INTERVAL: u16 = 500;
 const CONTROL_IN_EP: u8 = 0x80;
 const DEVICE_DESCRIPTOR: u16 = 0x0100;
 const CONFIGURATION_DESCRIPTOR: u16 = 0x0200;
+const DESCRIPTOR_STRING: u8 = 0x03;
+const LANGUAGE_EN_US: u16 = 0x0409;
 #[cfg(any(feature = "usb-hid", feature = "usb-keyboard"))]
 const REPORT_DESCRIPTOR: u16 = 0x2200;
 // Empty-AID SELECT, the short APDU used by the WebUSB policy substitute.
@@ -279,10 +281,24 @@ fn usb_controller_control_endpoints_mailboxes_and_reset() {
         );
         setup(0x80, GET_DESCRIPTOR, CONFIGURATION_DESCRIPTOR, 0, 9);
         assert_eq!(read_control(&mut bytes), 9);
-        // String descriptor index 2, US English language ID.
-        setup(0x80, GET_DESCRIPTOR, 0x0302, 0x0409, 255);
-        assert_eq!(read_control(&mut bytes), 36);
-        assert_eq!(bytes[1], 3);
+        let product = option_env!("CANOKEY_USB_PRODUCT").unwrap_or("CanoKey Rust Core");
+        for (index, text) in [
+            (STRING_MANUFACTURER, "ACentauri"),
+            (STRING_PRODUCT, product),
+        ] {
+            let value = u16::from_be_bytes([DESCRIPTOR_STRING, index]);
+            setup(DEVICE_IN, GET_DESCRIPTOR, value, LANGUAGE_EN_US, 255);
+            let len = read_control(&mut bytes);
+            assert_eq!(len, 2 + 2 * text.encode_utf16().count());
+            assert_eq!(usize::from(bytes[0]), len);
+            assert_eq!(bytes[1], DESCRIPTOR_STRING);
+            assert!(
+                bytes[2..len]
+                    .chunks_exact(2)
+                    .map(|unit| u16::from_le_bytes([unit[0], unit[1]]))
+                    .eq(text.encode_utf16())
+            );
+        }
         setup(0x80, GET_DESCRIPTOR, CONFIGURATION_DESCRIPTOR, 0, 255);
         assert_eq!(controller().lengths[0], 16);
         setup(0x80, GET_CONFIGURATION, 0, 0, 1);

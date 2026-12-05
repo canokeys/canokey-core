@@ -122,8 +122,9 @@ Validation entrypoints:
 - Rust `--test nfc`: wire, lifecycle, IRQ register and provisioning failure tests.
 - Rust `--test ndef`: file policy and actual Core/registry frame routing.
 - Combined host `core-behavior`: ADMIN NDEF authorization and read-only/reset APDUs.
-- `cmake --preset nfcc` and `cmake --build --preset build-nfcc`:
-  real big-endian target compilation and full-feature capacity check.
+- Build both full-feature big-endian targets from the CIU checkout to verify Flash capacity.
+  Run `cmake --preset canary && cmake --build --preset build-canary` and
+  `cmake --preset falcon && cmake --build --preset build-falcon`.
 
 CIU's full product passes native ownership, capacity and offline boot/recovery
 gates. NFCC physical reader/RF compatibility, instrumented I2C timing, deliberate

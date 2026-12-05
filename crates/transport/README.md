@@ -129,8 +129,8 @@ leaves HID reports for normal polling rather than treating them as competitors.
 
 ## Mode observation
 
-`mode::detect_contactless` observes the raw D+ mode pin continuously for a
-full 10 ms window before USB pull-up or NFC bus preparation. Any low sample
+`mode::detect_contactless` observes the board’s contactless indication continuously for a
+full 10 ms window. Boards sharing D+ sample before enabling the USB pull-up. Any USB sample
 selects USB immediately, including the final sample at the deadline. The
 millisecond clock wraps naturally. Callers provide only clock/pin reads;
 product configuration admission, storage and interface startup remain outside

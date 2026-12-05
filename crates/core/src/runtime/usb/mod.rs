@@ -36,8 +36,11 @@ impl Profile<CONTROL_BUFFER_BYTES> for CanoKey {
     }
     fn string(index: u8, configuration: &Configuration) -> Option<&'static [u8]> {
         match index {
-            STRING_MANUFACTURER => Some(b"canokeys.org"),
-            STRING_PRODUCT => Some(b"CanoKey Rust Core"),
+            STRING_MANUFACTURER => Some(b"ACentauri"),
+            STRING_PRODUCT => Some(match option_env!("CANOKEY_USB_PRODUCT") {
+                Some(product) => product.as_bytes(),
+                None => b"CanoKey Dev",
+            }),
             STRING_WEBUSB if configuration.interfaces().webusb => Some(b"WebUSB"),
             _ => None,
         }

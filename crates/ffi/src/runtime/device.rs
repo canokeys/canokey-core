@@ -34,7 +34,7 @@ use hal::ck_board_stack_report;
 use hal::ck_board_usb_ready;
 use hal::ck_device_delay;
 use hal::ck_platform_led;
-static mut LED_DEFAULT: bool = true;
+static mut SETTINGS: u32 = config::DEFAULT_FLAGS;
 ///
 /// # Safety
 /// Use the serialized device loop with the board LED callback installed.
@@ -45,7 +45,7 @@ pub unsafe fn ck_device_led_idle() {
         if transport::nfc::is_nfc() != 0 {
             return;
         }
-        ck_platform_led(LED_DEFAULT as u8);
+        ck_platform_led(u8::from(SETTINGS & config::LED != 0));
     }
 }
 ///
@@ -54,7 +54,7 @@ pub unsafe fn ck_device_led_idle() {
 pub unsafe fn ck_device_settings(flags: u32) {
     // SAFETY: The serialized device loop owns these board callbacks and settings.
     unsafe {
-        LED_DEFAULT = flags & config::LED != 0;
+        SETTINGS = flags;
         transport::usb::ck_usb_set_landing(u8::from(flags & config::WEBUSB != 0));
         ck_device_led_idle();
     }
@@ -125,10 +125,11 @@ unsafe fn run() -> Stop {
 unsafe fn detect_nfc() -> bool {
     // SAFETY: The device main loop owns the board startup and executes with its callbacks installed.
     unsafe {
-        canokey_transport::mode::detect_contactless(
-            || hal::ck_platform_now(),
-            || ck_board_mode_pin() != 0,
-        )
+        SETTINGS & config::NFC != 0
+            && canokey_transport::mode::detect_contactless(
+                || hal::ck_platform_now(),
+                || ck_board_mode_pin() != 0,
+            )
     }
 }
 unsafe fn run_with<P: FirmwareProvider>() -> Stop {
@@ -140,7 +141,10 @@ unsafe fn run_with<P: FirmwareProvider>() -> Stop {
         #[cfg(any(feature = "storage", feature = "nfc"))]
         let flags = stored_flags.unwrap_or(config::DEFAULT_FLAGS | config::INITIALIZED);
         #[cfg(feature = "nfc")]
-        let nfc_mode = readable && flags & config::NFC != 0 && detect_nfc();
+        let nfc_mode = {
+            SETTINGS = flags;
+            readable && detect_nfc()
+        };
         #[cfg(not(feature = "nfc"))]
         let nfc_mode = false;
         #[cfg(feature = "nfc")]
@@ -186,48 +190,53 @@ unsafe fn run_with<P: FirmwareProvider>() -> Stop {
             // programmed chip EEPROM and starts the provisioned device.
             return Stop::Blink(50, 50);
         }
+        #[cfg(feature = "nfc")]
         if nfc_mode {
-            #[cfg(feature = "nfc")]
-            {
-                transport::nfc::init::<P>();
-                ck_board_nfc_irq_enable();
-            }
-        } else {
-            transport::usb::init();
-            while ck_board_usb_ready() == 0 {
-                service_usb::<P>();
-            }
-            ck_board_clock(CLOCK_USB_OPERATING);
-            for primitive in 0..CRYPTO_CHECK_COUNT {
-                if ck_board_crypto_check(primitive) != 0 {
-                    return Stop::Blink(50, 50);
+            transport::nfc::init::<P>();
+            ck_board_nfc_irq_enable();
+            ck_board_stack_paint();
+            #[cfg_attr(test, allow(clippy::never_loop))]
+            loop {
+                transport::nfc::poll::<P>();
+                if ck_board_mode_pin() == 0 {
+                    return Stop::Reset;
                 }
+                ck_board_stack_report();
+                #[cfg(test)]
+                return Stop::Iteration;
             }
-            ck_device_led_idle();
         }
+        transport::usb::init();
+        while ck_board_usb_ready() == 0 {
+            #[cfg(feature = "nfc")]
+            if detect_nfc() {
+                return Stop::Reset;
+            }
+            service_usb::<P>();
+        }
+        ck_board_clock(CLOCK_USB_OPERATING);
+        for primitive in 0..CRYPTO_CHECK_COUNT {
+            if ck_board_crypto_check(primitive) != 0 {
+                return Stop::Blink(50, 50);
+            }
+        }
+        ck_device_led_idle();
         ck_board_stack_paint();
         #[cfg_attr(test, allow(clippy::never_loop))]
-        // Unit runs stop after one main-loop iteration.
         loop {
-            if nfc_mode {
-                #[cfg(feature = "nfc")]
-                {
-                    transport::nfc::poll::<P>();
-                    if ck_board_mode_pin() == 0 {
-                        return Stop::Reset;
-                    }
-                }
-            } else {
-                #[cfg(feature = "ctap")]
-                P::sample_presence();
-                #[cfg(feature = "usb-hid")]
-                let _ = transport::hid::link::poll::<P>();
-                transport::ccid::poll::<P>();
-                #[cfg(feature = "usb-keyboard")]
-                transport::keyboard::poll_provider::<P>();
-                #[cfg(feature = "usb-webusb")]
-                transport::webusb::poll::<P>();
+            #[cfg(feature = "nfc")]
+            if detect_nfc() {
+                return Stop::Reset;
             }
+            #[cfg(feature = "ctap")]
+            P::sample_presence();
+            #[cfg(feature = "usb-hid")]
+            let _ = transport::hid::link::poll::<P>();
+            transport::ccid::poll::<P>();
+            #[cfg(feature = "usb-keyboard")]
+            transport::keyboard::poll_provider::<P>();
+            #[cfg(feature = "usb-webusb")]
+            transport::webusb::poll::<P>();
             ck_board_stack_report();
             #[cfg(test)]
             return Stop::Iteration;

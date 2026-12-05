@@ -107,6 +107,15 @@ pub(crate) mod hal {
     pub(crate) unsafe fn ck_board_mode_pin() -> u8 {
         let mut b = board();
         b.pin_reads += 1;
+        if b.usb != 0 {
+            assert_ne!(b.flags & config::NFC, 0);
+            return u8::from(match b.scenario {
+                10 => b.clock == CLOCK_USB_STARTUP,
+                11 | 13 | 14 => b.clock == CLOCK_USB_OPERATING,
+                12 => b.tick < 5,
+                _ => false,
+            });
+        }
         if b.low_at.is_some_and(|tick| b.tick >= tick) {
             return 0;
         }
@@ -263,6 +272,16 @@ pub(crate) mod transport {
             assert_eq!(b.checks, 0);
             assert_eq!(b.hid + b.ccid + b.webusb, 0);
             b.usb_services += 1;
+            // Simulate a persisted ADMIN change delivered before the cable is removed.
+            match b.scenario {
+                13 => b.flags &= !config::NFC,
+                14 => b.flags |= config::NFC,
+                _ => return,
+            }
+            let flags = b.flags;
+            drop(b);
+            // SAFETY: The runner owns the board and the persisted settings notification.
+            unsafe { ck_device_settings(flags) };
         }
         pub(crate) unsafe fn ck_usb_set_landing(enabled: u8) {
             board().landing = enabled;
@@ -365,12 +384,12 @@ fn device_timer_rearming_cancellation_and_irq_mask() {
 #[test]
 fn device_boot_modes_failures_settings_and_loop() {
     let _guard = crate::TRANSPORT_TEST_LOCK.lock().unwrap();
-    for scenario in 0..10 {
+    for scenario in 0..15 {
         let mut flags = config::DEFAULT_FLAGS | config::INITIALIZED;
         if scenario == 2 || scenario == 5 {
             flags &= !config::INITIALIZED;
         }
-        if scenario == 7 {
+        if matches!(scenario, 7 | 14) {
             flags &= !config::NFC;
         }
         if scenario == 9 {
@@ -385,7 +404,7 @@ fn device_boot_modes_failures_settings_and_loop() {
         let result = unsafe { run() };
         let b = board();
         match scenario {
-            0 | 7 | 9 => {
+            0 | 7 | 9 | 12 | 13 => {
                 assert_eq!(result, Stop::Iteration);
                 assert_eq!(b.formatted, 0);
                 assert_eq!(b.mounted, 1);
@@ -406,6 +425,13 @@ fn device_boot_modes_failures_settings_and_loop() {
                 assert_eq!(b.led, u8::from(scenario != 9));
                 assert_eq!(b.painted, 1);
                 assert_eq!(b.reports, 1);
+            }
+            10 | 11 | 14 => {
+                assert_eq!(result, Stop::Reset);
+                assert_eq!(b.usb_services, usize::from(scenario != 10));
+                assert_eq!(b.checks, if scenario == 10 { 0 } else { 3 });
+                assert_eq!(b.ccid, 0);
+                assert!(b.tick >= 10);
             }
             1 => {
                 assert_eq!(result, Stop::Reset);
@@ -463,6 +489,8 @@ fn device_boot_modes_failures_settings_and_loop() {
 #[test]
 fn mode_pin_requires_full_high_window_and_handles_wrap() {
     let _guard = crate::TRANSPORT_TEST_LOCK.lock().unwrap();
+    // SAFETY: The transport fixture owns the serialized settings and hardware.
+    unsafe { ck_device_settings(config::DEFAULT_FLAGS) };
     for low_at in [Some(0), Some(5), Some(10), None] {
         *board() = Board {
             scenario: 7,

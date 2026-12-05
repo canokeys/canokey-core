@@ -1,20 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Continuous D+ observation before enabling the USB pull-up.
+//! Continuous observation of the board’s contactless-mode indication.
 
 const OBSERVATION_MS: u32 = 10;
 
-/// Select contactless mode only after a full window with no low pin sample.
+/// Select contactless mode only after a full window of contactless samples.
 ///
-/// The caller supplies a running millisecond clock and the raw mode pin.
-/// Sampling must precede USB pull-up and NFC bus preparation. Do not sleep
-/// between samples: a brief host pull-down must select USB immediately.
+/// The caller supplies a running millisecond clock and samples normalized to board polarity.
+/// A board sharing its input with D+ can only sample before enabling the USB pull-up.
 pub fn detect_contactless(
     mut now: impl FnMut() -> u32,
-    mut pin_high: impl FnMut() -> bool,
+    mut contactless: impl FnMut() -> bool,
 ) -> bool {
     let start = now();
     loop {
-        if !pin_high() {
+        if !contactless() {
             return false;
         }
         if now().wrapping_sub(start) >= OBSERVATION_MS {
