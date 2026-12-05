@@ -220,7 +220,14 @@ pub mod sm2_packet {
     pub const SIZE: usize = 228;
 }
 
-/// Primitive algorithm IDs, matching third_party/canokey-crypto/include/algo.h.
+/// Raw point, private key and signature encodings from RFC 7748 and RFC 8032.
+pub mod curve448 {
+    pub const X448_BYTES: usize = 56;
+    pub const ED448_BYTES: usize = 57;
+    pub const SIGNATURE_BYTES: usize = 2 * ED448_BYTES;
+}
+
+/// Core algorithm IDs used in persistent key records and platform requests.
 pub mod alg {
     pub const P256: u8 = 0;
     pub const SECP256K1: u8 = 1;
@@ -236,6 +243,8 @@ pub mod alg {
     pub const MLDSA65: u8 = 11;
     pub const MLKEM512: u8 = 12;
     pub const MLDSA44: u8 = 13;
+    pub const ED448: u8 = 14;
+    pub const X448: u8 = 15;
 }
 
 /// Offsets within KeyMaterial.bytes (after the native bits/reserved words).

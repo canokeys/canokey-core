@@ -12,6 +12,7 @@ pub enum Algorithm {
     Es256,
     Es384,
     Ed25519,
+    Ed448,
     Sm2,
 }
 
@@ -48,7 +49,7 @@ pub fn prepare<B: Primitive>(
 ) -> Result<B::Signature, B::Error> {
     let mut digest = [0x00; DIGEST_BYTES];
     let prepared = match algorithm {
-        Algorithm::Ed25519 | Algorithm::Es384 => None,
+        Algorithm::Ed448 | Algorithm::Ed25519 | Algorithm::Es384 => None,
         Algorithm::Es256 | Algorithm::Sm2 => {
             backend.digest(algorithm, &mut digest)?;
             Some(&digest)
@@ -57,6 +58,8 @@ pub fn prepare<B: Primitive>(
     let signature = backend.sign(prepared)?;
     let expected = if algorithm == Algorithm::Es384 {
         96
+    } else if algorithm == Algorithm::Ed448 {
+        canokey_platform_api::curve448::SIGNATURE_BYTES
     } else {
         RAW_SIGNATURE_BYTES
     };
@@ -73,6 +76,6 @@ pub fn sign<B: Backend>(algorithm: Algorithm, mut backend: B) -> Result<usize, B
     let signature = prepare(algorithm, &mut backend)?;
     match algorithm {
         Algorithm::Es256 | Algorithm::Es384 => backend.der(signature),
-        Algorithm::Ed25519 | Algorithm::Sm2 => backend.raw(signature),
+        Algorithm::Ed448 | Algorithm::Ed25519 | Algorithm::Sm2 => backend.raw(signature),
     }
 }

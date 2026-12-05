@@ -4,9 +4,9 @@
 
 Core implementations of an open-source security key, supporting:
 
-* FIDO2 with ES256, ES384, Ed25519 and hmac-secret
+* FIDO2 with ES256, ES384, Ed25519, Ed448 and hmac-secret
 * OpenPGP Card V3.4, [Supported Algorithm List](https://docs.canokeys.org/userguide/openpgp/#supported-algorithm)
-* PIV (NIST SP 800-73-4 plus CanoKey RSA, EC, Ed/X25519, SM2, and PQC
+* PIV (NIST SP 800-73-4 plus CanoKey RSA, EC, Ed/X25519, Ed/X448, SM2, and PQC
   algorithm extensions)
 * HOTP / TOTP
 * NDEF
@@ -51,25 +51,19 @@ The PIV management key in slot 9B uses AES-192 (`0x0A`) exclusively. Its factory
 ### OpenPGP Algorithms
 
 OpenPGP supports RSA-2048/3072/4096, P-256/P-384/P-521, secp256k1,
-Ed25519 (SIG/AUT), and X25519 (DEC). Algorithm information (`00 CA 00 FA`)
-lists eight algorithms per slot; SM2 is no longer supported by this applet.
+Ed25519/Ed448 (SIG/AUT), and X25519/X448 (DEC). Algorithm information (`00 CA 00 FA`)
+lists nine algorithms per slot; SM2 is no longer supported by this applet.
 Setting SM2 algorithm attributes with `00 DA 00 C1/C2/C3`, after PW3
 verification, returns `6A80` without changing the slot.
 
-SM2 follows the OpenPGP algorithms in `key_type_t`, so OpenPGP excludes it
-using the enumeration bound. This reorders persisted key type numbers:
-reset OpenPGP and PIV storage when upgrading from the previous enum layout.
-PIV and CTAP still support SM2. PIV reuses curve OIDs from the shared
-attribute table to avoid duplicate ROM data.
-
-Host OpenPGP tests cover the supported algorithm list.
-PIV attestation tests verify the retained curve OIDs, including SM2.
+Provision fresh storage for this release. Re-register CTAP credentials, import
+or generate OpenPGP and PIV keys, and reapply custom algorithm mappings.
 
 ### PIV Algorithm Extensions
 
 The PIV applet supports RSA-2048, NIST P-256/P-384, and the following
 algorithm-extension key types: RSA-3072, RSA-4096, P-521, secp256k1, SM2,
-Ed25519, X25519, ML-DSA-65, and ML-KEM-768. Extension algorithm identifiers
+Ed25519/X25519, Ed448/X448, ML-DSA-44/65 and ML-KEM-512/768. Extension algorithm identifiers
 are stored in a card configuration record and may be changed through the
 authenticated algorithm-extension APDU (`00 EE`). Clients must read that
 record rather than assuming the documented default bytes. ML-DSA signs and
@@ -168,7 +162,7 @@ curves in the IANA COSE registry (2026-09) and are rejected for SM2. Unassigned
 IDs remain accepted for compatibility, including the default 9; values below
 -65536 are reserved for private use by RFC 9053. Clients must agree on the
 SM2 mapping and monitor future registry assignments for conflicts. Algorithm
-IDs must not collide with ES256 (-7), EdDSA (-8), or ML-DSA-65 (-49). Both
+IDs must not collide with ES256 (-7), EdDSA (-8), ES384 (-35), Ed448 (-53) or ML-DSA (-49/-48). Both
 identifiers support the full signed 32-bit encoding.
 
 `test_admin_sm2_config_wire_format` pins request/response bytes for the defaults,

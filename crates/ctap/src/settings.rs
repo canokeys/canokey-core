@@ -38,7 +38,10 @@ impl Sm2 {
         // Keep configured SM2 identifiers disjoint from the supported standard
         // COSE curves and ES256/ES384/EdDSA/ML-DSA algorithm assignments.
         if matches!(value.curve, 0..=8 | 256..=259)
-            || matches!(value.algorithm, ES256 | EDDSA | -35)
+            || matches!(
+                value.algorithm,
+                ES256 | EDDSA | -35 | crate::response::encoding::cose::ED448
+            )
             || canokey_platform_api::mldsa::from_cose(value.algorithm).is_some()
         {
             return None;

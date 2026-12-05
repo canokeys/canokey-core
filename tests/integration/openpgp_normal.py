@@ -22,6 +22,7 @@ from cryptography.hazmat.primitives.asymmetric import (
     rsa,
     utils,
     x25519,
+    x448,
 )
 from key_test import CURVES, pubkey, encoding_vectors, chained_import, ALICE_PRIVATE_LE, ALICE_PUBLIC
 
@@ -71,7 +72,12 @@ class Card(ApduCard):
         self.verify()
 
     def attrs(self, alg, role):
-        a = ATTR[alg]
+        if alg == 14:
+            a = bytes.fromhex("162b6571")
+        elif alg == 15:
+            a = bytes.fromhex("122b656f")
+        else:
+            a = ATTR[alg]
         if role == 1 and alg in CURVES:
             a = b"\x12" + a[1:]
         self.put(0xC1 + role, a)
@@ -150,17 +156,14 @@ def exercise(c, alg, role, key):
             expected = b"OpenPGP decrypted message"
             value = b"\x00" + key.encrypt(expected, padding.PKCS1v15())
         else:
-            peer = (
-                x25519.X25519PrivateKey.generate()
-                if alg == 4
-                else ec.generate_private_key(CURVES[alg]())
-            )
-            if alg == 4:
+            if alg in (4, 15):
+                peer = (x25519.X25519PrivateKey if alg == 4 else x448.X448PrivateKey).generate()
                 point = peer.public_key().public_bytes(
                     serialization.Encoding.Raw, serialization.PublicFormat.Raw
                 )
                 expected = peer.exchange(key)
             else:
+                peer = ec.generate_private_key(CURVES[alg]())
                 point = peer.public_key().public_bytes(
                     serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint
                 )
@@ -366,6 +369,7 @@ def run(wire, host, standalone=False):
             if role == 1 and algorithm in CURVES:
                 attributes = b"\x12" + attributes[1:]
             expected_algorithms += tlv(0xc1 + role, attributes)
+        expected_algorithms += tlv(0xc1 + role, bytes.fromhex("122b656f" if role == 1 else "162b6571"))
     assert c.get(0xfa) == tlv(0xfa, expected_algorithms)
     for tag, b in [
         (0x5B, b"Doe<<Jane"),
@@ -407,6 +411,17 @@ def run(wire, host, standalone=False):
         assert restored.public_numbers() == key.public_numbers()
         exercise(c, 7, role, restored)
         c.verify()  # Restore ADMIN authorization for the following import/attributes.
+
+    c.attrs(14, 0)
+    exercise(c, 14, 0, pubkey(14, c.public(0, True)))
+    private = x448.X448PrivateKey.generate()
+    c.attrs(15, 1)
+    c.import_key(15, 1, private)
+    if host:
+        wire.command("RESET")
+        c.select()
+        c.verify()
+    exercise(c, 15, 1, private.public_key())
 
     for alg in range(9):
         for role in range(3):

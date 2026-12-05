@@ -61,6 +61,7 @@ fn native_algorithm(scheme: Scheme) -> u8 {
         Scheme::P256 => alg::P256,
         Scheme::P384 => alg::P384,
         Scheme::Ed25519 => alg::ED25519,
+        Scheme::Ed448 => alg::ED448,
         Scheme::Sm2 => alg::SM2,
         Scheme::MlDsa65 => alg::MLDSA65,
         Scheme::MlDsa44 => alg::MLDSA44,
@@ -101,6 +102,8 @@ fn derive(
 fn seed_length(scheme: Scheme) -> usize {
     if scheme == Scheme::P384 {
         shared::P384_SCALAR_BYTES
+    } else if scheme == Scheme::Ed448 {
+        canokey_platform_api::curve448::ED448_BYTES
     } else {
         shared::KEY_BYTES
     }
@@ -134,7 +137,7 @@ fn derive_seed(
         .crypto
         .mac(HMAC_SHA512, master, &message[..length], &mut digest);
     if result.is_ok() {
-        out.copy_from_slice(&digest[..shared::P384_SCALAR_BYTES]);
+        out.copy_from_slice(&digest[..out.len()]);
     }
     p.memory.wipe(&mut digest);
     result.map_err(|_| Status::Other)
@@ -154,6 +157,7 @@ pub(super) fn create(
             alg::P256 => Scheme::P256,
             alg::P384 => Scheme::P384,
             alg::ED25519 => Scheme::Ed25519,
+            alg::ED448 => Scheme::Ed448,
             alg::SM2 => Scheme::Sm2,
             alg::MLDSA65 => Scheme::MlDsa65,
             alg::MLDSA44 => Scheme::MlDsa44,
@@ -270,7 +274,7 @@ impl<B: crate::platform_api::Backends> shared::Opening for OpenCredential<'_, '_
         if self.selecting
             && matches!(
                 self.scheme,
-                Scheme::Ed25519 | Scheme::MlDsa44 | Scheme::MlDsa65
+                Scheme::Ed448 | Scheme::Ed25519 | Scheme::MlDsa44 | Scheme::MlDsa65
             )
         {
             return Ok(Some(native_algorithm(self.scheme)));
@@ -404,6 +408,7 @@ pub(super) fn permitted_id(id: &Id) -> bool {
 pub(super) fn classic_cose_algorithm(algorithm: u8, sm2: super::settings::Sm2) -> i32 {
     match algorithm {
         alg::ED25519 => super::wire::cose::EDDSA,
+        alg::ED448 => super::wire::cose::ED448,
         alg::P384 => super::wire::cose::ES384,
         alg::SM2 => sm2.algorithm,
         _ => super::wire::cose::ES256,
@@ -427,6 +432,7 @@ const P384_PUBLIC_BYTES: usize = 2 * shared::P384_SCALAR_BYTES;
 pub(super) fn classic_public_length(algorithm: u8) -> usize {
     match algorithm {
         alg::ED25519 => ED25519_PUBLIC_BYTES,
+        alg::ED448 => canokey_platform_api::curve448::ED448_BYTES,
         alg::P384 => P384_PUBLIC_BYTES,
         _ => EC2_PUBLIC_BYTES,
     }

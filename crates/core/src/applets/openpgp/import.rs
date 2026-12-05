@@ -183,6 +183,8 @@ impl Import {
             || tags[0] != key_tag::PRIVATE
             || (count == 2 && tags[1] != key_tag::PUBLIC)
             || self.lengths[0] == 0
+            || matches!(a.0, alg::ED448 | alg::X448)
+                && (self.lengths[0] != width || count == 2 && self.lengths[1] != width)
             || self.lengths[0] > width
             || self.lengths[1] > a.public_value_bytes() + 1
         {

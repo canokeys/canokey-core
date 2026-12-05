@@ -10,7 +10,6 @@ use super::{
     protocol::{AID, OpenPgp},
     repository::{self as repo, io},
 };
-use crate::platform_api::alg;
 use crate::{Platform, platform_api::Record};
 use canokey_platform_api::{Device as _, Storage as _};
 use canokey_protocol::response::StatusWord as Sw;
@@ -247,10 +246,7 @@ impl OpenPgp {
             }
             tag::ALGORITHM_INFORMATION => {
                 for r in 0..key_role::COUNT {
-                    for a in (alg::P256..=alg::P521)
-                        .map(Algorithm)
-                        .filter(|a| a.allowed(r))
-                    {
+                    for a in Algorithm::all().filter(|a| a.allowed(r)) {
                         let mut b = [0; super::domain::ATTRIBUTE_BYTES];
                         let n = a.attrs(r, &mut b);
                         v.header(tag::ALGORITHM_SIG + r as u16, n)?;

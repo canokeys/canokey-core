@@ -57,6 +57,7 @@ fn main() {
     }
     for (name, kind, algorithm) in [
         ("COSE_ED25519", 1, -8),
+        ("COSE_ED448", 1, -53),
         ("COSE_MLDSA65", 7, canokey_platform_api::mldsa::DSA65.cose),
         ("COSE_MLDSA44", 7, canokey_platform_api::mldsa::DSA44.cose),
     ] {
@@ -69,7 +70,7 @@ fn main() {
                 .i8(-1)?;
             // AKP carries the public key directly at -1, without an OKP curve.
             if kind != 7 {
-                e.u8(6)?.i8(-2)?;
+                e.u8(if algorithm == -53 { 7 } else { 6 })?.i8(-2)?;
             }
             Ok(())
         });

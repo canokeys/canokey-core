@@ -40,7 +40,7 @@ impl OpenPgp {
         let inner = if a.rsa() {
             n + RSA_MODULUS_TLV_BYTES + RSA_EXPONENT_TLV_BYTES
         } else {
-            n + if a.0 == alg::ED25519 || a.0 == alg::X25519 {
+            n + if a.raw_point() {
                 EC_POINT_SHORT_HEADER_BYTES
             } else {
                 if n + 1 < 128 {
@@ -54,11 +54,8 @@ impl OpenPgp {
         if a.rsa() {
             v.header(key_tag::MODULUS, n)?;
         } else {
-            v.header(
-                key_tag::POINT,
-                n + usize::from(a.0 != alg::ED25519 && a.0 != alg::X25519),
-            )?;
-            if a.0 != alg::ED25519 && a.0 != alg::X25519 {
+            v.header(key_tag::POINT, n + usize::from(!a.raw_point()))?;
+            if !a.raw_point() {
                 v.bytes(&[EC_POINT_UNCOMPRESSED])?;
             }
         }
@@ -119,8 +116,8 @@ impl OpenPgp {
             if t != key_tag::POINT {
                 return Err(Sw::WRONG_DATA);
             }
-            if a.0 == alg::X25519 {
-                if b.len() != 32 {
+            if a.raw_point() {
+                if b.len() != a.public_value_bytes() {
                     return Err(Sw::WRONG_DATA);
                 }
                 b
@@ -137,7 +134,10 @@ impl OpenPgp {
             if b.is_empty()
                 || a.rsa() && b.len() > a.public_value_bytes() * 2 / 5
                 || !a.rsa()
-                    && !matches!(a.0, alg::ED25519 | alg::P256 | alg::SECP256K1 | alg::P384)
+                    && !matches!(
+                        a.0,
+                        alg::ED448 | alg::ED25519 | alg::P256 | alg::SECP256K1 | alg::P384
+                    )
                     && b.len() > a.private_component_bytes()
             {
                 return Err(Sw::WRONG_LENGTH);

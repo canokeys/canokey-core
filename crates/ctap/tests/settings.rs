@@ -16,9 +16,9 @@ fn codec_matches_fixed_product_snapshot_including_reserved_and_signed_boundaries
         for algorithm in (-128..=128).chain([i32::MIN, i32::MAX]) {
             let wire = Sm2 { curve, algorithm }.encode();
             assert_eq!(wire, before::Sm2 { curve, algorithm }.encode());
-            // COSE -35 is now reserved for ES384.
+            // ES384 and Ed448 reserve COSE algorithm IDs added since the snapshot.
             let expected = before::Sm2::decode(&wire)
-                .filter(|value| value.algorithm != -35)
+                .filter(|value| !matches!(value.algorithm, -35 | -53))
                 .map(|value| (value.curve, value.algorithm));
             let actual = Sm2::decode(&wire).map(|value| (value.curve, value.algorithm));
             assert_eq!(actual, expected);

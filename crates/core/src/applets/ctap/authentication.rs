@@ -12,8 +12,8 @@ use canokey_ctap::{authorization, session::Boundary};
 
 mod selection;
 use canokey_platform_api::{Crypto as _, Device as _, Memory as _};
-// P-384 permits two 48-byte integers with sign padding and DER headers.
-const MAX_ECDSA_SIGNATURE_BYTES: usize = 104;
+// Ed448 is the largest classic signature (two 57-byte components).
+const MAX_CLASSIC_SIGNATURE_BYTES: usize = canokey_platform_api::curve448::SIGNATURE_BYTES;
 use canokey_protocol::{cbor::Encoder, der::der_signature};
 
 impl Session {
@@ -355,7 +355,9 @@ impl<B: crate::platform_api::Backends> canokey_ctap::attestation::Backend
             alg::P256 => canokey_ctap::signing::Algorithm::Es256,
             alg::P384 => canokey_ctap::signing::Algorithm::Es384,
             alg::SM2 => canokey_ctap::signing::Algorithm::Sm2,
-            _ => canokey_ctap::signing::Algorithm::Ed25519,
+            alg::ED25519 => canokey_ctap::signing::Algorithm::Ed25519,
+            alg::ED448 => canokey_ctap::signing::Algorithm::Ed448,
+            _ => return Err(Status::UnsupportedAlgorithm),
         };
         canokey_ctap::signing::sign(
             algorithm,
@@ -385,7 +387,7 @@ impl<B: crate::platform_api::Backends> canokey_ctap::attestation::Backend
             statement,
             canokey_ctap::attestation::Statement::SelfAttestation
         );
-        let mut signature = [0x00; MAX_ECDSA_SIGNATURE_BYTES];
+        let mut signature = [0x00; MAX_CLASSIC_SIGNATURE_BYTES];
         signature[..n].copy_from_slice(&w.output[..n]);
         p.memory.wipe(&mut w.key.bytes);
         let has_blob_key = request.id[1] & resident::LARGE_BLOB_KEY != 0x00;

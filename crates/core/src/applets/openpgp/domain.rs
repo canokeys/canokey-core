@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! OpenPGP key roles and algorithm attributes; no transport or platform calls.
 use super::wire::reference;
-use crate::platform_api::alg;
+use crate::platform_api::{alg, curve448};
 // Largest current attribute is X25519 (11 bytes); capacity 12 leaves one spare.
 pub const ATTRIBUTE_BYTES: usize = 12;
 const EC_P256_BYTES: usize = 32;
@@ -13,6 +13,14 @@ const RSA4096_COMPONENT_BYTES: usize = 256;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Algorithm(pub u8);
 impl Algorithm {
+    pub fn all() -> impl Iterator<Item = Self> {
+        (alg::P256..=alg::P521)
+            .chain([alg::ED448, alg::X448])
+            .map(Self)
+    }
+    pub fn raw_point(self) -> bool {
+        matches!(self.0, alg::X25519 | alg::ED25519 | alg::X448 | alg::ED448)
+    }
     pub fn rsa(self) -> bool {
         self.0 >= alg::RSA2048 && self.0 <= alg::RSA4096
     }
@@ -21,6 +29,8 @@ impl Algorithm {
     pub fn private_component_bytes(self) -> usize {
         match self.0 {
             alg::P256 | alg::SECP256K1 | alg::ED25519 | alg::X25519 => EC_P256_BYTES,
+            alg::ED448 => curve448::ED448_BYTES,
+            alg::X448 => curve448::X448_BYTES,
             alg::P384 => EC_P384_BYTES,
             alg::RSA2048 => RSA2048_COMPONENT_BYTES,
             alg::RSA3072 => RSA3072_COMPONENT_BYTES,
@@ -32,8 +42,8 @@ impl Algorithm {
     /// Raw public value bytes: RSA modulus, EC X||Y, or Ed/X25519 encoding.
     /// Excludes RSA exponent, SEC1 point prefix and TLV wrappers.
     pub fn public_value_bytes(self) -> usize {
-        if self.0 == alg::ED25519 || self.0 == alg::X25519 {
-            EC_P256_BYTES
+        if self.raw_point() {
+            self.private_component_bytes()
         } else {
             2 * self.private_component_bytes()
         }
@@ -47,6 +57,8 @@ impl Algorithm {
             alg::SECP256K1 => &[0x13, 0x2b, 0x81, 0x04, 0x00, 0x0a],
             alg::P384 => &[0x13, 0x2b, 0x81, 0x04, 0x00, 0x22],
             alg::P521 => &[0x13, 0x2b, 0x81, 0x04, 0x00, 0x23],
+            alg::ED448 => &[0x16, 0x2b, 0x65, 0x71],
+            alg::X448 => &[0x12, 0x2b, 0x65, 0x6f],
             alg::ED25519 => &[0x16, 0x2b, 0x06, 0x01, 0x04, 0x01, 0xda, 0x47, 0x0f, 0x01],
             alg::X25519 => &[
                 0x12, 0x2b, 0x06, 0x01, 0x04, 0x01, 0x97, 0x55, 0x01, 0x05, 0x01,
@@ -68,14 +80,14 @@ impl Algorithm {
     pub fn allowed(self, role: usize) -> bool {
         let decipher = role == key_role::DECIPHER;
         if decipher {
-            self.0 != alg::ED25519
+            !matches!(self.0, alg::ED25519 | alg::ED448)
         } else {
-            self.0 != alg::X25519
+            !matches!(self.0, alg::X25519 | alg::X448)
         }
     }
     pub fn parse(bytes: &[u8], role: usize) -> Option<Self> {
         let mut attr = [0; ATTRIBUTE_BYTES];
-        (alg::P256..=alg::P521).map(Self).find(|a| {
+        Self::all().find(|a| {
             a.allowed(role) && {
                 let n = a.attrs(role, &mut attr);
                 bytes == &attr[..n]

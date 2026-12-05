@@ -134,11 +134,11 @@ mod tests {
             } else {
                 e.array(1).str("usb");
             }
-            let algorithms = [-7, -8, -35, -49, -48, sm2_algorithm];
+            let algorithms = [-7, -8, -35, -53, -49, -48, sm2_algorithm];
             let algorithms = &algorithms[..if cfg!(feature = "ctap-restrict-algorithms") {
                 2
             } else {
-                6
+                7
             }];
             e.u8(10).array(algorithms.len() as u64);
             for &algorithm in algorithms {

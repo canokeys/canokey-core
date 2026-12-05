@@ -62,7 +62,13 @@ part of OpenPGP Card 3.4). ADMIN 03 resets OpenPGP after
 ADMIN authentication; the ADMIN factory-reset workflow also resets OpenPGP.
 
 Supported algorithms remain RSA-2048/3072/4096, P-256, secp256k1, P-384, P-521,
-Ed25519 and X25519. X25519 is decrypt-role only; Ed25519 is sign/auth-role only.
+Ed25519/Ed448 for SIG and AUT, and X25519/X448 for DEC.
+The Ed448 attribute is `16 2B 65 71` and X448 is `12 2B 65 6F`.
+Import Ed448 as a 57-byte RFC 8032 seed and X448 as a 56-byte RFC 7748
+little-endian scalar. Public keys use raw tag 86 values of the same widths.
+SIG and AUT sign the supplied bytes with pure Ed448 and empty context, returning
+114 bytes. DEC accepts a 56-byte peer key in A6/7F49/86 and returns the raw
+56-byte shared secret.
 RSA signatures use PKCS#1 v1.5 and RSA decipher validates v1.5 padding.
 Invalid decipher padding returns 6A80; primitive failures retain 6900. Short
 Weierstrass digests are left-zero-padded to the native scalar width.

@@ -261,6 +261,8 @@ impl Attestation {
                         alg::P384 => b"\x2b\x81\x04\x00\x22",
                         alg::P521 => b"\x2b\x81\x04\x00\x23",
                         alg::SM2 => b"\x2a\x81\x1c\xcf\x55\x01\x82\x2d",
+                        alg::X448 => b"\x2b\x65\x6f",
+                        alg::ED448 => b"\x2b\x65\x71",
                         alg::ED25519 => b"\x2b\x65\x70",
                         alg::X25519 => b"\x2b\x65\x6e",
                         _ => return Err(Sw::WRONG_DATA),

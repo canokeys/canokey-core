@@ -3,7 +3,7 @@
 import datetime
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec, mldsa
+from cryptography.hazmat.primitives.asymmetric import ec, ed448, mldsa
 from cryptography.x509.oid import NameOID, ObjectIdentifier
 
 AAGUID = bytes.fromhex("244eb29ee0904e4981fe1f20f8d3b8f4")
@@ -68,6 +68,9 @@ def verify_credential(key, message, signature):
         assert set(key) == {1, 3, -1} and key[1] == 7 and len(key[-1]) == public_bytes
         assert len(signature) == signature_bytes
         public_type.from_public_bytes(key[-1]).verify(signature, message)
+    elif key[3] == -53:
+        assert key[1] == 1 and key[-1] == 7 and len(key[-2]) == 57 and len(signature) == 114
+        ed448.Ed448PublicKey.from_public_bytes(key[-2]).verify(signature, message)
     elif key[3] == -35:
         assert key[1] == 2 and key[-1] == 2
         assert len(key[-2]) == len(key[-3]) == 48

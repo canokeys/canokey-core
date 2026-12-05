@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 use KeyOperation::*;
-use canokey_platform_api::{CryptoError, KeyMaterial, KeyOperation, RSA_OUTPUT_BYTES, alg};
+use canokey_platform_api::{
+    CryptoError, KeyMaterial, KeyOperation, RSA_OUTPUT_BYTES, alg, curve448,
+};
 
 unsafe extern "C" {
     fn ck_key_ec_generate(alg: u8, key: *mut KeyMaterial) -> i32;
@@ -44,10 +46,21 @@ pub(super) fn operate(
     input: &[u8],
     out: &mut [u8],
 ) -> Result<usize, CryptoError> {
-    if algorithm > alg::SM2
-        || (out.len() < RSA_OUTPUT_BYTES && !matches!(op, EcSign | EcSignSha384))
-    {
-        return Err(CryptoError::Failure);
+    if algorithm <= alg::SM2 {
+        if out.len() < RSA_OUTPUT_BYTES && !matches!(op, EcSign | EcSignSha384) {
+            return Err(CryptoError::Failure);
+        }
+    } else {
+        let width = match algorithm {
+            alg::ED448 if cfg!(any(feature = "ctap", feature = "piv", feature = "openpgp")) => {
+                curve448::ED448_BYTES
+            }
+            alg::X448 if cfg!(any(feature = "piv", feature = "openpgp")) => curve448::X448_BYTES,
+            _ => return Err(CryptoError::Failure),
+        };
+        if matches!(op, Public | Agree) && out.len() < width {
+            return Err(CryptoError::Failure);
+        }
     }
     #[cfg(feature = "stack-report")]
     unsafe {
