@@ -2,8 +2,12 @@
 // Primitive adapter. KeyMaterial is a borrowed native ABI view in the shared
 // Rust session workspace, never a persisted native C struct.
 #include "crypto_ops.h"
+#include "platform_callbacks.h"
 #include <ecc.h>
 #include <rsa.h>
+/* Native IDs used at the Rust adapter boundary. */
+_Static_assert(ED448 == CK_NATIVE_ED448 && X448 == CK_NATIVE_X448, "Curve448 native selectors");
+
 #include <sha.h>
 #include <sm3.h>
 #include <memzero.h>
@@ -41,12 +45,12 @@ __attribute__((noinline)) int32_t ck_sm2_message_digest(ecc_key_t *key, const ui
 #endif
 
 // Isolate message-signing scratch from Weierstrass operations under LTO.
-static __attribute__((noinline)) int ed25519_message_sign(ecc_key_t *key, const uint8_t *input, size_t length,
+static __attribute__((noinline)) int eddsa_message_sign(key_type_t alg, ecc_key_t *key, const uint8_t *input, size_t length,
                                                           uint8_t *out) {
-  if (ck_ecc_complete_key(ED25519, key) != 0 || ecc_sign(ED25519, key, input, length, out) != 0) {
+  if (ck_ecc_complete_key(alg, key) != 0 || ecc_sign(alg, key, input, length, out) != 0) {
     return -1;
   }
-  return (int)SIGNATURE_LENGTH[ED25519];
+  return (int)SIGNATURE_LENGTH[alg];
 }
 
 // Native ECC borrows the aligned payload of the shared RSA-capacity workspace.
@@ -75,7 +79,7 @@ int32_t ck_key_ec_sign(uint8_t alg, rsa_key_t *material, const uint8_t *input, s
                        size_t capacity) {
   if (capacity < SIGNATURE_LENGTH[alg]) return -1;
   ecc_key_t *key = ecc_view(material);
-  if (alg == ED25519) return ed25519_message_sign(key, input, n, out);
+  if (alg == ED25519 || alg == ED448) return eddsa_message_sign(alg, key, input, n, out);
   if (!IS_SHORT_WEIERSTRASS(alg) || n != PRIVATE_KEY_LENGTH[alg]) return -1;
   uint8_t *scratch = (uint8_t *)key + ECC_SCRATCH_OFFSET;
   if (K__short_weierstrass_sign_with_scratch(alg, key, input, n, out, scratch, ECC_SCRATCH_BYTES) != 0) return -1;

@@ -14,11 +14,13 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import (
     ec,
     ed25519,
+    ed448,
     mldsa,
     mlkem,
     rsa,
     utils,
     x25519,
+    x448,
 )
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.x509.oid import NameOID
@@ -32,6 +34,11 @@ IDS = [0x11, 0x53, 0x14, 0xE0, 0xE1, 7, 5, 0x16, 0x15]
 # ISO 7816 extended case 2: CLA/GET VERSION/P1/P2, zero marker, Le16=1.
 CCID_EXTENDED_GET_VERSION = bytes.fromhex("00fd0000000001")
 
+
+def wire_id(alg):
+    if alg in (14, 15):
+        return {14: 0xe8, 15: 0xe9}[alg]
+    return IDS[alg]
 
 def aes(key, b, decrypt=False):
     cipher = Cipher(algorithms.AES(key), modes.ECB())
@@ -76,7 +83,7 @@ class Piv(Card):
 
     def generate(self, a, slot=0x9A, policies=b""):
         reply = self.cmd(
-            f"generate_alg_{a}", 0x47, 0, slot, tlv(0xAC, tlv(0x80, bytes([IDS[a]])) + policies)
+            f"generate_alg_{a}", 0x47, 0, slot, tlv(0xAC, tlv(0x80, bytes([wire_id(a)])) + policies)
         )
         value = fields(reply)[0x7f49]
         assert reply == tlv(0x7f49, value)
@@ -103,13 +110,13 @@ class Piv(Card):
                 )
             )
             body = tlv(6, scalar)
-        self.cmd("import", 0xFE, IDS[a], slot, body, le=None)
+        self.cmd("import", 0xFE, wire_id(a), slot, body, le=None)
 
     def ga(self, a, slot, data, tag=0x81, status=0x9000):
         result = self.cmd(
             "private_op",
             0x87,
-            IDS[a],
+            wire_id(a),
             slot,
             tlv(0x7C, tlv(0x82, b"") + tlv(tag, data)),
             status=status,
@@ -127,8 +134,8 @@ class Piv(Card):
 
 def exercise(c, a, key):
     c.verify()
-    if a == 4:
-        peer = x25519.X25519PrivateKey.generate()
+    if a in (4, 15):
+        peer = (x25519.X25519PrivateKey if a == 4 else x448.X448PrivateKey).generate()
         point = peer.public_key().public_bytes(
             serialization.Encoding.Raw, serialization.PublicFormat.Raw
         )
@@ -139,7 +146,7 @@ def exercise(c, a, key):
         sig = c.ga(a, 0x9A, value)
         assert pow(int.from_bytes(sig, "big"), key.public_numbers().e, key.public_numbers().n) == 42
     else:
-        msg = b"Independent PIV verification"
+        msg = bytes(range(256)) if a == 14 else b"Independent PIV verification"
         value = hashlib.sha256(msg).digest() if a in CURVES else msg
         sig = c.ga(a, 0x9A, value)
         if a in CURVES:
@@ -339,12 +346,12 @@ def management_rotation(c):
 def algorithm_configuration(c):
     c.wire.command("RESET")
     c.select()
-    expected = bytes.fromhex("01e00516e1531554e2e3e4e5")
+    expected = bytes.fromhex("01e00516e1531554e2e3e4e5e8e9")
     assert c.cmd("public_algorithm_configuration", 0xEE, 1, 0) == expected
     c.cmd("unauthorized_algorithm_write", 0xEE, 2, 0, expected, le=None, status=0x6982)
     c.auth()
     c.cmd("write_default_algorithms", 0xEE, 2, 0, expected, le=None)
-    for index, value in ((9, 0xE2), (10, 0xE5), (11, 0xE4), (1, 0xFF), (1, 0x11), (1, 0x03)):
+    for index, value in ((13, 0xE8), (9, 0xE2), (10, 0xE5), (11, 0xE4), (1, 0xFF), (1, 0x11), (1, 0x03)):
         invalid = bytearray(expected)
         invalid[index] = value
         c.cmd("reject_conflicting_algorithm", 0xEE, 2, 0, bytes(invalid),
@@ -473,10 +480,12 @@ def objects(c):
 
 
 def classic_keys(c):
-    for a in range(9):
+    raw_private = {3: ed25519.Ed25519PrivateKey, 4: x25519.X25519PrivateKey,
+                   14: ed448.Ed448PrivateKey, 15: x448.X448PrivateKey}
+    for a in (*range(9), 14, 15):
         public = c.generate(a)
         metadata = fields(c.cmd("generated_algorithm_metadata", 0xF7, 0, 0x9A))
-        assert metadata[1] == bytes([IDS[a]])
+        assert metadata[1] == bytes([wire_id(a)])
         assert metadata[2] == b"\x02\x01" and metadata[3] == b"\x01"
         exercise(c, a, public)
         key = (
@@ -485,7 +494,7 @@ def classic_keys(c):
             else (
                 ec.generate_private_key(CURVES[a]())
                 if a in CURVES
-                else (ed25519.Ed25519PrivateKey if a == 3 else x25519.X25519PrivateKey).generate()
+                else raw_private[a].generate()
             )
         )
         c.import_key(a, key)
@@ -726,7 +735,7 @@ def pq_keys(c):
 def pq_seed_lifecycle(c):
     config = c.cmd("read_before_custom_pq", 0xEE, 1, 0)
     custom = bytearray(config)
-    custom[8:] = bytes([0x56, 0x57, 0x58, 0x59])
+    custom[8:12] = bytes([0x56, 0x57, 0x58, 0x59])
     c.cmd("custom_pq_mapping", 0xEE, 2, 0, bytes(custom))
     for algorithm, tag, size, base, cls in (
         (0x56, 9, 32, 0x80, mldsa.MLDSA65PrivateKey),
@@ -1358,7 +1367,7 @@ def reset_and_persistence(c, issuer_key, issuer):
     c.cmd("rotate_management", 0xFF, 0xFF, 0xFF, bytes([0x0A, 0x9B, 24]) + new, le=None)
     c.auth(new)
     original_config = c.cmd("read_algorithms", 0xEE, 1, 0)
-    config = bytes.fromhex("0122055152531554e2e3e4e5")
+    config = bytes.fromhex("0122055152531554e2e3e4e5e8e9")
     c.cmd("write_algorithms", 0xEE, 2, 0, bytes(config), le=None)
     c.wire.command("RESET")
     c.select()

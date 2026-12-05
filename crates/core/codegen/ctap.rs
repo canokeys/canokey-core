@@ -7,6 +7,7 @@ pub fn generate_info(firmware: u32) {
     let mut algorithms = vec![Algorithm::Fixed(-7), Algorithm::Fixed(-8)];
     if !restricted {
         algorithms.push(Algorithm::Fixed(-35));
+        algorithms.push(Algorithm::Fixed(-53));
         algorithms.extend(
             canokey_platform_api::mldsa::PARAMETER_SETS
                 .into_iter()

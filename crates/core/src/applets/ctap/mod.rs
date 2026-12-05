@@ -297,6 +297,11 @@ impl Session {
                             {
                                 Some(crate::platform_api::alg::P384)
                             }
+                            wire::cose::ED448
+                                if credential::permitted(crate::platform_api::alg::ED448) =>
+                            {
+                                Some(crate::platform_api::alg::ED448)
+                            }
                             wire::cose::EDDSA => Some(crate::platform_api::alg::ED25519),
                             n if n == self.sm2.algorithm
                                 && credential::permitted(crate::platform_api::alg::SM2) =>

@@ -38,6 +38,12 @@ pub(super) fn public_key(
 ) -> Result<(), EncodeError> {
     if crate::platform_api::mldsa::parameters(algorithm).is_some() {
         e.encoded(shared::mldsa_header(algorithm)?).bytes(public);
+    } else if algorithm == alg::ED448 {
+        e.encoded(shared::COSE_ED448).bytes(
+            public
+                .get(..canokey_platform_api::curve448::ED448_BYTES)
+                .ok_or(EncodeError)?,
+        );
     } else if algorithm != alg::ED25519 {
         return shared::ec2(
             e,
@@ -269,7 +275,7 @@ mod tests {
                 .i8(if algorithm == alg::MLDSA44 { -48 } else { -49 })
                 .i8(-1)
                 .bytes(public);
-        } else if algorithm != alg::ED25519 {
+        } else if !matches!(algorithm, alg::ED25519 | alg::ED448) {
             e.map(5)
                 .u8(1)
                 .u8(2)
@@ -286,11 +292,11 @@ mod tests {
                 .u8(1)
                 .u8(1)
                 .u8(3)
-                .i8(-8)
+                .i8(if algorithm == alg::ED448 { -53 } else { -8 })
                 .i8(-1)
-                .u8(6)
+                .u8(if algorithm == alg::ED448 { 7 } else { 6 })
                 .i8(-2)
-                .bytes(&public[..32]);
+                .bytes(public);
         }
         e.finish()
     }

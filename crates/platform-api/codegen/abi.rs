@@ -27,6 +27,8 @@ fn header() -> String {
     );
     for (name, value) in [
         ("CK_RECORD_COUNT", Record::COUNT),
+        ("CK_NATIVE_ED448", crypto::curve448::NATIVE_ED448 as usize),
+        ("CK_NATIVE_X448", crypto::curve448::NATIVE_X448 as usize),
         (
             "CK_RECORD_NDEF_CAPABILITY",
             Record::NdefCapability.id() as usize,

@@ -130,7 +130,7 @@ impl Piv {
             .map_err(|_| Sw::UNABLE_TO_PROCESS)?;
         self.memory(n);
         let rsa = repo::rsa(a);
-        let point = usize::from(!rsa && a != alg::ED25519 && a != alg::X25519);
+        let point = usize::from(!rsa && !repo::edwards(a) && !repo::montgomery(a));
         let mut at = if metadata {
             self.metadata_header(a, m)
         } else {
@@ -265,10 +265,10 @@ impl Piv {
                     return Err(Sw::WRONG_LENGTH);
                 }
                 (KeyOperation::RsaRaw, input)
-            } else if a == alg::X25519 {
+            } else if repo::montgomery(a) {
                 return Err(Sw::WRONG_DATA);
             } else {
-                if a != alg::ED25519
+                if !repo::edwards(a)
                     && (input.len() > repo::width(a) || (a == alg::SM2 && input.len() != 32))
                 {
                     return Err(Sw::WRONG_LENGTH);
@@ -279,11 +279,11 @@ impl Piv {
             // F9 is signing-only; Ed25519/RSA do not implement this ECDH
             // form. SM2 must use its identity-bound key-exchange protocol,
             // never plain ECDH with the same static key.
-            if id == repo::ATTESTATION_KEY || a == alg::ED25519 || a == alg::SM2 || repo::rsa(a) {
+            if id == repo::ATTESTATION_KEY || repo::edwards(a) || a == alg::SM2 || repo::rsa(a) {
                 return Err(Sw::WRONG_DATA);
             }
-            if a == alg::X25519 {
-                if peer.len() != 32 {
+            if repo::montgomery(a) {
+                if peer.len() != repo::width(a) {
                     return Err(Sw::WRONG_DATA);
                 }
                 (KeyOperation::Agree, peer)
@@ -305,7 +305,7 @@ impl Piv {
         // primitive requires that exact width (including P-521's leading byte).
         const P521_BYTES: usize = 66;
         let mut padded = [0; P521_BYTES];
-        let data = if matches!(op, KeyOperation::EcSign) && a != alg::ED25519 {
+        let data = if matches!(op, KeyOperation::EcSign) && !repo::edwards(a) {
             let width = repo::width(a);
             padded[width - data.len()..width].copy_from_slice(data);
             &padded[..width]
@@ -316,7 +316,7 @@ impl Piv {
             .crypto
             .key_operation(op, a, &mut w.key, data, w.output)
             .map_err(|_| Sw::UNABLE_TO_PROCESS)?;
-        if matches!(op, KeyOperation::EcSign) && a != alg::ED25519 && a != alg::SM2 {
+        if matches!(op, KeyOperation::EcSign) && !repo::edwards(a) && a != alg::SM2 {
             n = der_signature(w.output, n)?;
         }
         self.wrapped(n)

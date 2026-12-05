@@ -6,7 +6,7 @@ The `piv` feature implements the commands and algorithms in the C PIV applet
 parsing, authorization, object/key storage, policy, and certificate encoding.
 `crates/crypto-backend/c/key_crypto.c` and `piv_crypto.c` expose cryptographic
 primitives only; the independent firmware does not link C applets or their
-dispatcher. NFCC support remains deferred for all independent Rust profiles.
+dispatcher.
 
 ## Command coverage
 
@@ -28,7 +28,7 @@ dispatcher. NFCC support remains deferred for all independent Rust profiles.
 | Retry limits | `FA <PIN limit> <PUK limit>`, empty body; both management and PIN authorization, limits 1..15, resets credentials and revokes grants. |
 | Factory reset | `FB 00 00`, empty body; requires both PIN and PUK blocked. Preserves F9 key/certificate and algorithm mapping. |
 | ADMIN PIV reset | In ADMIN, `04 00 00`, empty body, verified ADMIN PIN; revokes PIV session grants and resets PIV credentials/ordinary keys/objects. Preserves F9 and algorithm mapping. |
-| Algorithm mapping | `EE 01/02 00` reads/writes the twelve-byte configuration; writes require management authorization. |
+| Algorithm mapping | `EE 01/02 00` reads/writes the 14-byte configuration; writes require management authorization. |
 | Attestation | `F9 <slot> 00`, empty body; generated keys only, no authentication, P-256 F9 signer and provisioned F9 certificate required. |
 
 Ordinary asymmetric slots are 9A/9C/9D/9E and 82..95; F9 accepts P-256 and
@@ -56,6 +56,15 @@ left-padded to curve width, including C's P-521 leading-byte convention.
 Ed25519 supports deterministic messages up to 544 bytes and randomized
 long-message signing with P1=FF. X25519 supports agreement with the same
 wire/native endian conversion as C.
+
+The last two bytes of the 14-byte `00 EE` mapping select Ed448 (default
+`0xE8`) and X448 (default `0xE9`). Import tag `0x06` holds the 57-byte
+Ed448 seed or the 56-byte little-endian X448 scalar. Public tag `0x86`
+carries the raw public key. Classic GENERAL AUTHENTICATE signs a bounded
+message in tag `0x81` with pure Ed448 and empty context, or performs X448
+agreement with a 56-byte peer key in tag `0x85`. Tag `0x82` returns the
+114-byte signature or 56-byte shared secret. F9 certificates encode the raw
+public key in RFC 8410 SubjectPublicKeyInfo with absent algorithm parameters.
 
 SM2 supports 32-byte digest signing, chained full-message signing of
 `SM3(Z || message)`, and GM/T 0003.2 key agreement. A chained first GA selects
@@ -142,7 +151,7 @@ the retry limit before granting authorization. The prepaid decrement costs
 one extra Flash write on success. Verification patches only that retry byte. Full credential
 changes still publish both credentials and their metadata atomically.
 Algorithm mapping updates validate the input and atomically patch the fixed
-12-byte record before updating the session cache. Repeated identical mappings
+14-byte record before updating the session cache. Repeated identical mappings
 still write: this infrequent command omits readback/deduplication to reduce ROM.
 
 PIV records use hexadecimal filenames `0e`..`4c`, with no directory prefix.

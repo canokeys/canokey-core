@@ -48,7 +48,7 @@ through its platform profile.
   encoder writes them and current state directly into the response workspace.
   `forcePINChange` is present only when true. Product capability declarations
   do not install command implementations or enable algorithms.
-  It reports resident credentials, ES256/Ed25519/ES384/ML-DSA-65/ML-DSA-44/SM2, credential management,
+  It reports resident credentials, ES256/Ed25519/ES384/Ed448/ML-DSA-65/ML-DSA-44/SM2, credential management,
   largeBlobs and the implemented extensions. The AAGUID is
   `244eb29e-e090-4e49-81fe-1f20f8d3b8f4`.
 - authenticatorSelection (`0b`) waits up to 30 seconds for a fresh press/release.
@@ -62,7 +62,7 @@ through its platform profile.
   cached authorization but does not restore retry counters. Future CTAP records
   must join this reset path when their owning commands are added.
 
-- makeCredential/getAssertion/getNextAssertion support ES256, ES384, Ed25519, both ML-DSA parameter sets and SM2 with
+- makeCredential/getAssertion/getNextAssertion support ES256, ES384, Ed25519, Ed448, both ML-DSA parameter sets and SM2 with
   independently verified packed self-attestation and assertion signatures.
   ML-DSA makeCredential also requires provisioned P-256 attestation material;
   their 3309/2420-byte signatures cannot fit the bounded packed framing workspace.
@@ -90,6 +90,13 @@ use no per-credential Flash. Counters commit before signatures are published.
 For allowList and excludeList selection, every handle must authenticate its tag.
 P-256 and SM2 also require a valid private scalar. Ed25519 and ML-DSA accept
 every 32-byte seed, so selection can defer seed derivation until signing.
+
+Ed448 uses COSE algorithm -53 and an OKP key with curve 7 and a 57-byte
+public value. Handle scheme `0x06` derives the seed from the first 57 bytes
+of HMAC-SHA-512 over the seed-domain prefix, handle prefix and RP hash, using
+the CTAP master key. Assertions and packed self-attestation sign
+`authenticatorData || clientDataHash` and return 114 raw signature bytes.
+Provisioned certificate attestation continues to use P-256.
 
 Records `0x50` through `0x68` hold 100 discoverable credentials in groups of
 four. Each occupied slot contains the credential ID, RP hash, RP display
@@ -148,9 +155,8 @@ and derivation.
 
 ## SM2 credential profile
 
-The default C profile uses COSE algorithm -54 and curve 9. Rust supports the
-same identifiers for registration, assertions and credential management; custom
-identifiers through ADMIN are not yet migrated. SM2 stores the same compact
+SM2 defaults to COSE algorithm -54 and curve 9. ADMIN can configure both
+identifiers for registration, assertions and credential management. SM2 stores the same compact
 34-byte credential ID as the other algorithms. Private-scalar derivation rejects
 zero and scalars at or above n-1 (SM2 signing needs the inverse of 1+d), retrying
 with a fresh nonce without modular reduction.
@@ -582,7 +588,7 @@ signature3309; DSA44 uses-48/public1312/signature2420. Label-1 carries public
 bytes; AKP has no OKP curve field or label-2 coordinate. Parameter metadata is
 shared by GetInfo, key selection, public encoding and streamed output. SM2
 configuration rejects both PQ COSE IDs. Full GetInfo algorithm order is
-`[-7,-8,-49,-48,SM2]`; restricted profiles retain `[-7,-8]`.
+`[-7,-8,-35,-53,-49,-48,SM2]`; restricted profiles retain `[-7,-8]`.
 
 ML-DSA makeCredential uses the same extension encoder as classic credentials,
 preserves UP/UV/ED flags and one counter increment, and splices the public bytes

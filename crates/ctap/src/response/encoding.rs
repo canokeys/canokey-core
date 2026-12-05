@@ -13,6 +13,7 @@ pub fn public_key_text() -> &'static [u8] {
 pub mod cose {
     pub const ES256: i32 = -7;
     pub const ES384: i32 = -35;
+    pub const ED448: i32 = -53;
     pub const EDDSA: i32 = -8;
     pub const MLDSA65: i32 = canokey_platform_api::mldsa::DSA65.cose;
     pub const MLDSA44: i32 = canokey_platform_api::mldsa::DSA44.cose;

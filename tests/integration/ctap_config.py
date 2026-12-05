@@ -7,7 +7,7 @@ from fido2 import cbor
 from fido2.ctap2.base import AuthenticatorData
 from fido2.ctap2.pin import PinProtocolV1
 from card_test import Card, connection
-from ctap_fixture import provision, mixed_management
+from ctap_fixture import provision, mixed_management, verify_credential
 
 
 def run(wire):
@@ -36,7 +36,7 @@ def run(wire):
         invalid = curve.to_bytes(4, "big", signed=True) + default[4:]
         card.cmd("reserved curve", 0x12, data=invalid, status=0x6a80)
         assert card.cmd("unchanged after invalid curve", 0x11) == default
-    for algorithm in [-7, -8, -35, -49, -48]:
+    for algorithm in [-7, -8, -35, -53, -49, -48]:
         invalid = default[:4] + algorithm.to_bytes(4, "big", signed=True)
         card.cmd("reserved algorithm", 0x12, data=invalid, status=0x6a80)
         assert card.cmd("unchanged after invalid algorithm", 0x11) == default
@@ -61,7 +61,7 @@ def run(wire):
             card.cmd("invalid config size", 0x12, data=bytes(size), status=0x6700)
             assert card.cmd("unchanged after invalid size", 0x11) == config
         fido()
-        assert [a["alg"] for a in call(4)[10]] == [-7, -8, -35, -49, -48, algorithm]
+        assert [a["alg"] for a in call(4)[10]] == [-7, -8, -35, -53, -49, -48, algorithm]
         mixed_management(call, verify_attestation, int.from_bytes(config[:4], "big", signed=True), algorithm)
         admin()
         card.cmd("verify", 0x20, data=b"123456")
@@ -75,7 +75,7 @@ def run(wire):
     wire.command("RESET")
     fido()
     info = call(4)
-    assert [a["alg"] for a in info[10]] == [-7, -8, -35, -49, -48, -65537]
+    assert [a["alg"] for a in info[10]] == [-7, -8, -35, -53, -49, -48, -65537]
     request = {1: hashlib.sha256(b"test").digest(), 2: {"id": "example.com"}, 3: {"id": b"user"},
                4: [{"type": "public-key", "alg": -54}]}
     call(1, request, 0x26)
@@ -89,7 +89,7 @@ def run(wire):
     call(7) # Credential reset preserves provisioned SM2 identifiers.
     retired = dict(handle)
     call(2, {1: "example.com", 2: request[1], 3: [retired]}, 0x2e)
-    assert [a["alg"] for a in call(4)[10]] == [-7, -8, -35, -49, -48, -65537]
+    assert [a["alg"] for a in call(4)[10]] == [-7, -8, -35, -53, -49, -48, -65537]
     # Factory recovery also revokes CTAP credentials, but retains manufacturing material.
     result = call(1, request)
     verify_attestation(result, request[1])
@@ -101,7 +101,7 @@ def run(wire):
     card.cmd("factory reset", 0x50, data=b"RESET")
     fido()
     call(2, {1: "example.com", 2: request[1], 3: [handle]}, 0x2e)
-    assert [a["alg"] for a in call(4)[10]] == [-7, -8, -35, -49, -48, -65537]
+    assert [a["alg"] for a in call(4)[10]] == [-7, -8, -35, -53, -49, -48, -65537]
     verify_attestation(call(1, request), request[1])
     wire.command(f"FAIL_READ {KEY_RECORD}")
     call(1, request, 0x7f)
@@ -133,13 +133,13 @@ def run(wire):
         # This one-shot read fault must survive self attestation and strict-PQ
         # certificate rejection: neither path may read the provisioned key.
         wire.command(f"FAIL_READ {key_record}")
-        for algorithm in [-7, -8, -35]:
+        for algorithm in [-7, -8, -35, -53]:
             result = call(1, request | {4: [{"type": "public-key", "alg": algorithm}]})
             assert result[1] == "packed"
             assert set(result[3]) == {"alg", "sig"}
             assert result[3]["alg"] == algorithm
             credential = AuthenticatorData(result[2]).credential_data
-            credential.public_key.verify(result[2] + request[1], result[3]["sig"])
+            verify_credential(credential.public_key, result[2] + request[1], result[3]["sig"])
         for algorithm in [-49, -48]:
             call(1, request | {4: [{"type": "public-key", "alg": algorithm}]}, 0x7f)
             card.cmd("strict PQ needs a certificate", 0xc0, status=0x6986)

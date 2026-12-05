@@ -96,7 +96,7 @@ def run(wire):
     for value in (False, True):
         call(2, {1: rp, 2: assertion_hash, 5: {"rk": value}}, 0x2b)
     credentials = []
-    for algorithm in [-7, -8, -35, -49, -48]:
+    for algorithm in [-7, -8, -35, -53, -49, -48]:
         request = {1: client_hash, 2: {"id": rp, "name": "Example"}, 3: user,
                    4: [{"type": "public-key", "alg": -999}, {"type": "public-key", "alg": algorithm}]}
         result = call(1, request)
@@ -119,10 +119,11 @@ def run(wire):
     assert wire.command("SIZE 79") == (4).to_bytes(4, "big")
     wire.command("RESET")
     select()
-    descriptor, key = next(item for item in credentials if item[1][3] == -35)
-    answer = call(2, {1: rp, 2: assertion_hash, 3: [descriptor], 5: {"up": False}})
-    verify_credential(key, answer[2] + assertion_hash, answer[3])
-    assert not AuthenticatorData(answer[2]).is_user_present()
+    for algorithm in (-53, -35):
+        descriptor, key = next(item for item in credentials if item[1][3] == algorithm)
+        answer = call(2, {1: rp, 2: assertion_hash, 3: [descriptor], 5: {"up": False}})
+        verify_credential(key, answer[2] + assertion_hash, answer[3])
+        assert not AuthenticatorData(answer[2]).is_user_present()
 
     # Rust loads the master for each operation; failures must never use an old
     # derived key, replace malformed storage, or publish a partial response.
@@ -677,7 +678,7 @@ def run(wire):
     call(6, {1: 2, 2: 4, 3: public, 4: protocol.authenticate(secret, encrypted + hashed),
              5: encrypted, 6: hashed})
     assert 12 not in call(4)
-    return {"passed": True, "algorithms": ["ES256", "Ed25519", "ES384", "SM2", "ML-DSA-65", "ML-DSA-44"], "checks": len(card.checks)}
+    return {"passed": True, "algorithms": ["ES256", "Ed25519", "Ed448", "ES384", "SM2", "ML-DSA-65", "ML-DSA-44"], "checks": len(card.checks)}
 
 
 def algorithm_policy(full_path, restricted_path):
@@ -694,7 +695,7 @@ def algorithm_policy(full_path, restricted_path):
                               data=bytes([command]) + (cbor.encode(params) if params is not None else b""))
             assert answer[0] == status, (command, answer.hex(), status)
             return cbor.decode(answer[1:]) if len(answer) > 1 else {}
-        assert [a["alg"] for a in call(source, 4)[10]] == [-7, -8, -35, -49, -48, -54]
+        assert [a["alg"] for a in call(source, 4)[10]] == [-7, -8, -35, -53, -49, -48, -54]
         assert [a["alg"] for a in call(target, 4)[10]] == [-7, -8]
         challenge = hashlib.sha256(b"policy migration").digest()
         rp = "policy.example"
