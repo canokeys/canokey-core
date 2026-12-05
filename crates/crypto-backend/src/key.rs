@@ -102,7 +102,13 @@ pub(super) fn operate(
                 out.as_mut_ptr(),
                 out.len(),
             ),
-            Agree => ck_key_ec_agree(algorithm, key, input.as_ptr(), input.len(), out.as_mut_ptr()),
+            Agree => ck_key_ec_agree(
+                algorithm,
+                key,
+                input.as_ptr(),
+                input.len(),
+                out.as_mut_ptr(),
+            ),
             #[cfg(any(feature = "ctap", feature = "piv"))]
             Sm2MessageDigest if algorithm == alg::SM2 => ck_sm2_message_digest(
                 key.bytes.as_mut_ptr(),

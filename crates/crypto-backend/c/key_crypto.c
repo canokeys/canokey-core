@@ -44,8 +44,8 @@ __attribute__((noinline)) int32_t ck_sm2_message_digest(ecc_key_t *key, const ui
 #endif
 
 // Isolate message-signing scratch from Weierstrass operations under LTO.
-static __attribute__((noinline)) int eddsa_message_sign(key_type_t alg, ecc_key_t *key, const uint8_t *input, size_t length,
-                                                          uint8_t *out) {
+static __attribute__((noinline)) int eddsa_message_sign(key_type_t alg, ecc_key_t *key, const uint8_t *input,
+                                                        size_t length, uint8_t *out) {
   if (ck_ecc_complete_key(alg, key) != 0 || ecc_sign(alg, key, input, length, out) != 0) {
     return -1;
   }

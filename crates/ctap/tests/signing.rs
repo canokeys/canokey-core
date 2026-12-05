@@ -20,7 +20,9 @@ impl signing::Primitive for Fixture<'_> {
         self.events.push(match algorithm {
             Algorithm::Es256 => "sha256",
             Algorithm::Sm2 => "sm2-za-digest",
-            Algorithm::Ed25519 | Algorithm::Es384 => panic!("algorithm signs the original message"),
+            Algorithm::Ed25519 | Algorithm::Ed448 | Algorithm::Es384 => {
+                panic!("algorithm signs the original message")
+            }
         });
         if self.failure == Some(Error::Digest) {
             return Err(Error::Digest);
@@ -66,12 +68,19 @@ impl Backend for Fixture<'_> {
 }
 #[test]
 fn standard_algorithms_choose_transcript_and_wire_encoding() {
-    for (algorithm, expected, length) in [
-        (Algorithm::Es256, vec!["sha256", "sign-digest", "der"], 72),
-        (Algorithm::Ed25519, vec!["sign-message", "raw"], 64),
+    for (algorithm, expected, raw_length, wire_length) in [
+        (
+            Algorithm::Es256,
+            vec!["sha256", "sign-digest", "der"],
+            64,
+            72,
+        ),
+        (Algorithm::Ed25519, vec!["sign-message", "raw"], 64, 64),
+        (Algorithm::Ed448, vec!["sign-message", "raw"], 114, 114),
         (
             Algorithm::Sm2,
             vec!["sm2-za-digest", "sign-digest", "raw"],
+            64,
             64,
         ),
     ] {
@@ -82,10 +91,10 @@ fn standard_algorithms_choose_transcript_and_wire_encoding() {
                 Fixture {
                     events: &mut events,
                     failure: None,
-                    length: 64
+                    length: raw_length
                 }
             ),
-            Ok(length)
+            Ok(wire_length)
         );
         assert_eq!(events, expected);
     }
