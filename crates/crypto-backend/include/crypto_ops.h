@@ -34,10 +34,19 @@ int32_t ck_key_ec_sign(uint8_t alg, rsa_key_t *material, const uint8_t *input, s
 int32_t ck_key_ec_agree(uint8_t alg, rsa_key_t *material, const uint8_t *input, size_t length, uint8_t *output);
 int32_t ck_sm2_message_digest(ecc_key_t *key, const uint8_t *input, size_t length, uint8_t *output);
 int32_t ck_crypto_aes192(const uint8_t *key, const uint8_t *input, uint8_t *output);
-/* The caller owns the lifecycle and validates all lengths and offsets. */
-void ck_stream_abort(void *scratch, uint8_t alg, uint8_t signature);
-const uint8_t *ck_stream_output(const void *scratch, uint8_t alg, uint8_t signature);
-int32_t ck_stream_refill(void *scratch, uint8_t alg, size_t remaining);
+/* The caller owns the lifecycle and validates all lengths and offsets.
+ * Stream kinds match the private state values in crypto-backend/src/stream.rs. */
+enum ck_stream_kind {
+  CK_STREAM_KIND_PUBLIC = 0x01,
+  CK_STREAM_KIND_SIGNING = 0x02,
+  CK_STREAM_KIND_SIGNATURE = 0x03,
+  CK_STREAM_KIND_DECAPSULATING = 0x04,
+};
+void ck_stream_abort(void *scratch, uint8_t alg, uint8_t kind);
+const uint8_t *ck_stream_output(const void *scratch, uint8_t alg, uint8_t kind);
+/* Produce the next public or signature chunk; return its length or -1. */
+int32_t ck_stream_refill(void *scratch, uint8_t alg, uint8_t kind, size_t remaining);
+/* Return the length of the first public-key chunk, or -1. */
 int32_t ck_stream_public_init(uint8_t alg, void *scratch, const uint8_t *input);
 int32_t ck_stream_sign_init(uint8_t alg, void *scratch, const uint8_t *input);
 int32_t ck_stream_sm2_identity(void *scratch, const uint8_t *input, size_t n);

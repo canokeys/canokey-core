@@ -531,10 +531,8 @@ fn device_samples_mode_once_and_keeps_it_until_reset() {
             ..Board::default()
         };
         // SAFETY: The transport fixture serializes this call and owns the fake controller state.
-        assert_eq!(
-            unsafe { run_with::<crate::callback_provider::CallbackProvider>(true) },
-            Stop::Iteration
-        );
+        let result = unsafe { run_with::<crate::callback_provider::CallbackProvider>(true) };
+        assert_eq!(result, Stop::Iteration);
         let b = board();
         let nfc = scenario == 1;
         assert_eq!(b.tick, 0);

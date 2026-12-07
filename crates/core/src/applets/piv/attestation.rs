@@ -40,18 +40,20 @@ const P256_SIGNATURE_CAPACITY: usize = P256_SIGNATURE_BYTES + 9;
 const HASH_CHUNK_BYTES: usize = 64;
 // DER AlgorithmIdentifier for ecdsa-with-SHA256 (OID 1.2.840.10045.4.3.2).
 const SIGNATURE_ALGORITHM: &[u8] = b"\x30\x0a\x06\x08\x2a\x86\x48\xce\x3d\x04\x03\x02";
-// NIST AlgorithmIdentifier OIDs, ordered by the consecutive platform_api::alg IDs.
-const PQ_OIDS: [[u8; 9]; 4] = [
-    *b"\x60\x86\x48\x01\x65\x03\x04\x04\x02", // ML-KEM-768
-    *b"\x60\x86\x48\x01\x65\x03\x04\x03\x12", // ML-DSA-65
-    *b"\x60\x86\x48\x01\x65\x03\x04\x04\x01", // ML-KEM-512
-    *b"\x60\x86\x48\x01\x65\x03\x04\x03\x11", // ML-DSA-44
-];
-const _: () = {
-    assert!(alg::MLDSA65 == alg::MLKEM768 + 1);
-    assert!(alg::MLKEM512 == alg::MLKEM768 + 2);
-    assert!(alg::MLDSA44 == alg::MLKEM768 + 3);
-};
+// NIST AlgorithmIdentifier OIDs share the 2.16.840.1.101.3.4 prefix. The
+// last two arcs are 3.17..19 for ML-DSA-44/65/87 and 4.1..3 for ML-KEM-512/768/1024.
+const PQ_OID_PREFIX: [u8; 9] = *b"\x60\x86\x48\x01\x65\x03\x04\x00\x00";
+fn pq_oid_suffix(a: u8) -> Option<[u8; 2]> {
+    Some(match a {
+        alg::MLDSA44 => [0x03, 0x11],
+        alg::MLDSA65 => [0x03, 0x12],
+        alg::MLDSA87 => [0x03, 0x13],
+        alg::MLKEM512 => [0x04, 0x01],
+        alg::MLKEM768 => [0x04, 0x02],
+        alg::MLKEM1024 => [0x04, 0x03],
+        _ => return None,
+    })
+}
 // Keep the small plan fields before the large public-key workspace so Thumb-1
 // can address them relative to one base without deep field offsets.
 #[repr(C)]
@@ -251,23 +253,24 @@ impl Attestation {
             self.wrap(ri, rs, DER_SEQUENCE)?;
             self.wrap(bi, bs, DER_BIT_STRING)?;
         } else {
-            let oid: &[u8] =
-                if let Some(oid) = PQ_OIDS.get(usize::from(a.wrapping_sub(alg::MLKEM768))) {
-                    oid
-                } else {
-                    match a {
-                        alg::P256 => b"\x2a\x86\x48\xce\x3d\x03\x01\x07",
-                        alg::SECP256K1 => b"\x2b\x81\x04\x00\x0a",
-                        alg::P384 => b"\x2b\x81\x04\x00\x22",
-                        alg::P521 => b"\x2b\x81\x04\x00\x23",
-                        alg::SM2 => b"\x2a\x81\x1c\xcf\x55\x01\x82\x2d",
-                        alg::X448 => b"\x2b\x65\x6f",
-                        alg::ED448 => b"\x2b\x65\x71",
-                        alg::ED25519 => b"\x2b\x65\x70",
-                        alg::X25519 => b"\x2b\x65\x6e",
-                        _ => return Err(Sw::WRONG_DATA),
-                    }
-                };
+            let mut pq = PQ_OID_PREFIX;
+            let oid: &[u8] = if let Some(suffix) = pq_oid_suffix(a) {
+                pq[7..].copy_from_slice(&suffix);
+                &pq
+            } else {
+                match a {
+                    alg::P256 => b"\x2a\x86\x48\xce\x3d\x03\x01\x07",
+                    alg::SECP256K1 => b"\x2b\x81\x04\x00\x0a",
+                    alg::P384 => b"\x2b\x81\x04\x00\x22",
+                    alg::P521 => b"\x2b\x81\x04\x00\x23",
+                    alg::SM2 => b"\x2a\x81\x1c\xcf\x55\x01\x82\x2d",
+                    alg::X448 => b"\x2b\x65\x6f",
+                    alg::ED448 => b"\x2b\x65\x71",
+                    alg::ED25519 => b"\x2b\x65\x70",
+                    alg::X25519 => b"\x2b\x65\x6e",
+                    _ => return Err(Sw::WRONG_DATA),
+                }
+            };
             let ec = matches!(
                 a,
                 alg::P256 | alg::SECP256K1 | alg::P384 | alg::P521 | alg::SM2

@@ -346,12 +346,13 @@ def management_rotation(c):
 def algorithm_configuration(c):
     c.wire.command("RESET")
     c.select()
-    expected = bytes.fromhex("01e00516e1531554e2e3e4e5e8e9")
+    expected = bytes.fromhex("01e00516e1531554e3e6e2e5e8e9e4e7")
     assert c.cmd("public_algorithm_configuration", 0xEE, 1, 0) == expected
     c.cmd("unauthorized_algorithm_write", 0xEE, 2, 0, expected, le=None, status=0x6982)
     c.auth()
     c.cmd("write_default_algorithms", 0xEE, 2, 0, expected, le=None)
-    for index, value in ((13, 0xE8), (9, 0xE2), (10, 0xE5), (11, 0xE4), (1, 0xFF), (1, 0x11), (1, 0x03)):
+    for index, value in ((13, 0xE8), (9, 0xE3), (10, 0xE5), (11, 0xE4), (14, 0xE7), (15, 0xE2),
+                         (1, 0xFF), (1, 0x11), (1, 0x03)):
         invalid = bytearray(expected)
         invalid[index] = value
         c.cmd("reject_conflicting_algorithm", 0xEE, 2, 0, bytes(invalid),
@@ -366,7 +367,7 @@ def algorithm_configuration(c):
               le=None, status=0x6A80)
         assert c.cmd("invalid_disabled_mapping_preserved", 0xEE, 1, 0) == disabled
     c.cmd("disabled_small_pq_generate", 0x47, 0, 0x9A,
-          tlv(0xAC, tlv(0x80, b"\xe4")), status=0x6A80)
+          tlv(0xAC, tlv(0x80, b"\xe2")), status=0x6A80)
     c.cmd("restore_enabled_algorithms", 0xEE, 2, 0, expected, le=None)
     c.wire.command("RESET")
     c.select()
@@ -661,7 +662,7 @@ def encoding_regressions(c):
     assert fields(c.cmd("alice_public_encoding", 0xf7, 0, 0x9a))[4] == bytes.fromhex("8620") + ALICE_PUBLIC
     exercise(c, 4, x25519.X25519PrivateKey.from_private_bytes(ALICE_PRIVATE_LE).public_key())
     for seed in (bytes(32), bytes([255]) * 32, bytes(i * 2 + 1 for i in range(32)), bytes(i * 3 + 1 for i in range(32))):
-        c.cmd("mldsa_fixed_seed", 0xfe, 0xe2, 0x9a, tlv(9, seed))
+        c.cmd("mldsa_fixed_seed", 0xfe, 0xe3, 0x9a, tlv(9, seed))
         public = mldsa.MLDSA65PrivateKey.from_seed_bytes(seed).public_key().public_bytes_raw()
         expected = bytes.fromhex("868207a0") + public
         assert len(public) == 1952
@@ -671,10 +672,12 @@ def encoding_regressions(c):
 
 def pq_keys(c):
     for alg, cls, private_cls, size, seed_tag, public_size, signature_size in [
-        (0xE2, mldsa.MLDSA65PublicKey, mldsa.MLDSA65PrivateKey, 32, 9, 1952, 3309),
-        (0xE3, mlkem.MLKEM768PublicKey, mlkem.MLKEM768PrivateKey, 64, 10, 1184, 0),
-        (0xE4, mldsa.MLDSA44PublicKey, mldsa.MLDSA44PrivateKey, 32, 9, 1312, 2420),
+        (0xE2, mldsa.MLDSA44PublicKey, mldsa.MLDSA44PrivateKey, 32, 9, 1312, 2420),
+        (0xE3, mldsa.MLDSA65PublicKey, mldsa.MLDSA65PrivateKey, 32, 9, 1952, 3309),
+        (0xE4, mldsa.MLDSA87PublicKey, mldsa.MLDSA87PrivateKey, 32, 9, 2592, 4627),
         (0xE5, MLKEM512PublicKey, MLKEM512PrivateKey, 64, 10, 800, 0),
+        (0xE6, mlkem.MLKEM768PublicKey, mlkem.MLKEM768PrivateKey, 64, 10, 1184, 0),
+        (0xE7, mlkem.MLKEM1024PublicKey, mlkem.MLKEM1024PrivateKey, 64, 10, 1568, 0),
     ]:
         for imported in [False, True]:
             if imported:
@@ -736,12 +739,15 @@ def pq_seed_lifecycle(c):
     config = c.cmd("read_before_custom_pq", 0xEE, 1, 0)
     custom = bytearray(config)
     custom[8:12] = bytes([0x56, 0x57, 0x58, 0x59])
+    custom[14:16] = bytes([0x5A, 0x5B])
     c.cmd("custom_pq_mapping", 0xEE, 2, 0, bytes(custom))
     for algorithm, tag, size, base, cls in (
         (0x56, 9, 32, 0x80, mldsa.MLDSA65PrivateKey),
         (0x57, 10, 64, 0x40, mlkem.MLKEM768PrivateKey),
         (0x58, 9, 32, 0x60, mldsa.MLDSA44PrivateKey),
         (0x59, 10, 64, 0x20, MLKEM512PrivateKey),
+        (0x5A, 9, 32, 0xA0, mldsa.MLDSA87PrivateKey),
+        (0x5B, 10, 64, 0x60, mlkem.MLKEM1024PrivateKey),
     ):
         seed = bytes(range(base, base + size))
         body = tlv(tag, seed)
@@ -807,7 +813,7 @@ def pq_replacement(c):
                 assert not answer and (sw1, sw2) == (0x67, 0x00)
         # Leave at least one response fragment unread for every algorithm;
         # only draining the final fragment may publish the staged key.
-        for _ in range({0xE2: 5, 0xE3: 2, 0xE4: 3, 0xE5: 1}[algorithm]):
+        for _ in range({0xE2: 3, 0xE3: 5, 0xE4: 7, 0xE5: 1, 0xE6: 2, 0xE7: 4}[algorithm]):
             c.raw(f"partial_pq_public_{interruption}", 0xC0, le=256, status=0x61FF)
         if interruption == "reset":
             c.wire.command("RESET")
@@ -818,7 +824,7 @@ def pq_replacement(c):
             c.raw("closed_pq_response", 0xC0, le=256, status=0x6986)
         c.select()
 
-    for algorithm in (0xE2, 0xE3, 0xE4, 0xE5):
+    for algorithm in range(0xE2, 0xE8):
         body = tlv(0xAC, tlv(0x80, bytes([algorithm])))
         for interruption in interruptions:
             interrupt_generation(body, algorithm, interruption)
@@ -1144,10 +1150,12 @@ def attestation(c):
     serial = c.cmd("attestation_device_serial", 0xF8)
     assert len(serial) == 4
     pq_subjects = {
-        11: (0xE2, mldsa.MLDSA65PublicKey),
-        12: (0xE3, mlkem.MLKEM768PublicKey),
-        13: (0xE4, mldsa.MLDSA44PublicKey),
+        11: (0xE3, mldsa.MLDSA65PublicKey),
+        12: (0xE6, mlkem.MLKEM768PublicKey),
+        13: (0xE2, mldsa.MLDSA44PublicKey),
         14: (0xE5, MLKEM512PublicKey),
+        16: (0xE4, mldsa.MLDSA87PublicKey),
+        17: (0xE7, mlkem.MLKEM1024PublicKey),
     }
     for alg in list(range(9)) + [10, *pq_subjects]:
         if alg in pq_subjects:
@@ -1292,21 +1300,21 @@ def interruptions(c):
     raw("stream_before_algorithm_change", 0x87, 0xFF, 0x9A, empty[:2], cla=0x10)
     raw("changed_stream_algorithm_rejected", 0x87, 0xE0, 0x9A, empty[2:], status=0x6A80)
     public.verify(c.ga(3, 0x9A, b"recovered"), b"recovered")
-    raw("pq_partial_public", 0x47, 0, 0x9A, tlv(0xAC, tlv(0x80, b"\xe2")), le=1, status=0x61FF)
+    raw("pq_partial_public", 0x47, 0, 0x9A, tlv(0xAC, tlv(0x80, b"\xe3")), le=1, status=0x61FF)
     c.select()
     raw("abandoned_public_not_readable", 0xC0, le=256, status=0x6986)
     assert fields(c.cmd("abandoned_generation_keeps_ed25519", 0xF7, 0, 0x9A))[1] == b"\xe0"
-    c.cmd("complete_pq_for_signing", 0x47, 0, 0x9A, tlv(0xAC, tlv(0x80, b"\xe2")))
+    c.cmd("complete_pq_for_signing", 0x47, 0, 0x9A, tlv(0xAC, tlv(0x80, b"\xe3")))
     c.verify()
     body = tlv(0x7C, tlv(0x82, b"") + tlv(0x81, b"x" * 1000))
-    raw("pq_partial_sign", 0x87, 0xE2, 0x9A, body[:80], cla=0x10)
+    raw("pq_partial_sign", 0x87, 0xE3, 0x9A, body[:80], cla=0x10)
     c.select()
     c.wire.command("RESET")
     c.select()
     c.auth()
     c.verify()
     reply = c.cmd(
-        "pq_after_abort", 0x87, 0xE2, 0x9A, tlv(0x7C, tlv(0x82, b"") + tlv(0x81, b"abort recovery"))
+        "pq_after_abort", 0x87, 0xE3, 0x9A, tlv(0x7C, tlv(0x82, b"") + tlv(0x81, b"abort recovery"))
     )
     public = mldsa.MLDSA65PublicKey.from_public_bytes(
         fields(fields(c.cmd("pq_after_abort_public", 0xF7, 0, 0x9A))[4])[0x86]
@@ -1367,7 +1375,7 @@ def reset_and_persistence(c, issuer_key, issuer):
     c.cmd("rotate_management", 0xFF, 0xFF, 0xFF, bytes([0x0A, 0x9B, 24]) + new, le=None)
     c.auth(new)
     original_config = c.cmd("read_algorithms", 0xEE, 1, 0)
-    config = bytes.fromhex("0122055152531554e2e3e4e5e8e9")
+    config = bytes.fromhex("0122055152531554e3e6e2e5e8e9e4e7")
     c.cmd("write_algorithms", 0xEE, 2, 0, bytes(config), le=None)
     c.wire.command("RESET")
     c.select()

@@ -17,6 +17,7 @@ pub mod cose {
     pub const EDDSA: i32 = -8;
     pub const MLDSA65: i32 = canokey_platform_api::mldsa::DSA65.cose;
     pub const MLDSA44: i32 = canokey_platform_api::mldsa::DSA44.cose;
+    pub const MLDSA87: i32 = canokey_platform_api::mldsa::DSA87.cose;
     pub const CRV: i8 = -1;
     pub const X: i8 = -2;
     pub const Y: i8 = -3;
@@ -157,6 +158,7 @@ pub fn mldsa_header(algorithm: u8) -> Result<&'static [u8], EncodeError> {
     match algorithm {
         canokey_platform_api::alg::MLDSA65 => Ok(COSE_MLDSA65),
         canokey_platform_api::alg::MLDSA44 => Ok(COSE_MLDSA44),
+        canokey_platform_api::alg::MLDSA87 => Ok(COSE_MLDSA87),
         _ => Err(EncodeError),
     }
 }

@@ -60,10 +60,11 @@ def provision(card):
 
 def verify_credential(key, message, signature):
     """Verify the selected COSE key with an independent crypto implementation."""
-    if key[3] in (-49, -48):
+    if key[3] in (-49, -48, -50):
         public_type, public_bytes, signature_bytes = {
             -49: (mldsa.MLDSA65PublicKey, 1952, 3309),
             -48: (mldsa.MLDSA44PublicKey, 1312, 2420),
+            -50: (mldsa.MLDSA87PublicKey, 2592, 4627),
         }[key[3]]
         assert set(key) == {1, 3, -1} and key[1] == 7 and len(key[-1]) == public_bytes
         assert len(signature) == signature_bytes
@@ -90,7 +91,7 @@ def mixed_management(call, verify_attestation, curve=9, algorithm=-54, cycle=lam
     rp = "otherprotocol://myfidousingwebsite.hostingprovider.net"
     challenge = hashlib.sha256(b"mixed management").digest()
     expected = []
-    for i, alg in enumerate([algorithm, -49, -7, -48, -8, algorithm]):
+    for i, alg in enumerate([algorithm, -49, -7, -48, -50, -8, algorithm]):
         result = call(1, {1: challenge, 2: {"id": rp}, 3: {"id": bytes([i])},
                           4: [{"type": "public-key", "alg": alg}],
                           6: {"thirdPartyPayment": True} | ({"largeBlobKey": True} if i < 3 else {}),
@@ -99,13 +100,13 @@ def mixed_management(call, verify_attestation, curve=9, algorithm=-54, cycle=lam
         credential = AuthenticatorData(result[2]).credential_data
         key = credential.public_key
         assert key[3] == alg
-        assert key[1] == (7 if alg in (-49, -48) else 1 if alg == -8 else 2)
-        if alg in (-49, -48):
-            assert set(key) == {1, 3, -1} and len(key[-1]) == (1952 if alg == -49 else 1312)
+        assert key[1] == (7 if alg in (-49, -48, -50) else 1 if alg == -8 else 2)
+        if alg in (-49, -48, -50):
+            assert set(key) == {1, 3, -1} and len(key[-1]) == {-49: 1952, -48: 1312, -50: 2592}[alg]
         else:
             assert key[-1] == (6 if alg == -8 else 1 if alg == -7 else curve)
             assert len(key[-2]) == 32
-        if alg not in (-49, -48, -8):
+        if alg not in (-49, -48, -50, -8):
             assert len(key[-3]) == 32
         blob_key = result.get(5)
         assert (blob_key is not None) == (i < 3)
@@ -119,9 +120,9 @@ def mixed_management(call, verify_attestation, curve=9, algorithm=-54, cycle=lam
             cycle()
             answer = call(2, {1: rp, 2: challenge} | allow) if position == 0 else call(8)
             assert answer[1] == descriptor and answer[4] == {"id": bytes([i])}
-            assert answer.get(5) == (6 if position == 0 else None)
+            assert answer.get(5) == (len(expected) if position == 0 else None)
             assert answer.get(7) == blob_key
-            if key[3] in (-7, -8, -49, -48):
+            if key[3] in (-7, -8, -49, -48, -50):
                 verify_credential(key, answer[2] + challenge, answer[3])
     call(2, {1: rp, 2: challenge, 3: [{"id": b"unknown", "type": "public-key"}]}, status=0x2e)
     protocol = PinProtocolV1()
@@ -143,7 +144,7 @@ def mixed_management(call, verify_attestation, curve=9, algorithm=-54, cycle=lam
             result = call(10, begin if i == 0 else {1: 5})
             assert result[6] == {"id": bytes([i])}
             assert result[7] == descriptor and result[8] == key
-            assert result.get(9) == (6 if i == 0 else None)
+            assert result.get(9) == (len(expected) if i == 0 else None)
             assert result.get(11) == blob_key
         call(10, {1: 5}, status=0x30)
     call(7)

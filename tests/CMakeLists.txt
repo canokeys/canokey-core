@@ -308,15 +308,13 @@ if(BUILD_TESTING)
   endif()
   if(CANOKEY_APPLET_OPENPGP AND CANOKEY_APPLET_PIV AND CANOKEY_APPLET_ADMIN AND CANOKEY_APPLET_PASS AND CANOKEY_APPLET_OATH)
     if(CANOKEY_PLATFORM_STORAGE_FIXTURE)
-      if(CANOKEY_PLATFORM_STORAGE_MANIFEST)
-        set(storage_bridge "${CMAKE_CURRENT_BINARY_DIR}/platform-storage/release/examples/libfixture.a")
-        add_custom_target(platform-storage-bridge
-          COMMAND ${CARGO} +${CANOKEY_RUST_TOOLCHAIN} build
-            --manifest-path "${CANOKEY_PLATFORM_STORAGE_MANIFEST}"
-            --target-dir "${CMAKE_CURRENT_BINARY_DIR}/platform-storage"
-            --release --example fixture --features applet-fixture
-          BYPRODUCTS "${storage_bridge}" VERBATIM)
-      endif()
+      set(storage_bridge "${CMAKE_CURRENT_BINARY_DIR}/platform-storage/release/examples/libfixture.a")
+      add_custom_target(platform-storage-bridge
+        COMMAND ${CARGO} +${CANOKEY_RUST_TOOLCHAIN} build
+          --manifest-path "${CANOKEY_PLATFORM_STORAGE_MANIFEST}"
+          --target-dir "${CMAKE_CURRENT_BINARY_DIR}/platform-storage"
+          --release --example fixture --features applet-fixture
+        BYPRODUCTS "${storage_bridge}" VERBATIM)
       add_library(storage-fixture-native STATIC
         ${CANOKEY_ROOT}/tests/support/services.c ${CANOKEY_PLATFORM_STORAGE_FIXTURE}
         ${CANOKEY_ROOT}/third_party/littlefs/lfs.c ${CANOKEY_ROOT}/third_party/littlefs/lfs_util.c)
@@ -331,9 +329,7 @@ if(BUILD_TESTING)
         target_compile_options(storage-fixture-native PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
       endif()
       target_link_libraries(storage-fixture-native PRIVATE OpenSSL::Crypto test-card-crypto-backend)
-      if(CANOKEY_PLATFORM_STORAGE_MANIFEST)
-        add_dependencies(storage-fixture-native platform-storage-bridge)
-      endif()
+      add_dependencies(storage-fixture-native platform-storage-bridge)
       add_rust_card(storage-applet-host FALSE storage-applet-host)
       add_test(NAME native-storage-response COMMAND "${Python3_EXECUTABLE}"
         "${CANOKEY_ROOT}/tests/support/native_storage_faults.py"

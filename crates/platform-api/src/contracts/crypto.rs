@@ -245,6 +245,8 @@ pub mod alg {
     pub const MLDSA44: u8 = 13;
     pub const ED448: u8 = 14;
     pub const X448: u8 = 15;
+    pub const MLDSA87: u8 = 16;
+    pub const MLKEM1024: u8 = 17;
 }
 
 /// Offsets within KeyMaterial.bytes (after the native bits/reserved words).
@@ -305,20 +307,31 @@ pub mod mldsa {
         public_bytes: 1312,
         signature_bytes: 2420,
     };
-    pub const PARAMETER_SETS: [Parameters; 2] = [DSA65, DSA44];
-    pub fn from_cose(cose: i32) -> Option<Parameters> {
-        if cose == DSA65.cose {
-            Some(DSA65)
-        } else if cose == DSA44.cose {
-            Some(DSA44)
-        } else {
-            None
+    /// FIPS 204 ML-DSA-87. Its public key exceeds the stream workspace, so
+    /// backends emit it in two chunks.
+    pub const DSA87: Parameters = Parameters {
+        algorithm: super::alg::MLDSA87,
+        cose: -50,
+        public_bytes: 2592,
+        signature_bytes: 4627,
+    };
+    pub const PARAMETER_SETS: [Parameters; 3] = [DSA65, DSA44, DSA87];
+    /// Core algorithm for a COSE ML-DSA identifier. A literal match keeps the
+    /// lookup inline at both CTAP call sites.
+    pub const fn algorithm_from_cose(cose: i32) -> Option<u8> {
+        match cose {
+            -48 => Some(super::alg::MLDSA44),
+            -49 => Some(super::alg::MLDSA65),
+            -50 => Some(super::alg::MLDSA87),
+            _ => None,
         }
     }
+    const _: () = assert!(DSA44.cose == -48 && DSA65.cose == -49 && DSA87.cose == -50);
     pub const fn parameters(algorithm: u8) -> Option<Parameters> {
         match algorithm {
             super::alg::MLDSA65 => Some(DSA65),
             super::alg::MLDSA44 => Some(DSA44),
+            super::alg::MLDSA87 => Some(DSA87),
             _ => None,
         }
     }
@@ -339,10 +352,16 @@ pub mod mlkem {
         public_bytes: 800,
         ciphertext_bytes: 768,
     };
+    /// FIPS 203 ML-KEM-1024 sizes.
+    pub const KEM1024: Parameters = Parameters {
+        public_bytes: 1568,
+        ciphertext_bytes: 1568,
+    };
     pub const fn parameters(algorithm: u8) -> Option<Parameters> {
         match algorithm {
             super::alg::MLKEM768 => Some(KEM768),
             super::alg::MLKEM512 => Some(KEM512),
+            super::alg::MLKEM1024 => Some(KEM1024),
             _ => None,
         }
     }

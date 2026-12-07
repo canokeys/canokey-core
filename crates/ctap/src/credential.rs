@@ -30,6 +30,7 @@ pub enum Scheme {
     MlDsa44 = 0x04,
     P384 = 0x05,
     Ed448 = 0x06,
+    MlDsa87 = 0x07,
 }
 impl Scheme {
     pub fn decode(byte: u8) -> Option<Self> {
@@ -41,6 +42,7 @@ impl Scheme {
             0x04 => Some(Self::MlDsa44),
             0x05 => Some(Self::P384),
             0x06 => Some(Self::Ed448),
+            0x07 => Some(Self::MlDsa87),
             _ => None,
         }
     }
@@ -232,7 +234,7 @@ pub fn valid_signing_seed(scheme: Scheme, seed: &[u8]) -> bool {
         Scheme::P256 => &P256_ORDER,
         Scheme::Sm2 => &SM2_LIMIT,
         Scheme::Ed448 => return seed.len() == canokey_platform_api::curve448::ED448_BYTES,
-        Scheme::Ed25519 | Scheme::MlDsa65 | Scheme::MlDsa44 => return true,
+        Scheme::Ed25519 | Scheme::MlDsa65 | Scheme::MlDsa44 | Scheme::MlDsa87 => return true,
     };
     seed.len() == limit.len() && seed.iter().any(|byte| *byte != 0x00) && seed < limit
 }

@@ -87,6 +87,15 @@ rustc --edition=2024 crates/platform-api/codegen/abi.rs -o /tmp/canokey-port-abi
 
 ## Transport and CTAP regressions
 
+`hid-core` exercises the production HID mailbox, framing, execution policy and
+CTAP applet with simulated I/O and native crypto. It covers staged ClientPIN,
+streamed GetInfo, sequencing, timeout, cancellation and INIT resynchronization.
+`ctap-normal` exercises the APDU applet with independent CBOR and signature
+verification, including packed attestation, ML-DSA response streaming and
+credential reuse across full and restricted builds. `ctap-config` checks
+configuration, boot with missing or malformed attestation material, and repair
+via ADMIN.
+
 The wire tests in `tests/CMakeLists.txt` replay packet sequences and expected
 responses from `tests/fixtures/` through the Rust test card. The runner
 reports results by case ID and checks CCID, NFC, WebUSB control, bulk CCID
@@ -116,10 +125,6 @@ complete product call-path stack are qualified on hardware.
 The full host CI and its deb-producing job use Ubuntu 24.04 together. The pinned
 pinentry 1.2.1 mock requires libassuan API 2; binary deb, GnuPG and FIDO caches
 include the distribution to prevent reuse across incompatible runner ABIs.
-
-The historical C-to-Rust case mapping identifies the original regressions
-and their initial replacements. Use the current suites above for validation.
-[Legacy test replacement ledger](https://github.com/canokeys/canokey-core/blob/e93d926a0b4c14342e29a22b92c54a35370dea72/docs/testing/legacy-test-coverage.md)
 
 ## Fuzzing
 
@@ -164,12 +169,9 @@ and sanitizer reports are the bug oracle. For differential comparison of a
 device against the host engine, see `tools/hil/differential_replay.py` in the
 platform repository.
 
-`ENABLE_TESTS` enables the LittleFS helper suite and native ASan/UBSan coverage.
-`BUILD_TESTING` controls regression registration. Native crypto cleanup also
+`ENABLE_TESTS` enables native ASan/UBSan instrumentation and adds the LittleFS
+helper suite when `BUILD_TESTING` is enabled. Native crypto cleanup also
 requires Linux ASan/LeakSanitizer coverage; macOS alone is not a leak oracle.
-Platform storage integration fixtures require explicit
-`CANOKEY_PLATFORM_STORAGE_FIXTURE` and `CANOKEY_PLATFORM_STORAGE_STUBS` paths
-from the CIU port. Host-only checkouts do not depend on parent hardware sources.
 
 ## Explicit profiles
 
@@ -200,6 +202,10 @@ cmake -S . -B build/openpgp-only -DCANOKEY_PROFILE=custom -DCANOKEY_APPLET_OPENP
 
 ## External clients and hardware
 
+`tests/fixtures/fido2-conformance.json` is metadata for the external FIDO
+conformance tooling for authenticator version 310. For the current
+GetInfo capabilities, see the [CTAP applet contract](../applets/ctap.md#commands-and-capabilities).
+
 The FIDO installer patches the pinned PC/SC client to retain other clients'
 selection on disconnect and reselect FIDO after reconnect. Its fake-connection
 regressions run before any device tests; firmware still requires explicit FIDO
@@ -210,7 +216,7 @@ their virtual PC/SC daemon. This supplies a fresh NFC presence event for each
 FIDO APDU while preserving the session. The `virtual-pcsc` test
 exercises single-use NFC presence with this option disabled.
 
-Go manifests belong to `tests/pcsc/`. Compile/run each legacy Go test file
+Go manifests belong to `tests/pcsc/`. Run each Go test file
 separately because helper names overlap:
 
 ```sh
@@ -229,13 +235,13 @@ remain installed for the process lifetime; the one-shot IRQ hook never enters
 Core. Three retained states cover PIN authorization, unread FIDO response and
 PKE-backed HID RX. Its USB_CLEANUP_IRQ markers report each state's wipe count
 and the total number of passing injections. All reached erasure call sites are
-tested under both lifecycle forms; the current full profile has200 injections.
+tested under both lifecycle forms.
 The interrupted service cannot reopen class RX or execute injected class traffic.
 A subsequent service restores admission exactly once, with stale output denied,
 authorization revoked and PKE released. The injection points cover the reached erasure calls. Physical timing and
 instruction-level IRQ or endpoint failures require separate acceptance.
 
-`ctap-normal` verifies254-byte RP disclosure decisions, first-byte/suffix
+`ctap-normal` verifies 254-byte RP disclosure decisions, first-byte/suffix
 mutations, packed attestations and the signed full RP hash through Rust's real
 host APDU applet. These tests do not establish physical or release acceptance.
 
@@ -243,7 +249,7 @@ host APDU applet. These tests do not establish physical or release acceptance.
 runner (`--nfc-source-faults`). It uses one fixed Provider, production NFC
 FIFO/IRQ and dispatch, actual Core and native key operations. The staging and
 Memory capabilities inject failed reads and HALT/deselect before/after reads,
-at each reached64-byte consumer erasure, and during clear/release. Per-case
+at each reached 64-byte consumer erasure, and during clear/release. Per-case
 NFC_SOURCE_CASE markers record fault, source reads, single cleanup/release,
 zero key operations and recovery. Deselect also checks the deferred protocol
 echo, independently of suppressed APDU output. A healthy reference request
@@ -253,9 +259,13 @@ These schedules cover the modeled read and erasure boundaries.
 
 ### Native response-file reads
 
-The optional platform LittleFS fixture also registers
-`native-storage-response`. It runs the response-file checks through the
-real native storage adapter and platform transaction engine over Core APDUs.
+The optional platform LittleFS fixture requires the full profile and
+`BUILD_TESTING=ON`. Set `CANOKEY_PLATFORM_STORAGE_FIXTURE` to the platform C
+fixture, `CANOKEY_PLATFORM_STORAGE_STUBS` to its header directory and
+`CANOKEY_PLATFORM_STORAGE_MANIFEST` to the Cargo manifest providing the
+`fixture` example with the `applet-fixture` feature. The resulting
+`native-storage-response` test exercises the native storage adapter and
+platform transaction engine through Core APDUs.
 The platform fixture must inject file-read results below its production service
 validation; injecting at ck_platform_read_at would miss a service that rejects
 all short reads. The driver independently verifies complete registration and
@@ -267,6 +277,7 @@ LittleFS C sources with ASan/UBSan. Platform CI runs this fixture with Linux
 leak checks.
 
 ```sh
-ctest --test-dir <platform-fixture-build> \
+cmake --build build/storage-host --target storage-applet-host-build
+ctest --test-dir build/storage-host \
   -R '^native-storage-response$' --output-on-failure
 ```

@@ -27,7 +27,7 @@ impl Sm2 {
         // Same reserved COSE identifiers as the C profile.
         if matches!(value.curve, 0..=8 | 256..=259)
             || matches!(value.algorithm, -7 | -8)
-            || canokey_platform_api::mldsa::from_cose(value.algorithm).is_some()
+            || canokey_platform_api::mldsa::algorithm_from_cose(value.algorithm).is_some()
         {
             return None;
         }

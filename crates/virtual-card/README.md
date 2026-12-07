@@ -32,10 +32,9 @@ crypto builds. Keep this Python environment separate from the legacy
 `fido2-tests/.venv`: that integration suite pins and patches python-fido2 0.9.3,
 whereas the Rust correctness suite uses python-fido2 2.x or newer.
 
-The full APDU replay host build also includes this tool and its tests.
-`BUILD_TESTING=OFF` omits regression targets without removing either host tool. `ENABLE_TESTS=ON` builds this Rust UDP executable and the complete Rust suite,
-with the independent native LittleFS helper tests. The legacy C APDU test
-executable and its compilation dependency closure have been removed.
+The full APDU replay host build also includes this tool. `BUILD_TESTING` controls
+regression registration. See the [host test guide](../../docs/testing/README.md)
+for the independent LittleFS helper tests.
 The PC/SC IFD library also uses this crate. Native host identity queries return
 the synthetic firmware version `0.0.0` and product `CanoKey Rust Virtual Card`;
 these are host compatibility identifiers, not device release metadata.
@@ -48,18 +47,17 @@ these are host compatibility identifiers, not device release metadata.
 - `CANOKEY_VIRT_LFS_ROOT` retains its name and default path
   `/tmp/canokey-fido-hid-over-udp-lfs-root`, but selects a **host record image**,
   not a LittleFS image. Use a separate path when retaining old C test data.
-- `CANOKEY_VIRT_RESET_STORAGE` defaults to `1`, as before. Set `0` to keep
+- `CANOKEY_VIRT_RESET_STORAGE` defaults to `1`. Set `0` to keep
   credentials/configuration across process restarts. A missing image is created;
   a malformed/old image with reset disabled is rejected without modifying it.
-- New images are provisioned through Rust ADMIN/OATH APDUs with the existing
-  public throwaway attestation key/certificate and the `abc` HOTP credential.
-  The intended keyboard default is explicitly set to slot 1 with valid P1/P2;
-  the old fabrication code sent zero P1/P2 and ignored its failure.
+- New images are provisioned with the existing public throwaway attestation
+  key and certificate through ADMIN APDUs. OATH APDUs create the `abc` HOTP
+  credential and bind it to keyboard slot 1.
 - `CANOKEY_VIRT_NFC=1` simulates contactless presence policy while using UDP as
   the test transport. It does not simulate the NFC block/chip layer.
 - `/tmp/canokey-test-up` remains the touch counter. A negative value suppresses
   simulated touches; nonnegative values permit prompted short gestures and count
-  their rising edges. Startup resets this file to zero, as before.
+  their rising edges. UDP startup resets this file to zero.
 - The existing 64-byte MAGIC REBOOT datagram cancels live execution, then resets
   authorization and the power-on clock **after callbacks unwind**. It reloads
   durable records/configuration and drops transient staging/error injection.
@@ -87,14 +85,13 @@ standard input/output, preserving durable image, fault, PASS touch and reload
 coverage without internal C exports. This driver is built only for host tests.
 Fixed ports and the touch-counter file require serialized runs.
 
-The files in `fixtures/` are the publicly known test material from the former
-`virt-card/fabrication.c`, not production secrets. Never provision them on a
-production authenticator.
+The files in `fixtures/` are public test attestation material. Use them only
+with test cards.
 
 
 ## PC/SC IFD library
 
-`libcanokey-virt-card.so` now uses the same Rust core and durable host backend. The
+`libcanokey-virt-card.so` shares the Rust core and durable host backend. The
 native shim uses the system `ifdhandler.h` ABI (including Linux/macOS DWORD width)
 and translates IFD constants only. Build with `--target canokey-virt-card`; existing
 `tests/pcsc/pcscd-reader.conf` remains the daemon configuration. Install
@@ -151,14 +148,10 @@ isolated reader configuration and refuses to operate on the system daemon path:
   --log /tmp/rust-pcscd.log
 ```
 
-A local pcsc-lite 2.0.3 run passed GetInfo and resident credential creation with
-an independently verified assertion through pyscard/python-fido2. This exposed
-and fixed the common Rust engine's rejection of the client's default P1=80
-NFC polling hint; it now completes synchronously as the C engine did. This
-software compatibility result still does not establish physical USB/NFC behavior.
+The live-daemon test covers GetInfo, resident credential creation and assertion
+verification, including the client's default NFC polling hint (`P1 = 0x80`).
 
-The RAM PKE-buffer fallback keeps the legacy idempotent same-owner acquisition
-contract: repeated acquisition does not require repeated release. Competing
+The RAM PKE buffer treats repeated acquisition by the same owner as one lease. Competing
 owners and mismatched releases fail. Reads/writes require an active owner and
 validate offsets and lengths before accessing slices. Release preserves bytes;
 the core explicitly clears transient data before handing off the shared buffer.
@@ -168,14 +161,10 @@ the core explicitly clears transient data before handing off the shared buffer.
 The external vendor power-loss tests are patched by
 `tests/pcsc/fido2_rust_atomic_records.patch` and
 `tests/pcsc/fido2_rust_group_records.patch` for the Rust storage contract.
-Legacy `ctap_dm`/`ctap_dc` files no longer exist; numeric records `50`/`51`
-hold groups of four credentials. Deletion tests cross the group boundary.
-The tests require
-`OTHER` on an actual injected error, then reopen storage and verify creation or
+Deletion tests cross the boundary between four-credential groups in records
+`50` and `51`. The tests require `OTHER` on an actual injected error, then reopen storage and verify creation or
 deletion before/after commit against discovery, management counts and signatures.
 The host-only reboot cookie is intercepted before applet dispatch, so the test
 client sends it without SELECT, including after reconnection. A lost commit
 acknowledgement makes storage uncertain and SELECT fails closed until reboot
 reopens the durable image. Normal CTAP requests still select FIDO before use.
-They do not fake legacy multi-file commit points or skip the recovery cases.
-These host tests do not establish physical LittleFS power-cut durability.

@@ -56,8 +56,8 @@ impl Import {
                         self.component as u8 + key_tag::IMPORT_RSA_P
                     } else {
                         match a {
-                            alg::MLDSA65 | alg::MLDSA44 => key_tag::IMPORT_MLDSA,
-                            alg::MLKEM768 | alg::MLKEM512 => key_tag::IMPORT_MLKEM,
+                            alg::MLDSA65 | alg::MLDSA44 | alg::MLDSA87 => key_tag::IMPORT_MLDSA,
+                            alg::MLKEM768 | alg::MLKEM512 | alg::MLKEM1024 => key_tag::IMPORT_MLKEM,
                             _ => key_tag::IMPORT_EC,
                         }
                     };

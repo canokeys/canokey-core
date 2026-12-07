@@ -31,9 +31,9 @@ product applications. Firmware uses `no_std` without the `schema` feature.
   lifecycle.
   `client_pin::request` owns ClientPIN command requirements, legacy/scoped token
   admission, permission filtering over explicit product profiles, and exact
-  encrypted-field lengths. Adapters select required-first versus scope-first
-  error precedence, preserve streaming versus borrowed field admission, and
-  supply existing CBOR/status/RP/ownership policy. `client_pin::agreement`
+  encrypted-field lengths. Required fields precede permission and RP scope
+  checks. Adapters supply the streamed or borrowed fields and the product
+  permission policy. `client_pin::agreement`
   owns the COSE EC2 field schema and strict borrowed five-field decoding;
   incremental adapters retain ordered optional-field framing and use the same
   field interpretation. Curve membership validation remains in crypto adapters.
@@ -75,8 +75,8 @@ product applications. Firmware uses `no_std` without the `schema` feature.
   backing. Existing product owners finish/validate the encoder before publishing
   any layout or response. PQ assertion signatures have a separate body marker;
   packed attestation inserts the complete encoded DER byte string before x5c.
-  Key creation, signing, PQ streaming and commit policy remain product engines
-  to migrate.
+  Product adapters supply key creation, signing, PQ stream integration and
+  persistent commit policy.
 - `response::extensions`: deterministic extension output maps over prepared
   borrowed blob/hmac slices. Products retain input decoding, record reads,
   hmac-secret crypto and key erasure; count admission precedes that work.
@@ -94,8 +94,8 @@ empty-authentication presence probes, option checks, PIN/always-UV/resident poli
 and token admission. Product hooks read policy, service the probe and verify the
 existing token; the result retains a product deadline or the bound-session marker.
 The explicit silent-secret check order preserves error/read precedence for the
-borrowed and streamed schema adapters. Selection and normal UP use the separate `selection` capability; storage and
-signing remain product adapters while the full engine is migrated.
+borrowed and streamed schema adapters. Selection and normal UP use the separate `selection` capability. Products
+supply storage and signing.
 
 `client_pin::operation` owns standard state admission, agreement, authenticated
 new-PIN preparation and Set/Change/Token sequencing. Its synchronous backend
@@ -180,10 +180,8 @@ length/self-attestation helpers exclude PQ variants already dispatched by the
 shared constructor; no algorithm is added or disabled by that distinction.
 
 
-`signing::sign` owns the ordinary CTAP algorithm pipeline: ES256 hashes the
-transcript with SHA-256 and emits DER, Ed25519 signs the original message, and
-SM2 signs its ZA-prefixed digest with fixed-width output. Native results must be
-64 bytes before encoding. Product capabilities borrow existing key, transcript
+`signing::sign` owns the ordinary signing pipeline. The selected algorithm defines the transcript,
+raw signature length and wire encoding. Product capabilities borrow existing key, transcript
 and output backing, preserving primitive error mapping and fault checks. The
 engine does not select attestation keys, commit resident records or publish a
 response; the attestation flow coordinates material/signature/statement stages.
@@ -253,5 +251,5 @@ and emitting its byte-string header. Core retains deferred certificate insertion
 metadata and exact response-lease reads. Existing temporary/Zeroizing key owners,
 record frames, native error mapping, rollback and final publication stay local;
 no storage borrow, callback, complete message or new secret backing is retained.
-Strict PQ material admission and segmented public/authData planning still need
-migration; this ordinary engine does not enable or admit another algorithm.
+The product adapter owns strict PQ material admission and segmented
+public-key/authenticatorData planning.

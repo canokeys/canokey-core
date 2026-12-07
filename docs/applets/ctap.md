@@ -48,8 +48,8 @@ through its platform profile.
   encoder writes them and current state directly into the response workspace.
   `forcePINChange` is present only when true. Product capability declarations
   do not install command implementations or enable algorithms.
-  It reports resident credentials, ES256/Ed25519/ES384/Ed448/ML-DSA-65/ML-DSA-44/SM2, credential management,
-  largeBlobs and the implemented extensions. The AAGUID is
+  It reports resident credentials, supported credential algorithms, credential
+  management, largeBlobs and the implemented extensions. The AAGUID is
   `244eb29e-e090-4e49-81fe-1f20f8d3b8f4`.
 - authenticatorSelection (`0b`) waits up to 30 seconds for a fresh press/release.
 - authenticatorConfig (`0d`) supports toggleAlwaysUv (2), setMinPINLength (3),
@@ -62,10 +62,9 @@ through its platform profile.
   cached authorization but does not restore retry counters. Future CTAP records
   must join this reset path when their owning commands are added.
 
-- makeCredential/getAssertion/getNextAssertion support ES256, ES384, Ed25519, Ed448, both ML-DSA parameter sets and SM2 with
-  independently verified packed self-attestation and assertion signatures.
-  ML-DSA makeCredential also requires provisioned P-256 attestation material;
-  their 3309/2420-byte signatures cannot fit the bounded packed framing workspace.
+- makeCredential/getAssertion/getNextAssertion support ES256, Ed25519, ES384,
+  Ed448, ML-DSA-65, ML-DSA-44, ML-DSA-87 and SM2. ML-DSA registration requires
+  provisioned P-256 packed attestation.
   Discoverable credentials, exclusion, credProtect, minPinLength (RP allowlist),
   credBlob (32 bytes), largeBlobKey, hmac-secret/hmac-secret-mc (protocols 1/2),
   and thirdPartyPayment are implemented.
@@ -112,9 +111,8 @@ For makeCredential, a credBlob longer than 32 bytes is consumed within the
 normal request-size limit and reported as `credBlob: false`; the credential
 still succeeds, and no truncated blob is persisted. getAssertion then returns
 an empty blob. Nonresident credentials also report `false`. RP enumeration
-groups duplicate RP hashes using its visited bitmap and reloads the selected
-record after scanning with the shared buffer, so its RP ID and hash always
-come from the same record.
+selects one representative slot per complete RP hash and reads its display ID
+and hash from the same record.
 
 Record `b4` holds the committed serialized large-blob array. Each set fragment is
 materialized in the shared command workspace, releasing input PKE before crypto.
@@ -124,21 +122,6 @@ enter a durable upload transaction. SHA-256 is accumulated in RAM; the checksum
 must match before atomic publication. Failed/interrupted uploads preserve the old
 array. Reads stream directly from the committed file into response fragments;
 no whole-blob RAM buffer or Flash request cache is used.
-
-The host end-to-end test uses production Rust and C crypto adapters with
-python-fido2 for independent CBOR, PIN protocol and signature verification:
-
-```sh
-cmake -S canokey-core -B build/rust-ctap-host -DCANOKEY_PROFILE=ctap \
-  -DCMAKE_BUILD_TYPE=Release -DPython3_EXECUTABLE="$PWD/.venv-hil/bin/python"
-cmake --build build/rust-ctap-host -j8
-ctest --test-dir build/rust-ctap-host --output-on-failure
-```
-
-The selected Python needs `fido2`, `cryptography`, `jsonschema` and `jinja2` (the
-last two also serve the crypto dependency's code generator). Host success does
-not establish device stack high-water or timing; use the independent DevKit
-profile and boot gate for target validation.
 
 ## ES384 credentials
 
@@ -492,11 +475,7 @@ interface 2. Without CTAP, the existing CCID/keyboard interface numbers stay
 unchanged. All profiles advertise short CCID exchange level0x000200FE, IFSD254
 and maximum message271 bytes, independent of CTAP/HID enablement. Short HID transfers are discarded rather than parsing a stale tail.
 
-## Validation
-
-The [host test guide](../testing/README.md#transport-and-ctap-regressions) lists
-the packet, parser and applet suites. The CIU port's `tools/hil/README.md`
-documents physical transport smoke and clientPIN validation.
+## FIDO APDU admission
 
 FIDO APDUs require explicit SELECT-by-name after startup or slot reset.
 Unselected short, chained and standalone extended FIDO requests return
@@ -504,33 +483,12 @@ Unselected short, chained and standalone extended FIDO requests return
 NFC requires a selected FIDO applet before staging extended request bytes.
 CCID rejects extended encoding before checking selection.
 
-### Full host HID execution regression
-
-Host CMake builds `hid-core` whenever `CANOKEY_APPLET_CTAP=ON`. Its Rust binary
-uses the production HID mailbox/link/framing code and CTAP applet through a
-Rust Provider with direct storage/device/staging fakes and native crypto imports.
-Packet hardware and monotonic time are simulated; record storage is volatile. APDU-only
-fixtures retain their fail-on-use HID stubs and do not substitute for this test.
-
-Run `ctest --test-dir <host-build> -R '^hid-core$' --output-on-failure`. Coverage
-includes long echo, source-backed clientPIN crypto, GetInfo streaming, sequence
-errors/timeouts with scratch cleanup, execution busy/keepalive/cancel, same-CID
-INIT and disconnect response suppression. This is not USB controller, durable
-storage or physical interoperability acceptance. The [Rust UDP virtual card](../../crates/virtual-card/README.md) uses these same production
-runtime with durable host records and runtime error injection. PC/SC and Rust
-libfuzzer-sys entrypoints have separate acceptance suites.
-
-
 ### NFCCTAP_MSG polling hint
 
 `80 10 00 00` and `80 10 80 00` both accept CBOR commands. P1 bit 7 is the
-NFCCTAP_GETRESPONSE polling hint used by python-fido2; the synchronous engine
-finishes directly with a response and `9000`, as the prior C engine did. It does
-not promise an asynchronous `9100` response or invent a second command/session
-workspace. Other P1 bits and nonzero P2 remain rejected with `6A86`. This admission
-is shared by short/chained APDUs and standalone extended CTAP input.
-The PC/SC daemon/client regression uses the client's default P1=80; disabling
-that flag on the client would hide a firmware compatibility failure.
+NFCCTAP_GETRESPONSE polling hint used by python-fido2. The synchronous engine
+returns the response with `0x9000`. Other P1 bits and nonzero P2 return
+`0x6A86` for short, chained and standalone extended FIDO APDUs.
 
 ### CCID presence polls during HID execution
 
@@ -543,7 +501,7 @@ Core reset from this callback. The `usb-sessions` fixture exercises two polls,
 IN backpressure, deferred power-on and cancellation inside a real HID selection
 presence wait.
 
-### clientPIN size boundaries
+## ClientPIN workspace
 
 PIN policy-only readers share one complete-record load/validation/erasure path
 and return just the four public policy bytes. This is not a policy cache or a
@@ -560,7 +518,7 @@ callers retain protocol/tag-length, permission, RP binding and expiry checks.
 Primitive failure remains Other, distinct from PinAuthInvalid. Key-generation
 failures flow through command workspace cleanup and session invalidation.
 
-### Parser and resident-record size boundaries
+## Parser and resident-record workspace
 
 Private request layouts group scalar metadata before contiguous byte buffers;
 these layouts are neither native ABI nor persistent record formats. Preserve
@@ -577,18 +535,22 @@ Management's metadata counter retains its different behavior for malformed
 records, so it does not use the strict reader. No record-count cache is added.
 Attestation callers share exact key-length and required-certificate checks,
 while retaining their storage-call order, self-attestation rules, status mapping
-and secret cleanup. Signature paths remain separate after size measurements
-rejected a combined signing/DER wrapper.
+and secret cleanup.
 
-### ML-DSA response streaming correctness
+## ML-DSA response streaming
 
-ML-DSA public keys use the AKP COSE map `{1: 7, 3: algorithm, -1: public_key}`
-for registration and credential management. DSA65 uses algorithm-49/public1952/
-signature3309; DSA44 uses-48/public1312/signature2420. Label-1 carries public
-bytes; AKP has no OKP curve field or label-2 coordinate. Parameter metadata is
-shared by GetInfo, key selection, public encoding and streamed output. SM2
-configuration rejects both PQ COSE IDs. Full GetInfo algorithm order is
-`[-7,-8,-35,-53,-49,-48,SM2]`; restricted profiles retain `[-7,-8]`.
+Registration and credential management encode ML-DSA public keys with the AKP
+COSE map `{1: 7, 3: algorithm, -1: public_key}`.
+
+| Algorithm | COSE ID | Public key bytes | Signature bytes |
+| --- | --- | --- | --- |
+| ML-DSA-44 | -48 | 1312 | 2420 |
+| ML-DSA-65 | -49 | 1952 | 3309 |
+| ML-DSA-87 | -50 | 2592 | 4627 |
+
+Full GetInfo lists `[-7, -8, -35, -53, -49, -48, -50, SM2]` in that order.
+The algorithm table is shared by GetInfo, key selection, public encoding and
+streamed output. SM2 configuration rejects all three ML-DSA IDs.
 
 ML-DSA makeCredential uses the same extension encoder as classic credentials,
 preserves UP/UV/ED flags and one counter increment, and splices the public bytes
@@ -611,14 +573,18 @@ before initializing CryptoScratch in the inner enum. No framing-sized stack
 object or second output buffer bridges this transition. Retained hash/seed bytes
 are wiped after initialization on success and failure; close aborts the primitive
 and clears framing, material and counters. The transfer frame returns before
-primitive initialization; the crypto state remains in the sole shared workspace. Full enumeration returns the registration public key; metadata-only
-mode omits it. During registration the native backend retains the complete
-ML-DSA public key in CryptoScratch, releases PKE, hashes the public bytes,
-then rewinds the stream for transmission. P-256 attestation can reuse PKE.
-Providers without retained public bytes close and reopen the stream.
-`ctap-normal` independently verifies packed attestation and ML-DSA signatures,
-decrypts hmac-secret-mc results and compares full/metadata mixed enumeration.
-Hardware stack measurements remain required for the repaired call paths.
+primitive initialization. Full enumeration includes the registration public key.
+Metadata-only enumeration omits it.
+
+During registration the native backend can retain ML-DSA-44 and ML-DSA-65
+public bytes in CryptoScratch. After hashing the public stream,
+`initialize_make` calls `rewind_public` before P-256 attestation signing.
+A successful rewind guarantees that the primitive has released its hardware.
+The response then reads the retained key from the rewound stream. The 2592-byte
+ML-DSA-87 public key exceeds the shared workspace. Its registration hashes the
+public stream, closes it for attestation signing, then reopens it from the seed
+for transmission. Providers without retained public bytes use the same
+close-and-reopen path.
 
 Firmware HID CBOR and APDU execution finish parsing and dispatch in a
 separate frame before preparing a pending PQ response. This releases the
@@ -639,22 +605,10 @@ response backing. An uncertain commit may already have published, so cleanup
 never compensates by deleting the destination. Shared synchronous consumers
 continue to use `canokey_ctap::registration::execute`.
 
-Applet deselection clears both resident assertion and credential-management
-continuations as well as volatile PIN authorization and key agreement. The
-`ctap-normal` APDU fixture verifies this through SELECT ADMIN / SELECT FIDO,
-then confirms management works after fresh clientPIN authorization.
+Applet deselection clears assertion and management continuations, volatile PIN
+authorization and key agreement.
 
-GetInfo advertises `pinUvAuthToken: true` for permission-scoped clientPIN
-subcommands, alongside PIN protocols 1 and 2. This option lets clients select
-the supported permission-scoped authorization flow rather than legacy tokens.
-
-Credential-management delete propagates storage removal failures as CTAP 7F
-and revokes volatile authorization through the common failure path. A failed
-removal must not be reported as success; retry requires fresh PIN authorization.
-Host coverage verifies preserved records after rejected replacement/deletion
-and session reset, but does not establish LittleFS power-loss atomicity.
-
-### Packed attestation material
+## Packed attestation material
 
 Ordinary makeCredential admits missing or empty attestation certificates as
 self-attestation without reading the manufacturing private key. A nonempty
@@ -666,24 +620,18 @@ is independent of ordinary self-attestation. The configuration fixture verifies
 ES256/ES384/Ed25519 self signatures, strict ML-DSA rejection, deferred key-read faults
 and recovery through authorized ADMIN provisioning.
 
-### Optional credential algorithm restriction
+## Optional credential algorithm restriction
 
 The standalone Core host's `CTAP_RESTRICT_ALGORITHMS=ON` CMake option enables
 the `ctap-restrict-algorithms` Cargo feature. GetInfo
 advertises only ES256/Ed25519; makeCredential chooses the first permitted RP
 algorithm or returns UnsupportedAlgorithm (26). Allow/exclude lists and
-discoverable assertion enumeration ignore existing ES384/SM2/ML-DSA credentials;
-authentication with only such credentials returns NoCredentials (2e).
+discoverable assertions ignore credentials outside the two enabled algorithms.
+Authentication with only those credentials returns NoCredentials (`0x2E`).
 Credential management still lists their original public keys and can delete
 them. CIU product presets use the full algorithm set.
 
-The existing `ctap-normal` test also runs a separately compiled restricted
-host: real five-algorithm credentials and their master/resident records cross
-the build boundary, followed by registration fallback, independently verified
-allowed signatures, resident continuation filtering and authenticated management.
-`RECORD` is an in-process host fixture control, never a firmware APDU.
-
-### Reader logical power versus device reset
+## Reader logical power and device reset
 
 CCID PowerOn/PowerOff and virtual PC/SC PowerICC clear APDU selection,
 authorization, key agreement, continuations and pending responses. Clients
@@ -692,11 +640,7 @@ device power-on timestamp are preserved; slot reset does not restart the
 authenticatorReset power-on window. Active foreign transport ownership is
 protected by the transport's power-command admission checks.
 
-The PC/SC fixture checks warm reset and power-down/up rejection before SELECT,
-then recovery after reselection. Mixed GA/CM enumeration stays within one
-session. The replay lifecycle test verifies agreement and token revocation.
-
-### Boot preserves CTAP state independently of manufacturing material
+## Boot and durable records
 
 CTAP installation initializes only volatile boot state. It does not read,
 rewrite or erase attestation material, SM2 settings, master, PIN/policy, counter,
@@ -711,15 +655,7 @@ key. Manufacturing corruption cannot block startup and the ADMIN repair path;
 this does not bypass failures to mount storage or install other applets.
 Authorized CTAP reset and factory reset retain their explicit erasure contracts.
 
-The configuration fixture covers twelve boot cases: missing/short key,
-missing/empty/malformed certificate, private-key read failure, missing/short/invalid SM2,
-SM2 read failure, and unprovisioned ES256/Ed25519 self attestation. It snapshots
-PIN, master, counter, all 25 resident groups and largeBlob across repeated
-simulated boots. It independently verifies existing credential signatures,
-resident discovery, increasing counters, PIN-token authorization and ADMIN
-repair followed by reboot. Read faults remain armed through installation and
-are observed by the affected command, rather than silently treated as absence.
-Logical reader power resets remain distinct from boot installation.
+## Credential command admission
 
 An omitted or empty getAssertion `allowList` discovers resident credentials.
 A nonempty list with no usable matching IDs returns `NO_CREDENTIALS`; it must
@@ -763,27 +699,14 @@ paths; rejected RP mismatches neither authorize nor consume the valid token.
 Unused RP `name` and `icon` metadata must still be CBOR text; the parser
 validates their types without retaining them. HMAC-secret salt ciphertext must
 encode one or two 32-byte salts (plus the protocol-2 IV); invalid sizes return
-`INVALID_LENGTH`. Authentication and key-agreement validation are unchanged.
-
+`INVALID_LENGTH`.
 A largeBlob fragment rejected with `INVALID_SEQ` leaves the accepted upload
 prefix and expected offset intact. A corrected authenticated fragment can
 continue; a corrected offset exceeding the declared length returns
 `INVALID_PARAMETER`. Other upload errors still abort staging, and uncommitted
 bytes never replace the durable blob.
 
-Credential management checks required inputs before token verification: missing
-authentication returns `PUAT_REQUIRED`; missing protocol or required RP,
-credential or user fields returns `MISSING_PARAMETER`. With required fields
-present, invalid authentication (including a protocol/length mismatch) returns
-`PIN_AUTH_INVALID`. Continuation commands retain their existing cursor checks.
-
-Resident RP display IDs retain at most 32 bytes. Long IDs preserve a scheme
-prefix through the first colon when present, then an ellipsis and suffix when
-space permits. UTF-8 characters are never split. RP hashing and authentication
-use the complete input ID. Unknown CTAP CBOR commands retain the legacy
-`UNHANDLED_REQUEST` status (0xf1), including unsupported biometric enrollment.
-
-### Resident mutations and RP enumeration
+## Resident mutations and RP enumeration
 
 Credential-management user updates, like deletion, return CTAP `Other` (7F) on
 failed or uncertain publication. The common failure path revokes volatile
@@ -813,48 +736,24 @@ writes are not a claim of a particular Flash service life.
 
 RP_BEGIN builds a representative-slot bitmap using batches of 40 complete
 32-byte hashes in the shared key workspace and group-header-cached scans. At
-most three passes are needed for 100 distinct RPs. The bitmap replaces the old
-visited bitmap without growing the session; RP_NEXT reads only its next selected
-slot. Hash storage is erased by command cleanup and does not survive responses.
+most three passes are needed for 100 distinct RPs. RP_NEXT reads only its next
+selected slot. Hash storage is erased by command cleanup and does not survive responses.
 New commands, errors and applet/session reset discard the continuation.
 
-Unit coverage bounds index construction to 270 Storage calls for a full store,
-checks full-hash equality, ordering, sparse groups, no persistent writes, maximum
-peer-copy capacity, no-op/patch mutations, staging failures and an uncertain
-commit that actually took effect. `ctap-normal` checks same-size and size-changing
-update rejection, reauthorization, reset persistence and normalized no-op updates.
-The CIU resident storage model cuts each observed flash checkpoint and
-checks atomic publication and unrelated records after remount.
+## NFC staged input and cancellation
 
 NFC staged input checks both execution liveness and activation generation around
 source reads and after source cleanup. Runtime closes the source exactly once
 before applet execution; a close failure prevents execution even after complete
 parsing. This includes HALT during PKE clear/release and deselect without a new
-generation. Reader failures return APDU6900; cancelled activations suppress the
+generation. Reader failures return APDU `0x6900`; cancelled activations suppress the
 APDU response while deselect retains its protocol echo. IRQ callbacks only
 update transport state and never reenter Core or release its active source.
 
-Coalesced HALT/ACTIVE interrupts read the live RF state after error/overflow
-checks. States9/10 (RATS/PPS) supersede the older HALT: the new activation
-revokes the old session and preserves its newly received frame. Other states
-retain HALT priority; a failed state read cannot publish FIFO bytes. Forced
-RF silence masks all active-high MAIN IRQ sources with0xFF. Recovery drains
-latched IRQs and restores the runtime mask only after unsilence, including when
-the mask write failed.
+See [NFC integration](../platform/nfc.md#iso-dep-frames-and-fifo-ownership)
+for FIFO ownership and WTX handling.
 
-Queued input retains its RF reply turn after the main loop takes its bytes,
-including while Request::append writes to PKE. Bounded overlapping FIFO frames
-are drained through a local32-byte IRQ window without decoding or replacing
-that input. Invalid hardware lengths and bus/IRQ errors still trigger recovery.
-An ignored unsolicited ACK releases its turn without resetting Core. The same
-pending-turn guard drains early reader frames while Core executes, until an
-APDU response or WTX is actually transmitted. A matching WTX echo permits the
-response; IRQ/field errors may still revoke execution. A deselect after WTX
-cancels the command and retains its protocol echo for main-loop service.
-Wrong echoes, ACKs and NAKs after WTX cancel the pending response. The host
-execution test covers those events and deselect. WTX retransmission-cache
-semantics and physical IRQ/RF timing still require acceptance.
-
+## Authenticator data construction
 
 AuthenticatorData construction shares one public-before-extension sequence in
 `canokey_ctap::response::auth_data`. Complete classic public preparation and COSE
@@ -866,9 +765,11 @@ owner before returning an error. Signing/publication require successful assembly
 no separate complete response or key buffer is introduced.
 
 
-ClientPIN required/scope admission uses the shared `request::admit` without a
-product ordering profile. After structural and individual field checks, require
-command fields before rejecting forbidden legacy-token scope or missing RP for
+## ClientPIN field and peer admission
+
+ClientPIN field and scope admission uses the shared `request::admit`. After
+structural and individual field checks, it requires command fields before
+rejecting forbidden legacy-token scope or a missing RP for
 permissioned MC/GA tokens. A legacy getPINToken request missing agreement/hash
 and carrying scope reports MissingParameter; a complete legacy request with scope
 reports InvalidParameter. The admission engine performs no crypto, storage,
@@ -881,13 +782,9 @@ primitive validates field bounds and curve membership before secret multiplicati
 No scalar-one validation is performed while parsing ClientPIN or hmac-secret.
 Consequently an invalid point cannot shadow missing fields or forbidden legacy
 scope. Structurally complete invalid peers fail before KDF, decrypt or durable PIN
-retry charging. The same shared raw matrix covers four invalid points across
-both protocols, missing fields, forbidden scope and unknown nested fields; Core
-checks every parser split and its actual Session adapter verifies no later crypto
-or mutation. Existing primitive errors, key/workspace wiping and authority retention
-remain under their current owners. Direct Session parse-error tests leave the
-caller-owned staging untouched; transport/runtime cleanup owns those buffers.
+retry charging. The transport/runtime owner erases staged input after a parse error.
 
+## Credential handle validation
 
 Credential opening uses one shared tag-before-seed contract: authenticate the
 handle in constant time, clear the computed tag, then derive and validate the
@@ -899,30 +796,26 @@ retry and the same tag/seed transcripts, including the provisioned SM2 settings.
 Owned credential lists have already passed complete schema validation. Both
 owned and borrowed list selection stop opening credentials after the first usable
 match; borrowed readers still decode and validate the remaining descriptors.
-Malformed tails remain errors, while unnecessary later key/storage operations
-cannot replace the selected result. Persistent PIN retry
-transaction convergence remain separate work.
+Malformed tails remain errors. The first usable match supplies the selected
+credential.
 
 
-Ordinary attestation has one shared material policy. A missing or empty
-certificate selects self attestation and never reads the provisioned private
-key. A nonempty certificate must fit CERT_LIMIT and have an exactly 32-byte
-readable key; missing/short keys, certificate bounds and IO failures return an
-error without fallback. Material selection reads metadata before the key and
-erases its temporary key on all exits, before signing. Successful provisioned
-selection clears the existing credential key before installing the attestation
-key; failure cleanup remains with the outer credential owner. Strict PQ
-registration still requires a nonempty certificate and key. This command-time
-rule does not change registration/counter commit points. Boot independently
-preserves durable CTAP state as described above.
-
-### Credential management admission
+## Credential management admission
 
 The common `canokey-ctap::management` engine owns request fields, required-field
 admission and enumeration/continuation dispatch. Header errors precede deferred
-parameter semantics. Delete/update verify the MAC before record reads without
+parameter semantics. Missing authentication returns `PUAT_REQUIRED`. Missing
+protocol or required RP, credential or user fields returns `MISSING_PARAMETER`.
+Once those inputs are present, invalid authentication returns `PIN_AUTH_INVALID`,
+including protocol and length mismatches. Delete/update verify the MAC before record reads without
 refreshing token use; the matching record supplies the RP for the committing
 authorization before atomic mutation. Global metadata/RP enumeration rejects an
 RP-bound token even if an unrelated RP hash is supplied. User updates preserve
 absent names, clear explicitly empty names and retain bounded UTF-8 truncation.
 Product adapters own record IO, key/PQ response loans and workspace erasure.
+
+## Validation
+
+The [host test guide](../testing/README.md#transport-and-ctap-regressions) lists
+the CTAP, transport and replay suites. The CIU port's `tools/hil/README.md`
+documents physical transport, PIN and stack validation.

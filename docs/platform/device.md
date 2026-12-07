@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # Rust device orchestration and platform boundary
 
-`ffi/device.rs` owns product boot, mode selection, first-boot format permission,
+`crates/ffi/src/runtime/device.rs` owns product boot, mode selection, first-boot format permission,
 mount/install ordering, self-check sequencing, fault indication, main-loop
 transport dispatch and contactless field-loss reset. A readable configuration
 with INITIALIZED clear permits formatting; mounted production storage is never
@@ -13,9 +13,9 @@ disjoint device/USB state. Presence policy restores configured idle LED state
 on success, cancellation and timeout. Stored identity is read directly from the
 raw configuration page, never through a nested Core or LittleFS session borrow.
 
-`ffi/{ccid_io,hid_io,keyboard_io}.rs` own USB packet mailboxes, reset generations
-and endpoint report leases. `ffi/timer.rs` owns the single transport callback
-lease. CCID extension bytes and their repeated transmission live in the CCID
+`crates/ffi/src/transport/` contains the USB packet mailboxes, reset generations
+and endpoint report leases. `crates/ffi/src/runtime/timer.rs` owns the single
+transport callback lease. CCID extension bytes and their repeated transmission live in the CCID
 IRQ state, not in the shared applet workspace. IRQ callbacks cannot borrow Core,
 LittleFS or crypto state. Main-loop handoff is masked through the hardware DCD
 lock; polling generation/reset flags uses volatile scalar reads. Reset invalidates
@@ -32,10 +32,6 @@ The Core `rust-transports` CTest exercises device startup, timer callbacks,
 CCID, CTAPHID, keyboard and USB feature combinations. CIU's
 `tests/host/run_fixtures.py` runs the native DCD, timer and LittleFS fixtures.
 See the [Core test guide](../testing/README.md).
-
-These host checks do not establish firmware capacity, physical USB/NFC
-interoperability or runtime stack bounds. Full DevKit and NFCC link capacity,
-boot-gate completion and hardware validation remain separate acceptance items.
 
 During a CCID or WebUSB core call, cooperative progress services competing HID
 initial reports with CHANNEL_BUSY (or INVALID_CHANNEL for an invalid CID).
@@ -58,13 +54,12 @@ progress callbacks never perform this Core inspection or reset.
 
 `usb-sessions` covers immediate CCID/HID takeover, same-owner grant retention,
 partial-response protection, pending EP0 bytes, INIT/CANCEL isolation and stale
-timeout cleanup against the real Core. The applet registry now preserves the legacy source-backed-versus-ordinary
-response distinction: certificate/object cursors and explicit crypto streams
-may be abandoned, while ordinary response continuations retain their lease.
+timeout cleanup. Certificate/object cursors and explicit crypto streams may be
+abandoned. Ordinary response continuations retain their lease.
 
 Source admission follows the legacy full-profile sizes (256 response bytes,
 288 command-buffer bytes), not the current chunk size. OpenPGP certificates
-are always abandonable; other OpenPGP results above 288 bytes used a source.
+are always abandonable. Other OpenPGP results above 288 bytes use a source.
 PIV object cursors, crypto streams and attestation generators are abandonable,
 as are its results above 288 bytes. NDEF reads above 288 bytes and CTAP results
 above 256 bytes use sources.

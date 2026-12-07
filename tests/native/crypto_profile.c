@@ -124,7 +124,7 @@ int main(void) {
   alignas(8) uint8_t scratch[CK_CRYPTO_SCRATCH_BYTES] = {0};
   uint8_t seed[64] = {0}, output[32];
   memset(output, 0x5a, sizeof(output));
-  const uint8_t algorithms[] = {MLKEM768, MLKEM512};
+  const uint8_t algorithms[] = {MLKEM768, MLKEM512, MLKEM1024};
   for (size_t i = 0; i < sizeof(algorithms); ++i) {
     assert(fixture_stream_public_init(algorithms[i], scratch, seed, sizeof(seed)) == -1);
     assert(fixture_stream_decapsulate_init(algorithms[i], scratch, seed, sizeof(seed)) == -1);

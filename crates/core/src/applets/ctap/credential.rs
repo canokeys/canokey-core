@@ -65,6 +65,7 @@ fn native_algorithm(scheme: Scheme) -> u8 {
         Scheme::Sm2 => alg::SM2,
         Scheme::MlDsa65 => alg::MLDSA65,
         Scheme::MlDsa44 => alg::MLDSA44,
+        Scheme::MlDsa87 => alg::MLDSA87,
     }
 }
 pub(super) fn algorithm(id: &Id) -> Result<u8, Status> {
@@ -161,6 +162,7 @@ pub(super) fn create(
             alg::SM2 => Scheme::Sm2,
             alg::MLDSA65 => Scheme::MlDsa65,
             alg::MLDSA44 => Scheme::MlDsa44,
+            alg::MLDSA87 => Scheme::MlDsa87,
             _ => return Err(Status::UnsupportedAlgorithm),
         };
         shared::create(
@@ -274,7 +276,11 @@ impl<B: crate::platform_api::Backends> shared::Opening for OpenCredential<'_, '_
         if self.selecting
             && matches!(
                 self.scheme,
-                Scheme::Ed448 | Scheme::Ed25519 | Scheme::MlDsa44 | Scheme::MlDsa65
+                Scheme::Ed448
+                    | Scheme::Ed25519
+                    | Scheme::MlDsa44
+                    | Scheme::MlDsa65
+                    | Scheme::MlDsa87
             )
         {
             return Ok(Some(native_algorithm(self.scheme)));
@@ -418,6 +424,7 @@ pub(super) fn cose_algorithm(algorithm: u8, sm2: super::settings::Sm2) -> i32 {
     match algorithm {
         alg::MLDSA65 => super::wire::cose::MLDSA65,
         alg::MLDSA44 => super::wire::cose::MLDSA44,
+        alg::MLDSA87 => super::wire::cose::MLDSA87,
         _ => classic_cose_algorithm(algorithm, sm2),
     }
 }

@@ -36,7 +36,7 @@ def run(wire):
         invalid = curve.to_bytes(4, "big", signed=True) + default[4:]
         card.cmd("reserved curve", 0x12, data=invalid, status=0x6a80)
         assert card.cmd("unchanged after invalid curve", 0x11) == default
-    for algorithm in [-7, -8, -35, -53, -49, -48]:
+    for algorithm in [-7, -8, -35, -53, -49, -48, -50]:
         invalid = default[:4] + algorithm.to_bytes(4, "big", signed=True)
         card.cmd("reserved algorithm", 0x12, data=invalid, status=0x6a80)
         assert card.cmd("unchanged after invalid algorithm", 0x11) == default
@@ -61,7 +61,7 @@ def run(wire):
             card.cmd("invalid config size", 0x12, data=bytes(size), status=0x6700)
             assert card.cmd("unchanged after invalid size", 0x11) == config
         fido()
-        assert [a["alg"] for a in call(4)[10]] == [-7, -8, -35, -53, -49, -48, algorithm]
+        assert [a["alg"] for a in call(4)[10]] == [-7, -8, -35, -53, -49, -48, -50, algorithm]
         mixed_management(call, verify_attestation, int.from_bytes(config[:4], "big", signed=True), algorithm)
         admin()
         card.cmd("verify", 0x20, data=b"123456")
@@ -75,7 +75,7 @@ def run(wire):
     wire.command("RESET")
     fido()
     info = call(4)
-    assert [a["alg"] for a in info[10]] == [-7, -8, -35, -53, -49, -48, -65537]
+    assert [a["alg"] for a in info[10]] == [-7, -8, -35, -53, -49, -48, -50, -65537]
     request = {1: hashlib.sha256(b"test").digest(), 2: {"id": "example.com"}, 3: {"id": b"user"},
                4: [{"type": "public-key", "alg": -54}]}
     call(1, request, 0x26)
@@ -89,7 +89,7 @@ def run(wire):
     call(7) # Credential reset preserves provisioned SM2 identifiers.
     retired = dict(handle)
     call(2, {1: "example.com", 2: request[1], 3: [retired]}, 0x2e)
-    assert [a["alg"] for a in call(4)[10]] == [-7, -8, -35, -53, -49, -48, -65537]
+    assert [a["alg"] for a in call(4)[10]] == [-7, -8, -35, -53, -49, -48, -50, -65537]
     # Factory recovery also revokes CTAP credentials, but retains manufacturing material.
     result = call(1, request)
     verify_attestation(result, request[1])
@@ -101,7 +101,7 @@ def run(wire):
     card.cmd("factory reset", 0x50, data=b"RESET")
     fido()
     call(2, {1: "example.com", 2: request[1], 3: [handle]}, 0x2e)
-    assert [a["alg"] for a in call(4)[10]] == [-7, -8, -35, -53, -49, -48, -65537]
+    assert [a["alg"] for a in call(4)[10]] == [-7, -8, -35, -53, -49, -48, -50, -65537]
     verify_attestation(call(1, request), request[1])
     wire.command(f"FAIL_READ {KEY_RECORD}")
     call(1, request, 0x7f)
@@ -121,7 +121,7 @@ def run(wire):
             wire.command(f"REMOVE {key_record}")
         else:
             wire.command(f"RECORD {key_record} {damaged_key.hex()}")
-        for algorithm in [-7, -8, -35, -49, -48]:
+        for algorithm in [-7, -8, -35, -49, -48, -50]:
             call(1, request | {4: [{"type": "public-key", "alg": algorithm}]}, 0x7f)
             card.cmd("no fallback on missing or short key", 0xc0, status=0x6986)
     wire.command(f"RECORD {key_record} {saved_key.hex()}")
@@ -140,7 +140,7 @@ def run(wire):
             assert result[3]["alg"] == algorithm
             credential = AuthenticatorData(result[2]).credential_data
             verify_credential(credential.public_key, result[2] + request[1], result[3]["sig"])
-        for algorithm in [-49, -48]:
+        for algorithm in [-49, -48, -50]:
             call(1, request | {4: [{"type": "public-key", "alg": algorithm}]}, 0x7f)
             card.cmd("strict PQ needs a certificate", 0xc0, status=0x6986)
         admin()
@@ -151,7 +151,7 @@ def run(wire):
         call(1, es256, 0x7f)  # The unconsumed one-shot private-key fault.
         card.cmd("no partial failed-read attestation", 0xc0, status=0x6986)
         verify_attestation(call(1, es256), request[1])
-    for algorithm in [-7, -8, -35, -49, -48]:
+    for algorithm in [-7, -8, -35, -49, -48, -50]:
         verify_attestation(call(1, request | {4: [{"type": "public-key", "alg": algorithm}]}), request[1])
     print(f"CTAP configuration: {len(card.checks)} checks passed")
 
@@ -401,7 +401,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     with connection(args.host) as wire:
         run(wire)
-    for algorithm in [-7, -8, -35, -49, -48]:
+    for algorithm in [-7, -8, -35, -49, -48, -50]:
         with connection(args.host) as wire:
             registration_publication(wire, algorithm)
     for damage in BOOT_CASES:

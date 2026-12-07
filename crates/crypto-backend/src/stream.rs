@@ -31,9 +31,9 @@ const _: () = {
 };
 
 unsafe extern "C" {
-    fn ck_stream_abort(data: *mut u8, alg: u8, signature: u8);
-    fn ck_stream_output(data: *const u8, alg: u8, signature: u8) -> *const u8;
-    fn ck_stream_refill(data: *mut u8, alg: u8, remaining: usize) -> i32;
+    fn ck_stream_abort(data: *mut u8, alg: u8, kind: u8);
+    fn ck_stream_output(data: *const u8, alg: u8, kind: u8) -> *const u8;
+    fn ck_stream_refill(data: *mut u8, alg: u8, kind: u8, remaining: usize) -> i32;
     fn ck_stream_public_init(alg: u8, data: *mut u8, seed: *const u8) -> i32;
     fn ck_stream_sign_init(alg: u8, data: *mut u8, seed: *const u8) -> i32;
     fn ck_stream_sm2_identity(data: *mut u8, input: *const u8, n: usize) -> i32;
@@ -68,7 +68,7 @@ impl State {
     }
 
     fn abort(&mut self, data: *mut u8) {
-        unsafe { ck_stream_abort(data, self.alg, u8::from(self.kind == SIGNATURE)) };
+        unsafe { ck_stream_abort(data, self.alg, self.kind) };
         self.begin(0, 0, 0);
     }
 
@@ -79,12 +79,12 @@ impl State {
             return Err(CryptoError::Failure);
         }
 
-        let signature = u8::from(self.kind == SIGNATURE);
-        let source = unsafe { ck_stream_output(data, self.alg, signature) };
+        let source = unsafe { ck_stream_output(data, self.alg, self.kind) };
         let mut written = 0;
         while written < out.len() {
             if self.position == self.length {
-                let length = unsafe { ck_stream_refill(data, self.alg, self.remaining.into()) };
+                let length =
+                    unsafe { ck_stream_refill(data, self.alg, self.kind, self.remaining.into()) };
                 if length < 0 {
                     return Err(CryptoError::Failure);
                 }
@@ -139,12 +139,15 @@ pub(super) fn operate(
                     return Err(CryptoError::Failure);
                 };
                 state.abort(data);
-                if ck_stream_public_init(alg, data, input.as_ptr()) != 0 {
+                // The provider may buffer only the first chunk; `read` refills
+                // the rest. ML-DSA-87 public keys exceed the workspace.
+                state.begin(PUBLIC, alg, total);
+                let length = ck_stream_public_init(alg, data, input.as_ptr());
+                if length <= 0 || length as usize > total {
                     state.abort(data);
                     return Err(CryptoError::Failure);
                 }
-                state.begin(PUBLIC, alg, total);
-                state.length = state.remaining;
+                state.length = length as u16;
                 return Ok(total);
             }
             SignInit if input.len() == CLASSIC_SEED_BYTES => {
@@ -233,7 +236,12 @@ pub(super) fn operate(
 #[cfg(feature = "ctap")]
 pub(super) fn rewind_public(scratch: &mut CryptoScratch) -> bool {
     let (_, state) = parts(scratch);
-    if state.kind != PUBLIC || state.remaining != 0 || mldsa::parameters(state.alg).is_none() {
+    // Only a public key buffered in one chunk can be replayed. ML-DSA-87 keys
+    // exceed the workspace and stream in two chunks.
+    if state.kind != PUBLIC
+        || state.remaining != 0
+        || !matches!(state.alg, alg::MLDSA44 | alg::MLDSA65)
+    {
         return false;
     }
     state.position = 0;
