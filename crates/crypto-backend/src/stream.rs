@@ -150,9 +150,19 @@ pub(super) fn operate(
                 state.length = length as u16;
                 return Ok(total);
             }
-            SignInit if input.len() == CLASSIC_SEED_BYTES => {
+            SignInit
+                if input.len()
+                    == if alg == alg::ED448 {
+                        canokey_platform_api::curve448::ED448_BYTES
+                    } else {
+                        CLASSIC_SEED_BYTES
+                    } =>
+            {
                 let total = match alg {
                     alg::ED25519 | alg::SM2 => CLASSIC_SIGNATURE_BYTES,
+                    alg::ED448 if cfg!(feature = "piv") => {
+                        canokey_platform_api::curve448::SIGNATURE_BYTES
+                    }
                     _ => {
                         mldsa::parameters(alg)
                             .ok_or(CryptoError::Failure)?

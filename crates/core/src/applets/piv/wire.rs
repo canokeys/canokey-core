@@ -76,7 +76,7 @@ pub(super) mod wire_alg {
     pub const AES192: u8 = 0x0a;
     pub const P256: u8 = 0x11;
     pub const P384: u8 = 0x14;
-    pub const ED25519_STREAM: u8 = 0xff;
+    pub const EDDSA_STREAM: u8 = 0xff;
 }
 pub(super) mod policy {
     pub const DEFAULT: u8 = 0x00;

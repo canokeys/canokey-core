@@ -15,7 +15,7 @@ static void rejected_key(uint8_t alg) {
   memcpy(&before, &key, sizeof(key));
   memset(output, 0x5a, sizeof(output));
   memcpy(expected, output, sizeof(output));
-  for (uint8_t op = CK_KEY_GENERATE; op <= CK_KEY_SM2_MESSAGE_DIGEST; ++op) {
+  for (uint8_t op = CK_KEY_GENERATE; op <= CK_KEY_GENERATE_PUBLIC; ++op) {
     assert(ck_test_key(op, alg, &key, NULL, 0, output, sizeof(output)) == -1);
     assert(memcmp(&key, &before, sizeof(key)) == 0);
     assert(memcmp(output, expected, sizeof(output)) == 0);
@@ -34,6 +34,32 @@ static void public_key(uint8_t alg) {
   assert(ck_test_key(CK_KEY_PUBLIC, alg, &material, NULL, 0, output, sizeof(output)) ==
          (int32_t)PUBLIC_KEY_LENGTH[alg]);
   assert(memcmp(output, reference.pub, PUBLIC_KEY_LENGTH[alg]) == 0);
+
+  assert(ck_test_key(CK_KEY_GENERATE_PUBLIC, alg, &material, NULL, 0, output, sizeof(output)) ==
+         (int32_t)PUBLIC_KEY_LENGTH[alg]);
+  uint8_t reloaded[CK_RSA_OUTPUT_BYTES];
+  assert(ck_test_key(CK_KEY_PUBLIC, alg, &material, NULL, 0, reloaded, sizeof(reloaded)) ==
+         (int32_t)PUBLIC_KEY_LENGTH[alg]);
+  assert(memcmp(output, reloaded, PUBLIC_KEY_LENGTH[alg]) == 0);
+}
+
+static void eddsa_sign_completes_public(uint8_t alg) {
+  static const uint8_t message[] = "EdDSA public key contract";
+  rsa_key_t material = {0};
+  ecc_key_t reference = {0};
+  uint8_t expected[CK_RSA_OUTPUT_BYTES], output[sizeof(expected)];
+  uint8_t *key_bytes = (uint8_t *)&material + CK_KEY_METADATA_BYTES;
+
+  reference.pri[0] = 0x01;
+  memset(reference.pub, 0xa5, sizeof(reference.pub));
+  memcpy(key_bytes, &reference, sizeof(reference));
+  assert(ecc_complete_key(alg, &reference) == 0);
+  assert(ecc_sign(alg, &reference, message, sizeof(message) - 1, expected) == 0);
+
+  assert(ck_test_key(CK_KEY_EC_SIGN, alg, &material, message, sizeof(message) - 1, output, sizeof(output)) ==
+         (int32_t)SIGNATURE_LENGTH[alg]);
+  assert(memcmp(key_bytes + offsetof(ecc_key_t, pub), reference.pub, PUBLIC_KEY_LENGTH[alg]) == 0);
+  assert(memcmp(output, expected, SIGNATURE_LENGTH[alg]) == 0);
 }
 
 static void signature_capacity(void) {
@@ -107,6 +133,9 @@ int main(void) {
   public_key(SECP384R1);
   public_key(SECP521R1);
   public_key(ED25519);
+  public_key(ED448);
+  eddsa_sign_completes_public(ED25519);
+  eddsa_sign_completes_public(ED448);
 #if defined(CANOKEY_APPLET_OPENPGP) || defined(CANOKEY_APPLET_PIV)
   public_key(X25519);
 #else

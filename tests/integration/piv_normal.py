@@ -851,19 +851,29 @@ def pq_replacement(c):
         c.cmd("delete_pq_replacement_test_key", 0xF6, 0xFF, 0x95)
 
 
-def randomized_ed25519(c):
-    key = c.generate(3)
+def randomized_eddsa_keys(c):
+    randomized_eddsa(c, 3, 64)
+    randomized_eddsa(c, 14, 114)
+
+
+def randomized_eddsa(c, algorithm, signature_bytes):
+    key = c.generate(algorithm)
     c.verify()
     message = bytes(range(256)) * 20
     signatures = []
     for _ in range(2):
         result = c.cmd(
-            "randomized_ed25519", 0x87, 0xFF, 0x9A, tlv(0x7C, tlv(0x82, b"") + tlv(0x81, message))
+            "randomized_eddsa", 0x87, 0xFF, 0x9A, tlv(0x7C, tlv(0x82, b"") + tlv(0x81, message))
         )
         sig = fields(fields(result)[0x7C])[0x82]
+        assert len(sig) == signature_bytes
         key.verify(sig, message)
         signatures.append(sig)
     assert signatures[0] != signatures[1]
+    result = c.cmd("stream_empty", 0x87, 0xFF, 0x9A, bytes.fromhex("7c0482008100"))
+    key.verify(fields(fields(result)[0x7C])[0x82], b"")
+    classic = b"deterministic short message"
+    assert c.ga(algorithm, 0x9A, classic) == c.ga(algorithm, 0x9A, classic)
     config = c.cmd("read_before_disabling_stream_extension", 0xEE, 1, 0)
     c.cmd("disable_stream_extension", 0xEE, 2, 0, bytes([0]) + config[1:], le=None)
     c.cmd("disabled_stream_rejected", 0x87, 0xFF, 0x9A,
@@ -1153,11 +1163,11 @@ def attestation(c):
         11: (0xE3, mldsa.MLDSA65PublicKey),
         12: (0xE6, mlkem.MLKEM768PublicKey),
         13: (0xE2, mldsa.MLDSA44PublicKey),
-        14: (0xE5, MLKEM512PublicKey),
+        0xE5: (0xE5, MLKEM512PublicKey),
         16: (0xE4, mldsa.MLDSA87PublicKey),
         17: (0xE7, mlkem.MLKEM1024PublicKey),
     }
-    for alg in list(range(9)) + [10, *pq_subjects]:
+    for alg in [*range(9), 10, 14, 15, *pq_subjects]:
         if alg in pq_subjects:
             wire_id, public_cls = pq_subjects[alg]
             encoded = fields(
@@ -1191,7 +1201,7 @@ def attestation(c):
             # OpenSSL does not expose SM2 through cryptography's public_key API.
             # Require the complete expected SPKI (algorithm OIDs and exact point).
             assert sm2_spki in certificate.tbs_certificate_bytes
-        elif alg == 14:
+        elif alg == 0xE5:
             # cryptography cannot expose ML-KEM-512 keys. Check the complete
             # SPKI, including absent parameters and the independently derived key.
             spki = tlv(0x30, tlv(0x30, bytes.fromhex("0609608648016503040401"))
@@ -1228,6 +1238,55 @@ def malformed_commands(c):
     c.auth()
 
 
+def eddsa_interruptions(c, algorithm):
+    raw = c.raw
+    public = c.generate(algorithm)
+    c.verify()
+    message = b"x" * 544
+    public.verify(c.ga(algorithm, 0x9A, message), message)
+    raw(
+        "oversized_deterministic_eddsa",
+        0x87,
+        wire_id(algorithm),
+        0x9A,
+        tlv(0x7C, tlv(0x82, b"") + tlv(0x81, b"x" * 545))[:80],
+        cla=0x10,
+        status=0x6700,
+    )
+    empty = bytes.fromhex("7c0482008100")
+    for body, status in ((bytes.fromhex("7c058201008100"), 0x6A80),
+                         (bytes.fromhex("7c0582008100"), 0x6700),
+                         (empty[:3], 0x6700)):
+        raw("malformed_stream_template", 0x87, 0xFF, 0x9A, body, status=status)
+    assert raw("complete_stream_waits_for_final_fragment", 0x87, 0xFF, 0x9A,
+               empty, cla=0x10) == b""
+    answer = raw("empty_final_fragment_finishes_stream", 0x87, 0xFF, 0x9A, le=256)
+    public.verify(fields(fields(answer)[0x7C])[0x82], b"")
+    if c.hardware:
+        raw("stream_before_ccid_rejection", 0x87, 0xFF, 0x9A, empty[:2], cla=0x10)
+        with c.step("ccid_rejection_keeps_stream_prefix", 0xFD, 0x00, 0x00):
+            answer, sw1, sw2 = c.wire.transmit(CCID_EXTENDED_GET_VERSION)
+            assert not answer and (sw1, sw2) == (0x67, 0x00)
+        answer = c.cmd("stream_finishes_after_ccid_rejection", 0x87, 0xFF, 0x9A, empty[2:])
+        public.verify(fields(fields(answer)[0x7C])[0x82], b"")
+    else:
+        c.report.setdefault("transport_only_omissions", []).append(
+            f"CCID rejection during 0x{wire_id(algorithm):02x} streamed signing"
+        )
+    # Valid short GET VERSION with P1=1 reaches core; unsupported CLA is also
+    # a core dispatch error. Both cancel the previous streamed command.
+    for rejected, status in (("00fd010000", 0x6A86), ("80fd000000", 0x6E00)):
+        raw("stream_before_rejected_command", 0x87, 0xFF, 0x9A, empty[:2], cla=0x10)
+        answer, a, b = c.wire.transmit(bytes.fromhex(rejected))
+        assert not answer and (a << 8 | b) == status
+        raw("stale_stream_suffix_rejected", 0x87, 0xFF, 0x9A, empty[2:], status=0x6A80)
+        answer = c.cmd("stream_recovers_after_rejection", 0x87, 0xFF, 0x9A, empty)
+        public.verify(fields(fields(answer)[0x7C])[0x82], b"")
+    raw("stream_before_algorithm_change", 0x87, 0xFF, 0x9A, empty[:2], cla=0x10)
+    raw("changed_stream_algorithm_rejected", 0x87, wire_id(algorithm), 0x9A, empty[2:], status=0x6A80)
+    public.verify(c.ga(algorithm, 0x9A, b"recovered"), b"recovered")
+
+
 def interruptions(c):
     raw = c.raw
     old = c.get(0x5FC109)
@@ -1257,49 +1316,8 @@ def interruptions(c):
     c.cmd("read_only_discovery", 0xDB, 0x3F, 0xFF, tlv(0x5C, b"\x7e") + b"bad", status=0x6A82)
     raw("name_chaining_forbidden", 0xF5, 1, 0x9A, b"ab", cla=0x10, status=0x6E00)
     c.cmd("invalid_utf16", 0xF5, 1, 0x9A, b"\x00\xd8", status=0x6A80)
-    public = c.generate(3)
-    c.verify()
-    message = b"x" * 544
-    public.verify(c.ga(3, 0x9A, message), message)
-    raw(
-        "oversized_deterministic_ed25519",
-        0x87,
-        0xE0,
-        0x9A,
-        tlv(0x7C, tlv(0x82, b"") + tlv(0x81, b"x" * 545))[:80],
-        cla=0x10,
-        status=0x6700,
-    )
-    empty = bytes.fromhex("7c0482008100")
-    for body, status in ((bytes.fromhex("7c058201008100"), 0x6A80),
-                         (bytes.fromhex("7c0582008100"), 0x6700),
-                         (empty[:3], 0x6700)):
-        raw("malformed_stream_template", 0x87, 0xFF, 0x9A, body, status=status)
-    assert raw("complete_stream_waits_for_final_fragment", 0x87, 0xFF, 0x9A,
-               empty, cla=0x10) == b""
-    answer = raw("empty_final_fragment_finishes_stream", 0x87, 0xFF, 0x9A, le=256)
-    public.verify(fields(fields(answer)[0x7C])[0x82], b"")
-    if c.hardware:
-        raw("stream_before_ccid_rejection", 0x87, 0xFF, 0x9A, empty[:2], cla=0x10)
-        with c.step("ccid_rejection_keeps_stream_prefix", 0xFD, 0x00, 0x00):
-            answer, sw1, sw2 = c.wire.transmit(CCID_EXTENDED_GET_VERSION)
-            assert not answer and (sw1, sw2) == (0x67, 0x00)
-        answer = c.cmd("stream_finishes_after_ccid_rejection", 0x87, 0xFF, 0x9A, empty[2:])
-        public.verify(fields(fields(answer)[0x7C])[0x82], b"")
-    else:
-        c.report.setdefault("transport_only_omissions", []).append("CCID rejection during streamed signing")
-    # Valid short GET VERSION with P1=1 reaches core; unsupported CLA is also
-    # a core dispatch error. Both cancel the previous streamed command.
-    for rejected, status in (("00fd010000", 0x6A86), ("80fd000000", 0x6E00)):
-        raw("stream_before_rejected_command", 0x87, 0xFF, 0x9A, empty[:2], cla=0x10)
-        answer, a, b = c.wire.transmit(bytes.fromhex(rejected))
-        assert not answer and (a << 8 | b) == status
-        raw("stale_stream_suffix_rejected", 0x87, 0xFF, 0x9A, empty[2:], status=0x6A80)
-        answer = c.cmd("stream_recovers_after_rejection", 0x87, 0xFF, 0x9A, empty)
-        public.verify(fields(fields(answer)[0x7C])[0x82], b"")
-    raw("stream_before_algorithm_change", 0x87, 0xFF, 0x9A, empty[:2], cla=0x10)
-    raw("changed_stream_algorithm_rejected", 0x87, 0xE0, 0x9A, empty[2:], status=0x6A80)
-    public.verify(c.ga(3, 0x9A, b"recovered"), b"recovered")
+    eddsa_interruptions(c, 14)
+    eddsa_interruptions(c, 3)
     raw("pq_partial_public", 0x47, 0, 0x9A, tlv(0xAC, tlv(0x80, b"\xe3")), le=1, status=0x61FF)
     c.select()
     raw("abandoned_public_not_readable", 0xC0, le=256, status=0x6986)
@@ -1445,7 +1463,7 @@ def run(wire, progress=None, report=None, *, hardware=False):
             pq_keys,
             pq_seed_lifecycle,
             pq_replacement,
-            randomized_ed25519,
+            randomized_eddsa_keys,
             sm2_operations,
         ):
             c.report["scenario"] = scenario.__name__

@@ -59,7 +59,19 @@ static ecc_key_t *ecc_view(rsa_key_t *material) {
   return (ecc_key_t *)(void *)((uint8_t *)material + CK_KEY_METADATA_BYTES);
 }
 
-int32_t ck_key_ec_generate(uint8_t alg, rsa_key_t *material) { return ecc_generate(alg, ecc_view(material)); }
+static int32_t export_ecc_public(uint8_t alg, const ecc_key_t *key, uint8_t *out) {
+  memcpy(out, key->pub, PUBLIC_KEY_LENGTH[alg]);
+#if defined(CANOKEY_APPLET_OPENPGP) || defined(CANOKEY_APPLET_PIV)
+  if (alg == X25519) swap_big_number_endian(out);
+#endif
+  return (int32_t)PUBLIC_KEY_LENGTH[alg];
+}
+
+int32_t ck_key_ec_generate(uint8_t alg, rsa_key_t *material, uint8_t *public_out) {
+  ecc_key_t *key = ecc_view(material);
+  if (ecc_generate(alg, key) != 0) return -1;
+  return public_out ? export_ecc_public(alg, key, public_out) : 0;
+}
 
 int32_t ck_key_ec_validate(uint8_t alg, rsa_key_t *material) {
   ecc_key_t *key = ecc_view(material);
@@ -69,11 +81,7 @@ int32_t ck_key_ec_validate(uint8_t alg, rsa_key_t *material) {
 int32_t ck_key_ec_public(uint8_t alg, rsa_key_t *material, uint8_t *out) {
   ecc_key_t *key = ecc_view(material);
   if (ck_ecc_complete_key(alg, key) != 0) return -1;
-  memcpy(out, key->pub, PUBLIC_KEY_LENGTH[alg]);
-#if defined(CANOKEY_APPLET_OPENPGP) || defined(CANOKEY_APPLET_PIV)
-  if (alg == X25519) swap_big_number_endian(out);
-#endif
-  return (int32_t)PUBLIC_KEY_LENGTH[alg];
+  return export_ecc_public(alg, key, out);
 }
 
 int32_t ck_key_ec_sign(uint8_t alg, rsa_key_t *material, const uint8_t *input, size_t n, uint8_t *out,

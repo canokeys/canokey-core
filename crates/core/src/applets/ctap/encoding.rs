@@ -38,13 +38,9 @@ pub(super) fn public_key(
 ) -> Result<(), EncodeError> {
     if crate::platform_api::mldsa::parameters(algorithm).is_some() {
         e.encoded(shared::mldsa_header(algorithm)?).bytes(public);
-    } else if algorithm == alg::ED448 {
-        e.encoded(shared::COSE_ED448).bytes(
-            public
-                .get(..canokey_platform_api::curve448::ED448_BYTES)
-                .ok_or(EncodeError)?,
-        );
-    } else if algorithm != alg::ED25519 {
+    } else if matches!(algorithm, alg::ED25519 | alg::ED448) {
+        return shared::edwards(e, algorithm, public);
+    } else {
         return shared::ec2(
             e,
             credential::cose_algorithm(algorithm, sm2),
@@ -57,8 +53,6 @@ pub(super) fn public_key(
             },
             public,
         );
-    } else {
-        return shared::ed25519(e, public);
     }
     e.finish()
 }
@@ -88,6 +82,7 @@ mod tests {
         for algorithm in [
             alg::P256,
             alg::ED25519,
+            alg::ED448,
             alg::SM2,
             alg::MLDSA65,
             alg::MLDSA44,
@@ -110,6 +105,14 @@ mod tests {
                     algorithm: value,
                 };
                 let n = credential::public_length(algorithm);
+                if matches!(algorithm, alg::ED25519 | alg::ED448) {
+                    let mut output = [0; 80];
+                    let mut e = Encoder::new(&mut output[..]);
+                    assert_eq!(
+                        public_key(&mut e, algorithm, sm2, &public[..n - 1]),
+                        Err(EncodeError)
+                    );
+                }
                 let mut expected = [0; 2048];
                 let mut e = Encoder::new(&mut expected[..]);
                 reference_public_key(&mut e, algorithm, sm2, &public[..n]).unwrap();

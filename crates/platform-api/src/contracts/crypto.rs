@@ -24,6 +24,8 @@ pub enum KeyOperation {
     Sm2MessageDigest = 9,
     /// ES384 signs the SHA-384 digest of the supplied message.
     EcSignSha384 = 10,
+    /// Generate key material and return its public encoding as in Public.
+    GeneratePublic = 11,
 }
 
 /// Streamed primitive steps; emitted as `ck_stream_operation` in platform_abi.h

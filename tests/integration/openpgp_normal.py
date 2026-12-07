@@ -18,6 +18,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import (
     ec,
     ed25519,
+    ed448,
     padding,
     rsa,
     utils,
@@ -412,16 +413,22 @@ def run(wire, host, standalone=False):
         exercise(c, 7, role, restored)
         c.verify()  # Restore ADMIN authorization for the following import/attributes.
 
-    c.attrs(14, 0)
-    exercise(c, 14, 0, pubkey(14, c.public(0, True)))
-    private = x448.X448PrivateKey.generate()
-    c.attrs(15, 1)
-    c.import_key(15, 1, private)
+    curve448_roles = [(14, 0, ed448.Ed448PrivateKey), (14, 2, ed448.Ed448PrivateKey), (15, 1, x448.X448PrivateKey)]
+    imported = []
+    for alg, role, private_type in curve448_roles:
+        c.attrs(alg, role)
+        exercise(c, alg, role, pubkey(alg, c.public(role, True)))
+        private = private_type.generate()
+        c.import_key(alg, role, private)
+        imported.append((alg, role, private.public_key()))
     if host:
         wire.command("RESET")
         c.select()
         c.verify()
-    exercise(c, 15, 1, private.public_key())
+    for alg, role, expected in imported:
+        public = pubkey(alg, c.public(role))
+        assert public.public_bytes_raw() == expected.public_bytes_raw()
+        exercise(c, alg, role, public)
 
     for alg in range(9):
         for role in range(3):

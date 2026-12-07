@@ -56,12 +56,13 @@ impl Piv {
         p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Sw> {
         if h.ins == INS_GENERAL_AUTHENTICATE && h.p2 != reference::MANAGEMENT {
-            let a = if h.p1 == wire_alg::ED25519_STREAM && self.config[0] != 0 {
+            let edwards_stream = h.p1 == wire_alg::EDDSA_STREAM && self.config[0] != 0;
+            let mut a = if edwards_stream {
                 alg::ED25519
             } else {
                 repo::algorithm(h.p1, &self.config).map_err(|_| Sw::WRONG_P1P2)?
             };
-            if repo::pq(a) || h.p1 == wire_alg::ED25519_STREAM || (a == alg::SM2 && h.chained()) {
+            if edwards_stream || repo::pq(a) || (a == alg::SM2 && h.chained()) {
                 if self.agreement.is_some() {
                     self.clear_agreement(&mut w.classic_with(p.memory), p);
                 }
@@ -74,7 +75,9 @@ impl Piv {
                 if m[repo::ORIGIN] == 0 {
                     return Err(Sw::CONDITIONS_NOT_SATISFIED);
                 }
-                if m[repo::ALGORITHM] != a {
+                if edwards_stream && repo::edwards(m[repo::ALGORITHM]) {
+                    a = m[repo::ALGORITHM];
+                } else if m[repo::ALGORITHM] != a {
                     return Err(Sw::WRONG_P1P2);
                 }
                 // Reject unauthorized input before initializing private crypto.

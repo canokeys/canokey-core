@@ -221,7 +221,7 @@ pub fn config_valid(c: &[u8]) -> bool {
                     | wire_alg::RSA2048
                     | wire_alg::P256
                     | wire_alg::P384
-                    | wire_alg::ED25519_STREAM
+                    | wire_alg::EDDSA_STREAM
             ) && !c[1..i + 1].contains(v)
         })
 }

@@ -147,11 +147,26 @@ pub fn ec2(
         .bytes(y);
     e.finish()
 }
-/// COSE OKP key: kty(1)=1, alg(3)=-8, crv(-1)=6, x(-2).
+/// COSE OKP key with algorithm-specific curve and public-key width.
+#[inline(always)]
+pub fn edwards(
+    e: &mut Encoder<&mut [u8]>,
+    algorithm: u8,
+    public: &[u8],
+) -> Result<(), EncodeError> {
+    use canokey_platform_api::{alg, curve448};
+    let (header, width) = match algorithm {
+        alg::ED25519 => (COSE_ED25519, 32),
+        alg::ED448 => (COSE_ED448, curve448::ED448_BYTES),
+        _ => return Err(EncodeError),
+    };
+    e.encoded(header)
+        .bytes(public.get(..width).ok_or(EncodeError)?);
+    e.finish()
+}
 #[inline(always)]
 pub fn ed25519(e: &mut Encoder<&mut [u8]>, public: &[u8]) -> Result<(), EncodeError> {
-    e.encoded(COSE_ED25519).bytes(&public[..32]);
-    e.finish()
+    edwards(e, canokey_platform_api::alg::ED25519, public)
 }
 #[inline(always)]
 pub fn mldsa_header(algorithm: u8) -> Result<&'static [u8], EncodeError> {

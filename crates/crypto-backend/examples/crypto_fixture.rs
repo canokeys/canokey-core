@@ -28,6 +28,8 @@ pub unsafe extern "C" fn ck_test_key(
         RsaRaw,
         Sm2Exchange,
         Sm2MessageDigest,
+        EcSignSha384,
+        GeneratePublic,
     ];
     let Some(op) = operations
         .into_iter()

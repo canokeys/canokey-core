@@ -59,17 +59,17 @@ impl Session {
         w: &mut Workspace,
         p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(Algorithm, usize), Error> {
-        let a = if generate {
+        if generate {
             self.admin()?;
             let a = Algorithm(repo::meta(p, role)?[key_meta::ALGORITHM]);
-            p.crypto
-                .key_operation(KeyOperation::Generate, a.0, &mut w.key, &[], w.output)
+            let n = p
+                .crypto
+                .key_operation(KeyOperation::GeneratePublic, a.0, &mut w.key, &[], w.output)
                 .map_err(|_| Error::Crypto)?;
             repo::save_key(p, role, key_meta::ORIGIN_GENERATED, &w.key.bytes)?;
-            a
-        } else {
-            repo::load_key(p, role, &mut w.key.bytes)?
-        };
+            return Ok((a, n));
+        }
+        let a = repo::load_key(p, role, &mut w.key.bytes)?;
         let n = p
             .crypto
             .key_operation(KeyOperation::Public, a.0, &mut w.key, &[], w.output)

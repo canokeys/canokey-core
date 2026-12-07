@@ -10,13 +10,15 @@
 #include <ml-kem-1024.h>
 #include <sha3.h>
 #include <ecc.h>
+#ifdef CANOKEY_APPLET_PIV
+#include <ed448-stream.h>
+#endif
 #include <sm3.h>
 #include <sm2_ke.h>
 #include <memzero.h>
 #include <string.h>
 #include <stdint.h>
 enum {
-  ED25519_SEED_BYTES = 32,
   EC_SIGNATURE_BYTES = 64,
   SM2_SCALAR_BYTES = 32,
   SM2_ID_MAX_BYTES = 32,
@@ -60,8 +62,17 @@ typedef union {
     uint8_t signature[EC_SIGNATURE_BYTES];
   } sm2;
   struct {
-    ed25519_randomized_sign_state_t state;
+    union {
+      ed25519_randomized_sign_state_t ed25519;
+#ifdef CANOKEY_APPLET_PIV
+      ed448_stream_t ed448;
+#endif
+    } state;
+#ifdef CANOKEY_APPLET_PIV
+    uint8_t signature[ED448_SIG_BYTES];
+#else
     uint8_t signature[EC_SIGNATURE_BYTES];
+#endif
   } ed;
 } stream_data_t;
 _Static_assert(sizeof(stream_data_t) <= CK_STREAM_DATA_BYTES, "Shared Rust crypto scratch size");
@@ -71,6 +82,12 @@ _Static_assert(offsetof(stream_data_t, dsa.state.absorb.tail) >=
 _Static_assert(_Alignof(stream_data_t) <= CK_STREAM_DATA_ALIGN, "Rust CryptoScratch alignment");
 _Static_assert(MLKEM1024_PUBLIC_KEY_BYTES <= MLDSA_PK_BYTES, "Contiguous ML-KEM public keys fit");
 static int is_dsa(uint8_t alg) { return alg == MLDSA44 || alg == MLDSA65 || alg == MLDSA87; }
+static int is_edwards(uint8_t alg) {
+#ifdef CANOKEY_APPLET_PIV
+  if (alg == ED448) return 1;
+#endif
+  return alg == ED25519;
+}
 #ifdef CANOKEY_APPLET_PIV
 static int is_kem(uint8_t alg) { return alg == MLKEM512 || alg == MLKEM768 || alg == MLKEM1024; }
 #endif
@@ -143,11 +160,18 @@ static int refill_public87(stream_data_t *s, size_t remaining) {
   return n == MLDSA87_PUBLIC_TAIL_BYTES && s->public87.state.phase == 0 ? n : -1;
 }
 // Keep algorithm-specific temporaries out of the PQ dispatch call path.
-static __attribute__((noinline)) int ed_init(stream_data_t *s, const uint8_t *seed) {
+static __attribute__((noinline)) int ed_init(stream_data_t *s, uint8_t alg, const uint8_t *seed) {
   ecc_key_t key = {0};
-  memcpy(key.pri, seed, ED25519_SEED_BYTES);
-  int r = ck_ecc_complete_key(ED25519, &key);
-  if (r == 0) r = ed25519_randomized_sign_init(&s->ed.state, &key);
+  memcpy(key.pri, seed, PRIVATE_KEY_LENGTH[alg]);
+  int r = ck_ecc_complete_key(alg, &key);
+  if (r == 0) {
+#ifdef CANOKEY_APPLET_PIV
+    if (alg == ED448)
+      r = K__ed448_stream_init(&s->ed.state.ed448, &key);
+    else
+#endif
+      r = ed25519_randomized_sign_init(&s->ed.state.ed25519, &key);
+  }
   memzero(&key, sizeof(key));
   return r;
 }
@@ -179,14 +203,14 @@ void ck_stream_abort(void *scratch, uint8_t alg, uint8_t kind) {
       ml_dsa_65_sign_streaming_abort(&s->dsa.state.sign.core);
   }
   if (kind == CK_STREAM_KIND_PUBLIC && alg == MLDSA87) ml_dsa_87_keygen_streaming_abort(&s->public87.state);
-  if (alg == ED25519) ed25519_randomized_sign_clear(&s->ed.state);
+  if (alg == ED25519) ed25519_randomized_sign_clear(&s->ed.state.ed25519);
   memzero(s, sizeof(*s));
 }
 
 const uint8_t *ck_stream_output(const void *scratch, uint8_t alg, uint8_t kind) {
   const stream_data_t *s = scratch;
   if (kind == CK_STREAM_KIND_SIGNATURE)
-    return alg == ED25519 ? s->ed.signature : alg == SM2 ? s->sm2.signature : s->dsa.stage;
+    return is_edwards(alg) ? s->ed.signature : alg == SM2 ? s->sm2.signature : s->dsa.stage;
   return alg == MLDSA87 ? s->public87.chunk : s->public_key;
 }
 
@@ -243,9 +267,7 @@ int32_t ck_stream_sign_init(uint8_t alg, void *scratch, const uint8_t *input) {
     shake_update(hash, prefix, sizeof(prefix));
     return 0;
   }
-  if (alg == ED25519) {
-    return ed_init(s, input);
-  }
+  if (is_edwards(alg)) return ed_init(s, alg, input);
   return -1;
 }
 int32_t ck_stream_sm2_identity(void *scratch, const uint8_t *input, size_t n) {
@@ -262,7 +284,13 @@ int32_t ck_stream_sign_update(void *scratch, uint8_t alg, const uint8_t *input, 
     shake_update(&s->dsa.state.absorb.hash, input, n);
     return 0;
   }
-  if (alg == ED25519) return ed25519_randomized_sign_update(&s->ed.state, input, n);
+  if (alg == ED25519) return ed25519_randomized_sign_update(&s->ed.state.ed25519, input, n);
+#ifdef CANOKEY_APPLET_PIV
+  if (alg == ED448) {
+    shake_update(&s->ed.state.ed448.challenge, input, n);
+    return 0;
+  }
+#endif
   return -1;
 }
 int32_t ck_stream_sign_final(void *scratch, uint8_t alg, size_t total) {
@@ -288,9 +316,16 @@ int32_t ck_stream_sign_final(void *scratch, uint8_t alg, size_t total) {
     return r;
   }
   if (alg == ED25519) {
-    if (ed25519_randomized_sign_final(&s->ed.state, s->ed.signature) < 0) return -1;
+    if (ed25519_randomized_sign_final(&s->ed.state.ed25519, s->ed.signature) < 0) return -1;
     return EC_SIGNATURE_BYTES;
   }
+#ifdef CANOKEY_APPLET_PIV
+  if (alg == ED448) {
+    int r = K__ed448_stream_final(&s->ed.state.ed448, s->ed.signature);
+    memzero(&s->ed.state.ed448, sizeof(s->ed.state.ed448));
+    return r == 0 ? ED448_SIG_BYTES : -1;
+  }
+#endif
   return -1;
 }
 #ifdef CANOKEY_APPLET_PIV

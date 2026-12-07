@@ -5,7 +5,7 @@ use canokey_platform_api::{
 };
 
 unsafe extern "C" {
-    fn ck_key_ec_generate(alg: u8, key: *mut KeyMaterial) -> i32;
+    fn ck_key_ec_generate(alg: u8, key: *mut KeyMaterial, public_out: *mut u8) -> i32;
     fn ck_key_ec_validate(alg: u8, key: *mut KeyMaterial) -> i32;
     fn ck_key_ec_public(alg: u8, key: *mut KeyMaterial, out: *mut u8) -> i32;
     fn ck_key_ec_sign(
@@ -58,7 +58,7 @@ pub(super) fn operate(
             alg::X448 if cfg!(any(feature = "piv", feature = "openpgp")) => curve448::X448_BYTES,
             _ => return Err(CryptoError::Failure),
         };
-        if matches!(op, Public | Agree) && out.len() < width {
+        if matches!(op, Public | Agree | GeneratePublic) && out.len() < width {
             return Err(CryptoError::Failure);
         }
     }
@@ -83,7 +83,8 @@ pub(super) fn operate(
     // primitive checks the algorithm-specific capacity before writing.
     let n = unsafe {
         match op {
-            Generate => ck_key_ec_generate(algorithm, key),
+            Generate => ck_key_ec_generate(algorithm, key, core::ptr::null_mut()),
+            GeneratePublic => ck_key_ec_generate(algorithm, key, out.as_mut_ptr()),
             Validate => ck_key_ec_validate(algorithm, key),
             Public => ck_key_ec_public(algorithm, key, out.as_mut_ptr()),
             EcSign => ck_key_ec_sign(
@@ -183,6 +184,10 @@ mod rsa {
         // modulus of output. Fixed-width inputs are checked before FFI.
         let status = unsafe {
             match op {
+                GeneratePublic => {
+                    super::super::rc_unit(rsa_generate_key(key, key.bits))?;
+                    rsa_get_public_key(key, output)
+                }
                 Generate => {
                     written = 0;
                     rsa_generate_key(key, key.bits)

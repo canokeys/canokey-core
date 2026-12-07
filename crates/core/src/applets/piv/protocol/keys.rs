@@ -128,6 +128,17 @@ impl Piv {
             .crypto
             .key_operation(KeyOperation::Public, a, &mut w.key, &[], w.output)
             .map_err(|_| Sw::UNABLE_TO_PROCESS)?;
+        self.classic_public_response(m, metadata, n, w)
+    }
+    #[inline(never)]
+    fn classic_public_response(
+        &mut self,
+        m: &[u8; repo::META],
+        metadata: bool,
+        n: usize,
+        w: &Workspace,
+    ) -> Result<u32, Sw> {
+        let a = m[repo::ALGORITHM];
         self.memory(n);
         let rsa = repo::rsa(a);
         let point = usize::from(!rsa && !repo::edwards(a) && !repo::montgomery(a));
@@ -186,12 +197,6 @@ impl Piv {
             p.crypto
                 .random(&mut w.key.bytes[..repo::material(a)])
                 .map_err(|_| Sw::UNABLE_TO_PROCESS)?;
-        } else {
-            p.crypto
-                .key_operation(KeyOperation::Generate, a, &mut w.key, &[], w.output)
-                .map_err(|_| Sw::UNABLE_TO_PROCESS)?;
-        }
-        if repo::pq(a) {
             // Keep the previous slot untouched until the final public chunk.
             // Only the compact metadata/seed record is staged, never the public key.
             self.pending_commit = Some(id as u8);
@@ -211,8 +216,12 @@ impl Piv {
             });
             Ok(0) // finish_public supplies the encoded streaming response length.
         } else {
+            let n = p
+                .crypto
+                .key_operation(KeyOperation::GeneratePublic, a, &mut w.key, &[], w.output)
+                .map_err(|_| Sw::UNABLE_TO_PROCESS)?;
             repo::save(id, &m, &w.key.bytes, p)?;
-            self.public(id, &m, false, w, p)
+            self.classic_public_response(&m, false, n, w)
         }
     }
     #[inline(never)]

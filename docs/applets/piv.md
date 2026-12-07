@@ -53,18 +53,19 @@ RSA-2048/3072/4096 support key generation, validated CRT import, public export,
 and raw private operations. P-256, secp256k1, P-384 and P-521 support generation,
 scalar import, DER ECDSA signatures and ECDH. ECDSA digest integers are
 left-padded to curve width, including C's P-521 leading-byte convention.
-Ed25519 supports deterministic messages up to 544 bytes and randomized
-long-message signing with P1=FF. X25519 supports agreement with the same
-wire/native endian conversion as C.
 
-Bytes 12 and 13 of the 16-byte `00 EE` mapping select Ed448 (default
-`0xE8`) and X448 (default `0xE9`). Import tag `0x06` holds the 57-byte
-Ed448 seed or the 56-byte little-endian X448 scalar. Public tag `0x86`
-carries the raw public key. Classic GENERAL AUTHENTICATE signs a bounded
-message in tag `0x81` with pure Ed448 and empty context, or performs X448
-agreement with a 56-byte peer key in tag `0x85`. Tag `0x82` returns the
-114-byte signature or 56-byte shared secret. F9 certificates encode the raw
-public key in RFC 8410 SubjectPublicKeyInfo with absent algorithm parameters.
+Classic GENERAL AUTHENTICATE signs 1–544 message bytes in tag `0x81` with
+deterministic Ed25519 or Ed448. With extensions enabled, P1=`0xFF` streams
+tag `0x81` using a fresh randomized nonce and selects the curve from the slot.
+Both modes return a pure RFC 8032 signature in tag `0x82` (64 bytes for
+Ed25519, 114 for Ed448). Ed448 uses the empty context.
+
+The default `00 EE` mapping assigns Ed448 `0xE8` and X448 `0xE9`. Import
+tag `0x06` carries the 57-byte Ed448 seed or 56-byte little-endian X448 scalar.
+X25519 and X448 take raw peer keys in tag `0x85` and return shared secrets
+of 32 and 56 bytes respectively in tag `0x82`. Public tag `0x86` carries
+the raw public key. F9 certificates use RFC 8410 SubjectPublicKeyInfo with
+absent algorithm parameters.
 
 SM2 supports 32-byte digest signing, chained full-message signing of
 `SM3(Z || message)`, and GM/T 0003.2 key agreement. A chained first GA selects
