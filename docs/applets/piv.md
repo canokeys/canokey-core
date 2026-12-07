@@ -223,22 +223,12 @@ storage is not a migration/import of legacy C credential files.
 
 ## Validation
 
-From the parent CIU repository:
+From the Core checkout:
 
 ```sh
-cmake -S canokey-core -B build/rust-piv-host -DCANOKEY_PROFILE=piv
-cmake --build build/rust-piv-host
-ctest --test-dir build/rust-piv-host --output-on-failure
-
-cmake -S canokey-core -B build/rust-combined-host \
-  -DCANOKEY_PROFILE=full
-cmake --build build/rust-combined-host
-ctest --test-dir build/rust-combined-host --output-on-failure
-
-python3 tests/host/run_fixtures.py --fixture storage
-
-cmake --preset devkit
-cmake --build --preset build-devkit
+cmake -S . -B build/piv -DCANOKEY_PROFILE=piv
+cmake --build build/piv
+ctest --test-dir build/piv --output-on-failure
 ```
 
 The Python PIV suite uses `cryptography >= 50` for independent ML-DSA/ML-KEM
@@ -246,14 +236,12 @@ verification and pinned `kyber-py==1.2.0` for ML-KEM-512, which cryptography
 does not expose. Install `tests/integration/requirements.txt`. It tests classical/PQ key generation and imports, signatures,
 ECDH and SM2 agreement, implicit rejection, X.509 attestation, management auth,
 objects, policies, retry/reset, all retired slots, interrupted input and
-abandoned output. SM2 arithmetic is independently checked by `tests/piv_sm2.py`.
-The native storage contract test compiles the production LittleFS backend with
-a RAM block device, including path IDs, staged replacement, move/delete, remount
-and failure invalidation. Host builds link the production `key_crypto.c` and `piv_crypto.c` adapters against
-the host primitive backend; there is no second test implementation of those
-adapters. Python independently verifies their outputs. `combined-reset` seeds
-all applets, checks authorized/unauthorized ADMIN PIV reset, then verifies that
-factory recovery clears every applet.
+abandoned output. The suite uses `tests/integration/piv_sm2.py` as an independent
+SM2 reference. Host builds link the production `key_crypto.c` and `piv_crypto.c`
+adapters against the host primitive backend. Python verifies their outputs
+independently. `combined-reset` seeds all applets, checks authorized and
+unauthorized ADMIN PIV reset, then verifies that factory recovery clears every
+applet.
 
 The Python suites share `card_test.py` for transport and APDU handling. PIV
 scenarios are ordinary functions, reused by host and HIL. Reports count completed
@@ -261,25 +249,6 @@ logical command checks (including automatic chaining/GET RESPONSE), not independ
 scenarios. On failure they retain completed steps, the failing APDU identifiers,
 its duration, the active scenario and error. Rust tests cover retry durability, PIN error paths and transport cleanup.
 
-DevKit builds require the 48-vector/early-ResumeLoader boot gate. Host tests,
-linking, and offline stack inspection alone do not establish measured device stack
-high-water, power-loss recovery, or third-party PIV client interoperability;
-these require dedicated-device HIL validation.
-
-### CIU DevKit measurements, 2026-09-23
-
-The smoke suite ran 280 checks. The 41 reset and power-off/on checks covered
-keys, a 6504-byte object, names, changed PIN and management key, retry counts
-and authorization revocation. These runs exercised completed writes. Physical
-touch, third-party clients and interruption during writes require separate runs.
-
-The PIV-only HIL run exposed missing CCID time extensions. PIV and OpenPGP
-share the timer, and a 31-second generation exercised the corrected path.
-Separating buffered-command temporaries from private dispatch reduced the
-observed RSA-2048 stack peak from 5300 to 4956 bytes.
-
-The follow-up measured P-521 generation and attestation at 5024 and 6296 bytes
-of stack high-water, and ML-DSA-65 at 3688 and 4672 bytes. The instrumentation
-isolated individual APDUs because the UART algorithm tag reports the last
-classic primitive. These results belong to the historical 7680-byte stack
-reservation and 5120-byte ordinary target.
+Use the [host test guide](../testing/README.md) for full-profile and native
+storage tests. The CIU port documents firmware builds and maintains physical
+stack, power-loss and client interoperability measurements.

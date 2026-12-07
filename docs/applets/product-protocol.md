@@ -63,10 +63,9 @@ or generate OpenPGP and PIV keys, and reapply custom algorithm mappings.
 
 The PIV applet supports RSA-2048, NIST P-256/P-384, and the following
 algorithm-extension key types: RSA-3072, RSA-4096, P-521, secp256k1, SM2,
-Ed25519/X25519, Ed448/X448, ML-DSA-44/65 and ML-KEM-512/768. Extension algorithm identifiers
-are stored in a card configuration record and may be changed through the
-authenticated algorithm-extension APDU (`00 EE`). Clients must read that
-record rather than assuming the documented default bytes. ML-DSA signs and
+Ed25519/X25519, Ed448/X448, ML-DSA-44/65/87 and ML-KEM-512/768/1024. The
+authenticated algorithm-extension APDU (`00 EE`) updates the card's algorithm
+mapping. Clients read that mapping for configured identifiers. ML-DSA signs and
 ML-KEM decapsulates on card; ML-DSA verification and ML-KEM encapsulation are
 host-side responsibilities. The PIV random command (`00 84`) is available on
 firmware version 6.0 and newer.

@@ -331,26 +331,4 @@ test_DelRk() {
     done
 }
 
-skip_test_Debug() {
-    setPINforTest
-    echo "For debug only"
-    local rpid=thisRP
-    makeCredAndStore $rpid thisUser
-    local fields=($(grep $rpid "$TEST_TMP_DIR/rks"))
-    local credid=${fields[3]}
-    fields=($(FIDO2GetAssert "$rpid" "$credid"))
-    # echo "$TEST_TMP_DIR/assert"
-    # cat "$TEST_TMP_DIR/assert"
-    echo "Blob key is ${fields[0]}"
-    echo ${fields[0]} > "$TEST_TMP_DIR/blobkey"
-    makeBlob $i > "$TEST_TMP_DIR/blob"
-    FIDO2SetBlob "$rpid" "$credid" || return 1
-    FIDO2GetBlob "$rpid" "$credid"
-    FIDO2DelBlob "$rpid" "$credid"
-    # FIDO2GetRkByRp rp1
-    # FIDO2DelRkByID "6AwF68LTVupyLx5ddpFRQiPS9+UmkSktTXYWREijOjIBAGO0QIKafRKTv8hiGj4aZxPQSQbfySYyH7CGSbLfBM8/d+Az/H8AABB24DP8fwAA/7CVQft/AAAAAAAAAAAAACB1+f///w==" RPID_aaaaaaaaaaaaabbbbbbbbbbbb40
-    # compareAllRk
-    # FIDO2GetAssert RPID_aaaaaaaaaaaaabbbbbbbbbbbb01 pE23+fIh21aLmVNPJ+HVRnepBYZq+NzYwcz7jCw/prcBADQbgu4wCtk8v94pXkLxEyGfAVEPvdxqK2hJt0rtyrwt6gNn/38AACDpA2f/fwAA/+CkegR/AAAAAAAAAAAAADDo+f///w==
-}
-
 . ./shunit2/shunit2

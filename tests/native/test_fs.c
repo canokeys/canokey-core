@@ -60,8 +60,7 @@ static void test_fs_file_operations(void **state) {
   assert_int_equal(remove_file(path), 0);
 }
 
-// Fault-injecting block device wrappers for the fs-helper error-path tests,
-// swapping cfg.prog/erase/sync like test_piv.c's container_name_prog does.
+// Wrap LittleFS block operations to inject failures before or after the write.
 static const struct lfs_config *test_fs_cfg;
 static int fault_prog_budget = -1; // >= 0: fail the (budget+1)-th call
 static int fault_erase_budget = -1;

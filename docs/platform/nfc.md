@@ -1,8 +1,7 @@
 # Rust NFC and NDEF integration
 
-The NFCC Rust composition enables NFC, NDEF and all USB interfaces. NFC and USB
-are mutually exclusive boot modes. Physical RF, controller timing and complete
-NFC stack validation remain open.
+The CIU NFC product profiles include NFC, NDEF and all USB interfaces. The
+device latches either NFC or USB at boot.
 
 `runtime::nfc` owns ISO-DEP block numbers, bounded command delivery, chaining,
 duplicate suppression and at most two packet retransmissions. The facade leases
@@ -77,6 +76,22 @@ turn. Loss during execution cancels the command when observed, with Core
 cleanup after its call returns. An outstanding WTX echo retains the turn
 even if Core has finished. An idle clean link retains authorization.
 
+Coalesced HALT/ACTIVE interrupts check errors and overflow before reading the
+live RF state. RATS/PPS states 9 and 10 supersede an older HALT, revoke the
+old session and preserve the newly received frame. Other states retain HALT
+priority. A failed state read cannot publish FIFO bytes. Forced RF silence
+masks the active-high MAIN IRQ sources with `0xFF`. Recovery drains latched IRQs
+and restores the runtime mask after unsilence, including after a mask-write error.
+
+A queued frame retains its RF reply turn while the main loop decodes or stages
+its bytes. The IRQ drains bounded overlapping frames through a 32-byte local
+window without decoding them. Hardware length, bus and IRQ errors still trigger
+recovery. An unsolicited ACK releases its turn without resetting the applet.
+The turn also excludes early packets during APDU execution until an APDU reply
+or WTX transmits. A matching WTX echo permits the response. Wrong echoes,
+ACKs, NAKs and deselect after WTX cancel it. Deselect retains its protocol echo
+for the main loop.
+
 ## ATS provisioning
 
 `runtime::nfc_provision` owns EEPROM configuration, ATS, ATQA/SAK and identity CRC.
@@ -117,8 +132,8 @@ Validation entrypoints:
 - `python3 tests/host/run_fixtures.py --fixture nfc` from the CIU checkout exercises the raw bus adapter.
 - FFI host tests `--lib nfc`: fragmentation, retransmission, FIDO aggregation,
   WTX and reset with mocked Core and registers.
-- Transport-runtime `--test nfc_fifo`: bounded FIFO, co-latched flags, reader
-  limits, errors, and 256-byte RX/TX and retransmission.
+- `cargo test -p canokey-transport --test nfc_fifo` checks bounded FIFO,
+  co-latched flags, reader limits, errors, 256-byte RX/TX and retransmission.
 - Rust `--test nfc`: wire, lifecycle, IRQ register and provisioning failure tests.
 - Rust `--test ndef`: file policy and actual Core/registry frame routing.
 - Combined host `core-behavior`: ADMIN NDEF authorization and read-only/reset APDUs.
@@ -126,10 +141,8 @@ Validation entrypoints:
   Run `cmake --preset canary && cmake --build --preset build-canary` and
   `cmake --preset falcon && cmake --build --preset build-falcon`.
 
-CIU's full product passes native ownership, capacity and offline boot/recovery
-gates. NFCC physical reader/RF compatibility, instrumented I2C timing, deliberate
-MPU fault/recovery checks and board-specific stack evidence remain scoped by
-the platform's `docs/current-status.md`.
+The CIU port tracks firmware capacity, the boot gate and hardware validation
+in `docs/current-status.md`.
 
 The native-endian configuration-page layout is preserved by `runtime::config`.
 NFC enable/disable (`14`, P1=0 read or P1=1 authenticated write, P2=0/1), ADMIN
