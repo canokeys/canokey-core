@@ -50,9 +50,9 @@ these are host compatibility identifiers, not device release metadata.
 - `CANOKEY_VIRT_RESET_STORAGE` defaults to `1`. Set `0` to keep
   credentials/configuration across process restarts. A missing image is created;
   a malformed/old image with reset disabled is rejected without modifying it.
-- New images are provisioned through Rust ADMIN/OATH APDUs with the existing
-  public throwaway attestation key/certificate and the `abc` HOTP credential.
-  Provisioning selects keyboard slot 1 through ADMIN.
+- New images are provisioned with the existing public throwaway attestation
+  key and certificate through ADMIN APDUs. OATH APDUs create the `abc` HOTP
+  credential and bind it to keyboard slot 1.
 - `CANOKEY_VIRT_NFC=1` simulates contactless presence policy while using UDP as
   the test transport. It does not simulate the NFC block/chip layer.
 - `/tmp/canokey-test-up` remains the touch counter. A negative value suppresses

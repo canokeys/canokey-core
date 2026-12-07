@@ -73,8 +73,6 @@ static void check(uint8_t algorithm, size_t public_bytes, size_t signature_bytes
   else
     r = ml_dsa_65_sign_seed(reference_signature, &n, message, sizeof(message), NULL, 0, seed, tr);
   assert(r == 0 && n == signature_bytes);
-  // Only a public key buffered in one chunk can be replayed after the read.
-  const int32_t rewind = algorithm == MLDSA87 ? -1 : 0;
 
   // Abort while the seed, live hash and prepared row cache share the workspace.
   prepare(&w);
@@ -112,6 +110,8 @@ static void check(uint8_t algorithm, size_t public_bytes, size_t signature_bytes
       if (signing) {
         assert(ck_test_rewind_public(w.scratch) == -1);
       } else {
+        // Only a public key buffered in one chunk can be replayed after the read.
+        const int32_t rewind = algorithm == MLDSA87 ? -1 : 0;
         assert(ck_test_rewind_public(w.scratch) == rewind);
         if (rewind == 0) {
           memset(out, GUARD, total);

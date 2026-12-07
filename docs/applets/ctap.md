@@ -577,11 +577,14 @@ primitive initialization. Full enumeration includes the registration public key.
 Metadata-only enumeration omits it.
 
 During registration the native backend can retain ML-DSA-44 and ML-DSA-65
-public bytes in CryptoScratch, release PKE for P-256 attestation, then rewind
-the public stream for transmission. The 2592-byte ML-DSA-87 public key exceeds
-the shared workspace. Its registration hashes the public stream, closes it for
-attestation signing, then reopens it from the seed for transmission. Providers
-without retained public bytes use the same close-and-reopen path.
+public bytes in CryptoScratch. After hashing the public stream,
+`initialize_make` calls `rewind_public` before P-256 attestation signing.
+A successful rewind guarantees that the primitive has released its hardware.
+The response then reads the retained key from the rewound stream. The 2592-byte
+ML-DSA-87 public key exceeds the shared workspace. Its registration hashes the
+public stream, closes it for attestation signing, then reopens it from the seed
+for transmission. Providers without retained public bytes use the same
+close-and-reopen path.
 
 Firmware HID CBOR and APDU execution finish parsing and dispatch in a
 separate frame before preparing a pending PQ response. This releases the
