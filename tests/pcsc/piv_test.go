@@ -147,14 +147,14 @@ func (app *PIVApplet) Authenticate() {
 func TestPIVExtensions(t *testing.T) {
 	leaveAlgoExtEnabled := os.Getenv("CANOKEY_TEST_LEAVE_PIV_ALGO_EXT") != ""
 	configOnly := os.Getenv("CANOKEY_TEST_PIV_CONFIG_ONLY") != ""
-	algorithmIDs := []byte{0x22, 0x50, 0x51, 0x52, 0x53, 0x15, 0x54, 0xE2, 0xE3, 0xE4, 0xE5, 0xE8, 0xE9}
+	algorithmIDs := []byte{0x22, 0x50, 0x51, 0x52, 0x53, 0x15, 0x54, 0xE3, 0xE6, 0xE2, 0xE5, 0xE8, 0xE9, 0xE4, 0xE7}
 	if os.Getenv("CANOKEY_TEST_PIV_ALGO_EXT_STANDARD") != "" {
-		algorithmIDs = []byte{0xE0, 0x05, 0x16, 0xE1, 0x53, 0x15, 0x54, 0xE2, 0xE3, 0xE4, 0xE5, 0xE8, 0xE9}
+		algorithmIDs = []byte{0xE0, 0x05, 0x16, 0xE1, 0x53, 0x15, 0x54, 0xE3, 0xE6, 0xE2, 0xE5, 0xE8, 0xE9, 0xE4, 0xE7}
 	}
 	// Complete 7F49 response lengths: Ed25519, RSA3072, RSA4096,
 	// X25519, secp256k1, secp521r1, SM2, ML-DSA-65, ML-KEM-768,
-	// ML-DSA-44, ML-KEM-512, Ed448, and X448.
-	publicKeyResponseLengths := []int{37, 399, 527, 37, 70, 140, 70, 1961, 1193, 1321, 809, 62, 61}
+	// ML-DSA-44, ML-KEM-512, Ed448, X448, ML-DSA-87, and ML-KEM-1024.
+	publicKeyResponseLengths := []int{37, 399, 527, 37, 70, 140, 70, 1961, 1193, 1321, 809, 62, 61, 2601, 1577}
 	enabledConfig := append([]byte{1}, algorithmIDs...)
 	if os.Getenv("CANOKEY_TEST_PIV_ALGO_EXT_DISABLE") != "" {
 		enabledConfig[0] = 0

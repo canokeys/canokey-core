@@ -584,11 +584,15 @@ rejected a combined signing/DER wrapper.
 
 ML-DSA public keys use the AKP COSE map `{1: 7, 3: algorithm, -1: public_key}`
 for registration and credential management. DSA65 uses algorithm-49/public1952/
-signature3309; DSA44 uses-48/public1312/signature2420. Label-1 carries public
+signature3309; DSA44 uses-48/public1312/signature2420; DSA87 uses
+algorithm -50, public 2592 and signature 4627. Label-1 carries public
 bytes; AKP has no OKP curve field or label-2 coordinate. Parameter metadata is
 shared by GetInfo, key selection, public encoding and streamed output. SM2
-configuration rejects both PQ COSE IDs. Full GetInfo algorithm order is
-`[-7,-8,-35,-53,-49,-48,SM2]`; restricted profiles retain `[-7,-8]`.
+configuration rejects all three PQ COSE IDs. Full GetInfo algorithm order is
+`[-7,-8,-35,-53,-49,-48,-50,SM2]`; restricted profiles retain `[-7,-8]`.
+The 2592-byte DSA87 public key exceeds the shared workspace and streams in two
+chunks. MakeCredential cannot replay it after hashing it for attestation, so it
+signs the attestation first and then regenerates the public stream.
 
 ML-DSA makeCredential uses the same extension encoder as classic credentials,
 preserves UP/UV/ED flags and one counter increment, and splices the public bytes

@@ -60,6 +60,7 @@ fn main() {
         ("COSE_ED448", 1, -53),
         ("COSE_MLDSA65", 7, canokey_platform_api::mldsa::DSA65.cose),
         ("COSE_MLDSA44", 7, canokey_platform_api::mldsa::DSA44.cose),
+        ("COSE_MLDSA87", 7, canokey_platform_api::mldsa::DSA87.cose),
     ] {
         fragment(&mut out, name, |e| {
             e.map(if kind == 7 { 3 } else { 4 })?

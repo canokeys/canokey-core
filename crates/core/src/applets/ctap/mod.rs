@@ -308,9 +308,8 @@ impl Session {
                             {
                                 Some(crate::platform_api::alg::SM2)
                             }
-                            n => crate::platform_api::mldsa::from_cose(n)
-                                .filter(|p| credential::permitted(p.algorithm))
-                                .map(|p| p.algorithm),
+                            n => crate::platform_api::mldsa::algorithm_from_cose(n)
+                                .filter(|&a| credential::permitted(a)),
                         });
                 self.credential(Some(params), workspace, p)
             }

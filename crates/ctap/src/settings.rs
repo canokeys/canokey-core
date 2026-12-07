@@ -42,7 +42,7 @@ impl Sm2 {
                 value.algorithm,
                 ES256 | EDDSA | -35 | crate::response::encoding::cose::ED448
             )
-            || canokey_platform_api::mldsa::from_cose(value.algorithm).is_some()
+            || canokey_platform_api::mldsa::algorithm_from_cose(value.algorithm).is_some()
         {
             return None;
         }

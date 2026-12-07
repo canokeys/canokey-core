@@ -300,7 +300,7 @@ fn stream_validation_and_pin_precede_touch_and_one_use_grant() {
     let h = Header {
         cla: 0,
         ins: 0x87,
-        p1: 0xe3,
+        p1: 0xe6,
         p2: 0x9a,
     };
     macro_rules! platform {

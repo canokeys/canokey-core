@@ -96,7 +96,7 @@ def run(wire):
     for value in (False, True):
         call(2, {1: rp, 2: assertion_hash, 5: {"rk": value}}, 0x2b)
     credentials = []
-    for algorithm in [-7, -8, -35, -53, -49, -48]:
+    for algorithm in [-7, -8, -35, -53, -49, -48, -50]:
         request = {1: client_hash, 2: {"id": rp, "name": "Example"}, 3: user,
                    4: [{"type": "public-key", "alg": -999}, {"type": "public-key", "alg": algorithm}]}
         result = call(1, request)
@@ -695,12 +695,12 @@ def algorithm_policy(full_path, restricted_path):
                               data=bytes([command]) + (cbor.encode(params) if params is not None else b""))
             assert answer[0] == status, (command, answer.hex(), status)
             return cbor.decode(answer[1:]) if len(answer) > 1 else {}
-        assert [a["alg"] for a in call(source, 4)[10]] == [-7, -8, -35, -53, -49, -48, -54]
+        assert [a["alg"] for a in call(source, 4)[10]] == [-7, -8, -35, -53, -49, -48, -50, -54]
         assert [a["alg"] for a in call(target, 4)[10]] == [-7, -8]
         challenge = hashlib.sha256(b"policy migration").digest()
         rp = "policy.example"
         # Disallowed residents surround permitted records to check continuation.
-        algorithms = [-54, -7, -35, -49, -48, -8]
+        algorithms = [-54, -7, -35, -49, -48, -50, -8]
         credentials = []
         for resident in (False, True):
             for i, algorithm in enumerate(algorithms):

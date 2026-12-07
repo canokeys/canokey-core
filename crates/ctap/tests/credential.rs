@@ -128,6 +128,7 @@ fn scheme_discriminators_and_layout_are_fixed_and_not_native_algorithm_ids() {
         Scheme::MlDsa44,
         Scheme::P384,
         Scheme::Ed448,
+        Scheme::MlDsa87,
     ];
     for byte in 0x00..=0xff {
         assert_eq!(

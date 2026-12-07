@@ -2,11 +2,19 @@
 // Real native primitives through the production bounded stream adapter.
 #include "crypto_fixture.h"
 #include <ml-dsa-44.h>
+#include <ml-dsa-87.h>
 #include <assert.h>
 #include <stdalign.h>
 #include <string.h>
 
-enum { GUARD_BYTES = 8, GUARD = 0xa5 };
+enum {
+  GUARD_BYTES = 8,
+  GUARD = 0xa5,
+  MAX_PUBLIC_BYTES = MLDSA87_PUBLIC_KEY_BYTES,
+  MAX_SIGNATURE_BYTES = MLDSA87_SIGNATURE_BYTES,
+  /* ML-DSA-87 public keys leave the workspace in two chunks. */
+  MLDSA87_PUBLIC_FIRST_BYTES = 32 + 4 * MLDSA87_POLYT1_BYTES,
+};
 typedef struct {
   alignas(8) uint8_t before[GUARD_BYTES];
   uint8_t scratch[CK_CRYPTO_SCRATCH_BYTES];
@@ -49,17 +57,24 @@ static void sign_start(workspace_t *w, uint8_t algorithm, const uint8_t *seed, c
 }
 static void check(uint8_t algorithm, size_t public_bytes, size_t signature_bytes) {
   const uint8_t message[] = "fragmented native ML-DSA signing";
-  uint8_t seed[MLDSA_SEEDBYTES], tr[MLDSA_TRBYTES], reference_public[MLDSA_PK_BYTES];
-  uint8_t reference_signature[MLDSA_SIG_BYTES], out[MLDSA_SIG_BYTES + 1];
+  uint8_t seed[MLDSA_SEEDBYTES], tr[MLDSA_TRBYTES], reference_public[MAX_PUBLIC_BYTES];
+  uint8_t reference_signature[MAX_SIGNATURE_BYTES], out[MAX_SIGNATURE_BYTES + 1];
   workspace_t w;
   memset(seed, 0x3c, sizeof(seed));
-  int r = algorithm == MLDSA44 ? ml_dsa_44_keygen(reference_public, NULL, tr, seed)
-                               : ml_dsa_65_keygen(reference_public, NULL, tr, seed);
+  int r = algorithm == MLDSA44   ? ml_dsa_44_keygen(reference_public, NULL, tr, seed)
+          : algorithm == MLDSA87 ? ml_dsa_87_keygen(reference_public, NULL, tr, seed)
+                                 : ml_dsa_65_keygen(reference_public, NULL, tr, seed);
   assert(r == 0);
   size_t n = 0;
-  r = algorithm == MLDSA44 ? ml_dsa_44_sign_seed(reference_signature, &n, message, sizeof(message), NULL, 0, seed, tr)
-                           : ml_dsa_65_sign_seed(reference_signature, &n, message, sizeof(message), NULL, 0, seed, tr);
+  if (algorithm == MLDSA44)
+    r = ml_dsa_44_sign_seed(reference_signature, &n, message, sizeof(message), NULL, 0, seed, tr);
+  else if (algorithm == MLDSA87)
+    r = ml_dsa_87_sign_seed(reference_signature, &n, message, sizeof(message), NULL, 0, seed, tr);
+  else
+    r = ml_dsa_65_sign_seed(reference_signature, &n, message, sizeof(message), NULL, 0, seed, tr);
   assert(r == 0 && n == signature_bytes);
+  // Only a public key buffered in one chunk can be replayed after the read.
+  const int32_t rewind = algorithm == MLDSA87 ? -1 : 0;
 
   // Abort while the seed, live hash and prepared row cache share the workspace.
   prepare(&w);
@@ -97,10 +112,12 @@ static void check(uint8_t algorithm, size_t public_bytes, size_t signature_bytes
       if (signing) {
         assert(ck_test_rewind_public(w.scratch) == -1);
       } else {
-        assert(ck_test_rewind_public(w.scratch) == 0);
-        memset(out, GUARD, total);
-        read_prefix(&w, out, total, steps[i]);
-        assert(!memcmp(out, reference_public, total));
+        assert(ck_test_rewind_public(w.scratch) == rewind);
+        if (rewind == 0) {
+          memset(out, GUARD, total);
+          read_prefix(&w, out, total, steps[i]);
+          assert(!memcmp(out, reference_public, total));
+        }
       }
 #endif
       abort_stream(&w);
@@ -108,8 +125,10 @@ static void check(uint8_t algorithm, size_t public_bytes, size_t signature_bytes
   }
 
   // Cancel on both sides of stage boundaries and immediately start a new key.
-  const size_t positions[] = {0, 1, 32, 608, 1184, 1311, 1312, 1760, 2336};
+  // ML-DSA-87 signature chunks end at 1344, then every 640 bytes.
+  const size_t positions[] = {0, 1, 32, 608, 1184, 1311, 1312, 1343, 1344, 1760, 1984, 2336, 3264, 4543, 4544};
   for (size_t i = 0; i < sizeof(positions) / sizeof(positions[0]); ++i) {
+    if (positions[i] >= signature_bytes) continue;
     prepare(&w);
     sign_start(&w, algorithm, seed, message, sizeof(message), signature_bytes);
     read_prefix(&w, out, positions[i], 73);
@@ -119,11 +138,27 @@ static void check(uint8_t algorithm, size_t public_bytes, size_t signature_bytes
     assert(!memcmp(out, reference_public, public_bytes));
     abort_stream(&w);
   }
+  // Cancel public-key export around the ML-DSA-87 chunk boundary, then sign.
+  const size_t public_positions[] = {0, MLDSA87_PUBLIC_FIRST_BYTES - 1, MLDSA87_PUBLIC_FIRST_BYTES,
+                                     MLDSA87_PUBLIC_FIRST_BYTES + 1, MLDSA87_PUBLIC_KEY_BYTES - 1};
+  for (size_t i = 0; i < sizeof(public_positions) / sizeof(public_positions[0]); ++i) {
+    if (public_positions[i] >= public_bytes) continue;
+    prepare(&w);
+    assert(fixture_stream_public_init(algorithm, w.scratch, seed, sizeof(seed)) == (int32_t)public_bytes);
+    read_prefix(&w, out, public_positions[i], 97);
+    assert(!memcmp(out, reference_public, public_positions[i]));
+    abort_stream(&w);
+    sign_start(&w, algorithm, seed, message, sizeof(message), signature_bytes);
+    read_prefix(&w, out, signature_bytes, 97);
+    assert(!memcmp(out, reference_signature, signature_bytes));
+    abort_stream(&w);
+  }
   for (size_t i = 0; i < sizeof(seed); ++i)
     assert(seed[i] == 0x3c);
 }
 int main(void) {
   check(MLDSA44, MLDSA44_PUBLIC_KEY_BYTES, MLDSA44_SIGNATURE_BYTES);
   check(MLDSA65, MLDSA_PK_BYTES, MLDSA_SIG_BYTES);
+  check(MLDSA87, MLDSA87_PUBLIC_KEY_BYTES, MLDSA87_SIGNATURE_BYTES);
   return 0;
 }

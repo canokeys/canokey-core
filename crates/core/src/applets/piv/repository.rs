@@ -88,12 +88,13 @@ pub const PIN_POLICY: usize = META_VERSION + 3;
 pub const TOUCH_POLICY: usize = META_VERSION + 4;
 pub const NAME_LENGTH: usize = META_VERSION + 5;
 const _: () = assert!(NAME_LENGTH + 1 == META);
-// Algorithm-mapping record: enable byte, then thirteen wire IDs in the order of
+// Algorithm-mapping record: enable byte, then fifteen wire IDs in the order of
 // EXTENSION_ALGORITHMS below. These values are APDU IDs, not platform_api::alg IDs.
+// The default PQ IDs run E2..E7 as ML-DSA-44/65/87, then ML-KEM-512/768/1024.
 pub const CONFIG_BYTES: usize = 1 + EXTENSION_ALGORITHMS.len();
 pub const NO_ALGORITHM: u8 = 0xff; // Empty key slot has no selected algorithm.
 pub const DEFAULT_CONFIG: [u8; CONFIG_BYTES] = [
-    0x01, 0xe0, 0x05, 0x16, 0xe1, 0x53, 0x15, 0x54, 0xe2, 0xe3, 0xe4, 0xe5, 0xe8, 0xe9,
+    0x01, 0xe0, 0x05, 0x16, 0xe1, 0x53, 0x15, 0x54, 0xe3, 0xe6, 0xe2, 0xe5, 0xe8, 0xe9, 0xe4, 0xe7,
 ];
 // Factory AES-192 management key: bytes 0x01..=0x08 repeated three times.
 pub const DEFAULT_MGMT: [u8; MANAGEMENT_KEY_BYTES] = [
@@ -125,7 +126,8 @@ pub fn width(a: u8) -> usize {
         | alg::X25519
         | alg::SM2
         | alg::MLDSA65
-        | alg::MLDSA44 => P256_BYTES,
+        | alg::MLDSA44
+        | alg::MLDSA87 => P256_BYTES,
         alg::P384 => P384_BYTES,
         alg::RSA2048 => RSA2048_COMPONENT_BYTES,
         alg::RSA3072 => RSA3072_COMPONENT_BYTES,
@@ -133,7 +135,7 @@ pub fn width(a: u8) -> usize {
         alg::P521 => P521_BYTES,
         alg::ED448 => curve448::ED448_BYTES,
         alg::X448 => curve448::X448_BYTES,
-        alg::MLKEM768 | alg::MLKEM512 => MLKEM_SEED_BYTES,
+        alg::MLKEM768 | alg::MLKEM512 | alg::MLKEM1024 => MLKEM_SEED_BYTES,
         _ => 0,
     }
 }
@@ -158,8 +160,8 @@ pub fn public_bytes(a: u8) -> Option<usize> {
         .map(|p| p.public_bytes)
         .or_else(|| crate::platform_api::mlkem::parameters(a).map(|p| p.public_bytes))
 }
-// Configuration bytes 1..13 assign wire IDs in this stable order.
-const EXTENSION_ALGORITHMS: [u8; 13] = [
+// Configuration bytes 1..15 assign wire IDs in this order.
+const EXTENSION_ALGORITHMS: [u8; 15] = [
     alg::ED25519,
     alg::RSA3072,
     alg::RSA4096,
@@ -173,6 +175,8 @@ const EXTENSION_ALGORITHMS: [u8; 13] = [
     alg::MLKEM512,
     alg::ED448,
     alg::X448,
+    alg::MLDSA87,
+    alg::MLKEM1024,
 ];
 pub fn algorithm(id: u8, c: &[u8; CONFIG_BYTES]) -> Result<u8, Sw> {
     match id {

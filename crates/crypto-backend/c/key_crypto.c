@@ -11,7 +11,9 @@
 #include <stddef.h>
 #include <string.h>
 
-_Static_assert(ED448 == CK_ALG_ED448 && X448 == CK_ALG_X448, "Curve448 key type ABI");
+_Static_assert(ED448 == CK_ALG_ED448 && X448 == CK_ALG_X448 && MLDSA87 == CK_ALG_MLDSA87 &&
+                   MLKEM1024 == CK_ALG_MLKEM1024,
+               "Rust algorithm IDs follow key_type_t");
 enum {
   ECC_SCRATCH_OFFSET = (sizeof(ecc_key_t) + sizeof(uint32_t) - 1) & ~(sizeof(uint32_t) - 1),
   ECC_SCRATCH_BYTES = CK_KEY_BYTES - ECC_SCRATCH_OFFSET,

@@ -29,6 +29,8 @@ fn header() -> String {
         ("CK_RECORD_COUNT", Record::COUNT),
         ("CK_ALG_ED448", crypto::alg::ED448 as usize),
         ("CK_ALG_X448", crypto::alg::X448 as usize),
+        ("CK_ALG_MLDSA87", crypto::alg::MLDSA87 as usize),
+        ("CK_ALG_MLKEM1024", crypto::alg::MLKEM1024 as usize),
         (
             "CK_RECORD_NDEF_CAPABILITY",
             Record::NdefCapability.id() as usize,

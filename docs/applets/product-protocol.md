@@ -162,7 +162,8 @@ curves in the IANA COSE registry (2026-09) and are rejected for SM2. Unassigned
 IDs remain accepted for compatibility, including the default 9; values below
 -65536 are reserved for private use by RFC 9053. Clients must agree on the
 SM2 mapping and monitor future registry assignments for conflicts. Algorithm
-IDs must not collide with ES256 (-7), EdDSA (-8), ES384 (-35), Ed448 (-53) or ML-DSA (-49/-48). Both
+IDs must not collide with ES256 (-7), EdDSA (-8), ES384 (-35), Ed448 (-53) or ML-DSA (-49/-48/-50).
+A stored configuration that uses -50 now fails validation like any other collision. Both
 identifiers support the full signed 32-bit encoding.
 
 `test_admin_sm2_config_wire_format` pins request/response bytes for the defaults,
@@ -178,9 +179,10 @@ preserve credentials. Changing identifiers while credentials exist can invalidat
 their algorithm mapping.
 
 Credential-management enumeration returns SM2 as an EC2 COSE key with the
-configured identifiers and both coordinates. ML-DSA-65 returns an AKP key
-`{1: 7, 3: -49, -1: publicKey}` with a 1952-byte public key, generated from
-the credential seed and streamed over HID or APDU `GET RESPONSE` chaining.
+configured identifiers and both coordinates. ML-DSA returns an AKP key
+`{1: 7, 3: alg, -1: publicKey}`: -48 with 1312 bytes, -49 with 1952 bytes or -50
+with 2592 bytes. The key is generated from the credential seed and streamed over
+HID or APDU `GET RESPONSE` chaining.
 The vendor `subCommandParams[0x80]=true` option on EnumerateCredentialsBegin
 omits public keys and returns `response[0x80]=algorithm`; this mode persists
 through GetNext. Standard enumeration does not omit the public key.

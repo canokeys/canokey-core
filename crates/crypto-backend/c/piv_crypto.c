@@ -3,9 +3,11 @@
 #include "crypto_ops.h"
 #include <ml-dsa-65.h>
 #include <ml-dsa-44.h>
+#include <ml-dsa-87.h>
 #include <mldsa-stream-cache.h>
 #include <ml-kem-768.h>
 #include <ml-kem-512.h>
+#include <ml-kem-1024.h>
 #include <sha3.h>
 #include <ecc.h>
 #include <sm3.h>
@@ -19,13 +21,20 @@ enum {
   SM2_SCALAR_BYTES = 32,
   SM2_ID_MAX_BYTES = 32,
   SM2_MAX_OUTPUT_BYTES = 128,
+  /* ML-DSA-87 public keys leave the workspace as rho || t1[0..3], then t1[4..7]. */
+  MLDSA87_PUBLIC_FIRST_BYTES = 32 + 4 * MLDSA87_POLYT1_BYTES,
+  MLDSA87_PUBLIC_TAIL_BYTES = MLDSA87_PUBLIC_KEY_BYTES - MLDSA87_PUBLIC_FIRST_BYTES,
+  /* ML-KEM-512/768 providers may use the bytes after the ciphertext as
+   * public-key scratch. ML-KEM-1024 decapsulates without it. */
+  MLKEM768_DECAPS_BYTES = MLKEM768_CIPHERTEXT_BYTES + MLKEM768_PUBLIC_KEY_BYTES,
+  MLKEM_DECAPS_BYTES = MLKEM768_DECAPS_BYTES > MLKEM1024_CIPHERTEXT_BYTES ? MLKEM768_DECAPS_BYTES
+                                                                          : MLKEM1024_CIPHERTEXT_BYTES,
 };
 // One active primitive occupies the union at the start of Rust's workspace.
 typedef union {
 #ifdef CANOKEY_APPLET_PIV
   struct {
-    uint8_t seed[MLKEM768_KEYGEN_SEED_BYTES], ciphertext[MLKEM768_CIPHERTEXT_BYTES],
-        public_key[MLKEM768_PUBLIC_KEY_BYTES];
+    uint8_t seed[MLKEM768_KEYGEN_SEED_BYTES], ciphertext[MLKEM_DECAPS_BYTES];
   } kem;
 #endif
   struct {
@@ -36,10 +45,15 @@ typedef union {
         uint8_t tail[CK_MLDSA65_PREP_TAIL];
       } absorb;
       mldsa44_sign_state_t sign;
+      mldsa87_sign_state_t sign87;
     } state;
     uint8_t stage[CK_MLDSA_STAGE_BYTES];
   } dsa;
   uint8_t public_key[MLDSA_PK_BYTES];
+  struct {
+    mldsa87_keygen_state_t state;
+    uint8_t chunk[MLDSA87_PUBLIC_FIRST_BYTES];
+  } public87;
   struct {
     ecc_key_t key;
     sm3_ctx_t hash;
@@ -55,9 +69,10 @@ _Static_assert(offsetof(stream_data_t, dsa.state.absorb.tail) >=
                    offsetof(stream_data_t, dsa.state.sign.core.seed) + MLDSA_SEEDBYTES,
                "The prepared fragment survives initialization of phase and seed");
 _Static_assert(_Alignof(stream_data_t) <= CK_STREAM_DATA_ALIGN, "Rust CryptoScratch alignment");
-static int is_dsa(uint8_t alg) { return alg == MLDSA44 || alg == MLDSA65; }
+_Static_assert(MLKEM1024_PUBLIC_KEY_BYTES <= MLDSA_PK_BYTES, "Contiguous ML-KEM public keys fit");
+static int is_dsa(uint8_t alg) { return alg == MLDSA44 || alg == MLDSA65 || alg == MLDSA87; }
 #ifdef CANOKEY_APPLET_PIV
-static int is_kem(uint8_t alg) { return alg == MLKEM512 || alg == MLKEM768; }
+static int is_kem(uint8_t alg) { return alg == MLKEM512 || alg == MLKEM768 || alg == MLKEM1024; }
 #endif
 /* Portable providers expose the public key as a four-row chunk and an optional two-row tail. */
 __attribute__((weak)) int ck_mldsa_public(bool small, uint8_t *out, const uint8_t *seed) {
@@ -95,14 +110,37 @@ __attribute__((weak)) int ck_mldsa_sign_first65(uint8_t *stage, mldsa44_sign_sta
   memzero(tail, CK_MLDSA65_PREP_TAIL);
   return ck_mldsa_sign_chunk(false, stage, state, mu);
 }
+__attribute__((weak)) int ck_mldsa87_prepare(uint8_t *stage, uint8_t *tr, const uint8_t *seed) {
+  (void)stage;
+  return ml_dsa_87_seed_to_tr(tr, seed);
+}
+__attribute__((weak)) int ck_mldsa87_sign_chunk(uint8_t *stage, mldsa87_sign_state_t *state, const uint8_t *mu) {
+  return ml_dsa_87_sign_seed_mu_streaming(stage, CK_MLDSA_STAGE_BYTES, state, mu);
+}
+/* Every signing state begins with phase and seed, so shared code reads them
+ * through the 44/65 view whichever parameter set is active. */
+_Static_assert(offsetof(stream_data_t, dsa.state.sign87.phase) == offsetof(stream_data_t, dsa.state.sign.core.phase) &&
+                   offsetof(stream_data_t, dsa.state.sign87.seed) == offsetof(stream_data_t, dsa.state.sign.core.seed),
+               "ML-DSA signing states share their phase and seed prefix");
 // The provider signals the final chunk by returning to phase zero.
 static int refill(stream_data_t *s, uint8_t alg, const uint8_t *mu, size_t remaining) {
   if (!mu && s->dsa.state.sign.core.phase == 0) return -1;
-  int n = mu && alg == MLDSA65 ? ck_mldsa_sign_first65(s->dsa.stage, &s->dsa.state.sign, mu, s->dsa.state.absorb.tail)
-                               : ck_mldsa_sign_chunk(alg == MLDSA44, s->dsa.stage, &s->dsa.state.sign, mu);
+  int n;
+  if (alg == MLDSA87)
+    n = ck_mldsa87_sign_chunk(s->dsa.stage, &s->dsa.state.sign87, mu);
+  else if (mu && alg == MLDSA65)
+    n = ck_mldsa_sign_first65(s->dsa.stage, &s->dsa.state.sign, mu, s->dsa.state.absorb.tail);
+  else
+    n = ck_mldsa_sign_chunk(alg == MLDSA44, s->dsa.stage, &s->dsa.state.sign, mu);
   if (n <= 0 || (size_t)n > sizeof(s->dsa.stage) || (size_t)n > remaining) return -1;
   if (((size_t)n == remaining) != (s->dsa.state.sign.core.phase == 0)) return -1;
   return n;
+}
+// The second ML-DSA-87 public-key chunk completes the stream.
+static int refill_public87(stream_data_t *s, size_t remaining) {
+  if (s->public87.state.phase != 1 || remaining != MLDSA87_PUBLIC_TAIL_BYTES) return -1;
+  int n = ml_dsa_87_keygen_streaming(s->public87.chunk, MLDSA87_PUBLIC_TAIL_BYTES, &s->public87.state, NULL);
+  return n == MLDSA87_PUBLIC_TAIL_BYTES && s->public87.state.phase == 0 ? n : -1;
 }
 // Keep algorithm-specific temporaries out of the PQ dispatch call path.
 static __attribute__((noinline)) int ed_init(stream_data_t *s, const uint8_t *seed) {
@@ -130,42 +168,57 @@ static __attribute__((noinline)) int sm2_finish(stream_data_t *s) {
   if (r < 0) return -1;
   return EC_SIGNATURE_BYTES;
 }
-void ck_stream_abort(void *scratch, uint8_t alg, uint8_t signature) {
+void ck_stream_abort(void *scratch, uint8_t alg, uint8_t kind) {
   stream_data_t *s = scratch;
-  if (signature && is_dsa(alg)) {
+  if (kind == CK_STREAM_KIND_SIGNATURE && is_dsa(alg)) {
     if (alg == MLDSA44)
       ml_dsa_44_sign_streaming_abort(&s->dsa.state.sign);
+    else if (alg == MLDSA87)
+      ml_dsa_87_sign_streaming_abort(&s->dsa.state.sign87);
     else
       ml_dsa_65_sign_streaming_abort(&s->dsa.state.sign.core);
   }
+  if (kind == CK_STREAM_KIND_PUBLIC && alg == MLDSA87) ml_dsa_87_keygen_streaming_abort(&s->public87.state);
   if (alg == ED25519) ed25519_randomized_sign_clear(&s->ed.state);
   memzero(s, sizeof(*s));
 }
 
-const uint8_t *ck_stream_output(const void *scratch, uint8_t alg, uint8_t signature) {
+const uint8_t *ck_stream_output(const void *scratch, uint8_t alg, uint8_t kind) {
   const stream_data_t *s = scratch;
-  const uint8_t *source = s->public_key;
-#ifdef CANOKEY_APPLET_PIV
-  if (is_kem(alg)) source = s->kem.public_key;
-#endif
-  if (signature) source = alg == ED25519 ? s->ed.signature : alg == SM2 ? s->sm2.signature : s->dsa.stage;
-  return source;
+  if (kind == CK_STREAM_KIND_SIGNATURE)
+    return alg == ED25519 ? s->ed.signature : alg == SM2 ? s->sm2.signature : s->dsa.stage;
+  return alg == MLDSA87 ? s->public87.chunk : s->public_key;
 }
 
-int32_t ck_stream_refill(void *scratch, uint8_t alg, size_t remaining) {
-  return is_dsa(alg) ? refill(scratch, alg, NULL, remaining) : -1;
+int32_t ck_stream_refill(void *scratch, uint8_t alg, uint8_t kind, size_t remaining) {
+  if (kind == CK_STREAM_KIND_PUBLIC) return alg == MLDSA87 ? refill_public87(scratch, remaining) : -1;
+  return kind == CK_STREAM_KIND_SIGNATURE && is_dsa(alg) ? refill(scratch, alg, NULL, remaining) : -1;
 }
 
 int32_t ck_stream_public_init(uint8_t alg, void *scratch, const uint8_t *input) {
   stream_data_t *s = scratch;
 #ifdef CANOKEY_APPLET_PIV
   if (is_kem(alg)) {
-    memcpy(s->kem.seed, input, sizeof(s->kem.seed));
-    return alg == MLKEM512 ? ml_kem_512_seed_to_public(s->kem.public_key, s->kem.seed)
-                           : ml_kem_768_seed_to_public(s->kem.public_key, s->kem.seed);
+    int r;
+    if (alg == MLKEM512)
+      r = ml_kem_512_seed_to_public(s->public_key, input);
+    else if (alg == MLKEM768)
+      r = ml_kem_768_seed_to_public(s->public_key, input);
+    else
+      r = ml_kem_1024_seed_to_public(s->public_key, input);
+    if (r != 0) return -1;
+    return alg == MLKEM512   ? MLKEM512_PUBLIC_KEY_BYTES
+           : alg == MLKEM768 ? MLKEM768_PUBLIC_KEY_BYTES
+                             : MLKEM1024_PUBLIC_KEY_BYTES;
   }
 #endif
-  return ck_mldsa_public(alg == MLDSA44, s->public_key, input);
+  if (alg == MLDSA87) {
+    memcpy(s->public87.state.seed, input, sizeof(s->public87.state.seed));
+    int n = ml_dsa_87_keygen_streaming(s->public87.chunk, MLDSA87_PUBLIC_FIRST_BYTES, &s->public87.state, NULL);
+    return n == MLDSA87_PUBLIC_FIRST_BYTES && s->public87.state.phase == 1 ? n : -1;
+  }
+  if (!is_dsa(alg) || ck_mldsa_public(alg == MLDSA44, s->public_key, input) != 0) return -1;
+  return alg == MLDSA44 ? MLDSA44_PUBLIC_KEY_BYTES : MLDSA_PK_BYTES;
 }
 
 int32_t ck_stream_sign_init(uint8_t alg, void *scratch, const uint8_t *input) {
@@ -178,8 +231,9 @@ int32_t ck_stream_sign_init(uint8_t alg, void *scratch, const uint8_t *input) {
   }
   if (is_dsa(alg)) {
     uint8_t tr[MLDSA_CRHBYTES];
-    int r = alg == MLDSA65 ? ck_mldsa_prepare65_tail(s->dsa.stage, tr, input, s->dsa.state.absorb.tail)
-                           : ck_mldsa_prepare(true, s->dsa.stage, tr, input);
+    int r = alg == MLDSA65   ? ck_mldsa_prepare65_tail(s->dsa.stage, tr, input, s->dsa.state.absorb.tail)
+            : alg == MLDSA87 ? ck_mldsa87_prepare(s->dsa.stage, tr, input)
+                             : ck_mldsa_prepare(true, s->dsa.stage, tr, input);
     if (r < 0) return -1;
     memcpy(s->dsa.state.absorb.seed, input, MLDSA_SEEDBYTES);
     SHA3_CTX_T *hash = &s->dsa.state.absorb.hash;
@@ -221,9 +275,12 @@ int32_t ck_stream_sign_final(void *scratch, uint8_t alg, size_t total) {
     shake_finalize(&s->dsa.state.absorb.hash);
     shake_squeeze(&s->dsa.state.absorb.hash, mu, sizeof(mu));
     memcpy(seed, s->dsa.state.absorb.seed, sizeof(seed));
-    /* INIT cleared the union. Only seed and hash precede the prepared
-     * fragment, which survives until the first signing call consumes it. */
-    memzero(&s->dsa.state, offsetof(stream_data_t, dsa.state.absorb.tail) - offsetof(stream_data_t, dsa.state));
+    /* INIT cleared the union. Only seed and hash precede the prepared 65
+     * fragment, which survives until the first signing call consumes it.
+     * ML-DSA-87 keeps its prepared data in the stage only. */
+    memzero(&s->dsa.state, alg == MLDSA87
+                               ? sizeof(s->dsa.state)
+                               : offsetof(stream_data_t, dsa.state.absorb.tail) - offsetof(stream_data_t, dsa.state));
     memcpy(s->dsa.state.sign.core.seed, seed, sizeof(seed));
     memzero(seed, sizeof(seed));
     int r = refill(s, alg, mu, total);
@@ -247,8 +304,10 @@ void ck_stream_decapsulate_update(void *scratch, size_t offset, const uint8_t *i
 }
 int32_t ck_stream_decapsulate_final(void *scratch, uint8_t alg, uint8_t *out) {
   stream_data_t *s = scratch;
-  return alg == MLKEM512 ? ml_kem_512_decaps_seed(out, s->kem.ciphertext, s->kem.seed, s->kem.public_key)
-                         : ml_kem_768_decaps_seed(out, s->kem.ciphertext, s->kem.seed, s->kem.public_key);
+  uint8_t *ct = s->kem.ciphertext;
+  if (alg == MLKEM1024) return ml_kem_1024_decaps_seed(out, ct, s->kem.seed);
+  return alg == MLKEM512 ? ml_kem_512_decaps_seed(out, ct, s->kem.seed, ct + MLKEM512_CIPHERTEXT_BYTES)
+                         : ml_kem_768_decaps_seed(out, ct, s->kem.seed, ct + MLKEM768_CIPHERTEXT_BYTES);
 }
 #endif
 
