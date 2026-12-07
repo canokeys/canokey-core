@@ -11,6 +11,8 @@ const SIGNING: u8 = 0x02;
 const SIGNATURE: u8 = 0x03;
 #[cfg(feature = "piv")]
 const DECAPSULATING: u8 = 0x04;
+const MLDSA_PENDING: u8 = 0x05;
+const MLDSA_MU: u8 = 0x06;
 const CLASSIC_SEED_BYTES: usize = 32;
 const CLASSIC_SIGNATURE_BYTES: usize = 64;
 const SM2_ID_MAX_BYTES: usize = 32;
@@ -35,10 +37,12 @@ unsafe extern "C" {
     fn ck_stream_output(data: *const u8, alg: u8, kind: u8) -> *const u8;
     fn ck_stream_refill(data: *mut u8, alg: u8, kind: u8, remaining: usize) -> i32;
     fn ck_stream_public_init(alg: u8, data: *mut u8, seed: *const u8) -> i32;
-    fn ck_stream_sign_init(alg: u8, data: *mut u8, seed: *const u8) -> i32;
+    fn ck_stream_sign_init(alg: u8, data: *mut u8, seed: *const u8, defer_context: bool) -> i32;
     fn ck_stream_sm2_identity(data: *mut u8, input: *const u8, n: usize) -> i32;
     fn ck_stream_sign_update(data: *mut u8, alg: u8, input: *const u8, n: usize) -> i32;
-    fn ck_stream_sign_final(data: *mut u8, alg: u8, total: usize) -> i32;
+    #[cfg(feature = "piv")]
+    fn ck_stream_mldsa_mu_update(data: *mut u8, offset: usize, input: *const u8, n: usize);
+    fn ck_stream_sign_final(data: *mut u8, alg: u8, total: usize, external_mu: bool) -> i32;
     #[cfg(feature = "piv")]
     fn ck_stream_decapsulate_init(data: *mut u8, seed: *const u8);
     #[cfg(feature = "piv")]
@@ -150,7 +154,7 @@ pub(super) fn operate(
                 state.length = length as u16;
                 return Ok(total);
             }
-            SignInit
+            SignInit | MldsaSignInit
                 if input.len()
                     == if alg == alg::ED448 {
                         canokey_platform_api::curve448::ED448_BYTES
@@ -169,9 +173,21 @@ pub(super) fn operate(
                             .signature_bytes
                     }
                 };
+                let defer_context = matches!(op, MldsaSignInit);
+                if defer_context && (!cfg!(feature = "piv") || mldsa::parameters(alg).is_none()) {
+                    return Err(CryptoError::Failure);
+                }
                 state.abort(data);
-                state.begin(SIGNING, alg, total);
-                if ck_stream_sign_init(alg, data, input.as_ptr()) != 0 {
+                state.begin(
+                    if defer_context {
+                        MLDSA_PENDING
+                    } else {
+                        SIGNING
+                    },
+                    alg,
+                    total,
+                );
+                if ck_stream_sign_init(alg, data, input.as_ptr(), defer_context) != 0 {
                     state.abort(data);
                     return Err(CryptoError::Failure);
                 }
@@ -183,7 +199,10 @@ pub(super) fn operate(
             {
                 super::rc_unit(ck_stream_sm2_identity(data, input.as_ptr(), input.len()))?;
             }
-            SignUpdate if state.kind == SIGNING => {
+            SignUpdate
+                if state.kind == SIGNING || (state.kind == MLDSA_PENDING && input.len() == 1) =>
+            {
+                state.kind = SIGNING;
                 super::rc_unit(ck_stream_sign_update(
                     data,
                     state.alg,
@@ -191,10 +210,26 @@ pub(super) fn operate(
                     input.len(),
                 ))?;
             }
-            SignFinal if state.kind == SIGNING => {
+            #[cfg(feature = "piv")]
+            MldsaMuUpdate if matches!(state.kind, MLDSA_PENDING | MLDSA_MU) => {
+                let offset = usize::from(state.position);
+                if input.len() > mldsa::MU_BYTES - offset {
+                    return Err(CryptoError::Failure);
+                }
+                ck_stream_mldsa_mu_update(data, offset, input.as_ptr(), input.len());
+                state.kind = MLDSA_MU;
+                state.position += input.len() as u16;
+            }
+            SignFinal
+                if state.kind == SIGNING
+                    || (state.kind == MLDSA_MU
+                        && usize::from(state.position) == mldsa::MU_BYTES) =>
+            {
+                let external_mu = state.kind == MLDSA_MU;
                 state.kind = SIGNATURE;
+                state.position = 0;
                 let total = usize::from(state.remaining);
-                let n = ck_stream_sign_final(data, state.alg, total);
+                let n = ck_stream_sign_final(data, state.alg, total, external_mu);
                 if n < 0 {
                     state.abort(data);
                     return Err(CryptoError::Failure);

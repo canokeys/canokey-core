@@ -94,10 +94,31 @@ The same borrowing rule applies when the card context belongs to WebUSB.
 A truncated nested agreement TLV returns 6700; complete but invalid peer
 templates return 6A80. Both errors return no key bytes.
 
-All three ML-DSA parameter sets persist a 32-byte seed (import tag 09), hash
+All three ML-DSA parameter sets persist a 32-byte seed (import tag `0x09`), hash
 messages incrementally, and share the public/signature streaming adapter. All
-three ML-KEM sets persist 64-byte d||z (import tag 0A), derive their public keys
+three ML-KEM sets persist 64-byte d||z (import tag `0x0A`), derive their public keys
 and decapsulate with implicit rejection into 32-byte shared secrets.
+
+PQC public keys use tag `0x87` for ML-DSA and `0x88` for ML-KEM, both in
+GENERATE's `0x7F49` template and inside GET METADATA's `0x04` field.
+These encodings carry raw public-key bytes.
+
+GENERAL AUTHENTICATE accepts the following values in the `0x7C` template.
+Each request starts with an empty `0x82` field. The response carries the
+signature or shared secret in `0x82`.
+
+| Operation | Request fields following the empty `0x82` |
+| --- | --- |
+| ML-DSA pure signing | `0x81` message, with empty context |
+| ML-DSA signing with context | `0x87` context of up to 255 bytes, then `0x81` message |
+| ML-DSA external μ signing | `0x88` containing the 64-byte FIPS 204 message representative |
+| ML-KEM decapsulation | `0x86` ciphertext of the selected parameter set's exact size |
+
+ML-KEM requests using the former `0x81` ciphertext tag return `0x6A80`.
+Both ML-DSA message modes absorb the context and message incrementally.
+External μ reuses the hash storage in the native signing workspace and uses
+the same hedged signer and streamed output. The PQC encodings match
+[YubiKit 6.0 Beta](https://github.com/Yubico/yubikey-manager/blob/6.0.0-beta.0/crates/yubikit/src/piv.rs).
 
 | Algorithm | Default APDU ID | Native ID | Public bytes | Signature / ciphertext bytes |
 | --- | --- | --- | ---: | ---: |
@@ -112,11 +133,8 @@ The 16-byte mapping record holds the enable byte, then the wire IDs of Ed25519,
 RSA-3072, RSA-4096, X25519, secp256k1, P-521, SM2, ML-DSA-65, ML-KEM-768,
 ML-DSA-44, ML-KEM-512, Ed448, X448, ML-DSA-87 and ML-KEM-1024. The default is
 `01 E0 05 16 E1 53 15 54 E3 E6 E2 E5 E8 E9 E4 E7`.
-This layout and its PQ defaults intentionally replace the earlier 14-byte
-record, whose defaults were ML-DSA-65 = E2, ML-KEM-768 = E3 and ML-DSA-44 = E4.
-A stored 14-byte record is not migrated: SELECT returns 6900 because the
-record length no longer matches, so devices with old data need an ADMIN
-factory reset (50) before PIV can be used again.
+A stored 14-byte mapping makes SELECT return `0x6900`. Devices with that
+record require an ADMIN factory reset (`0x50`) before PIV can be used again.
 All extension IDs must be unique and avoid reserved values, including TDEA03;
 validation also applies with extensions disabled. TDEA keys are unsupported.
 Neither expanded private keys nor complete long messages are stored.
@@ -139,14 +157,14 @@ rejected commands and session cleanup abort an unfinished replacement. Commit
 failure returns an error and preserves the previous record. The seed crosses
 the classic-to-stream workspace transition in a wiped 64-byte local; no extra
 persistent scratch buffer or public-key Flash cache is allocated.
-Short command chaining and GET RESPONSE are supported; extended APDUs are
-rejected, matching C. Only GA, PUT and IMPORT accept command chaining.
+Clients use short APDUs from session start and GET RESPONSE for long replies.
+GA, PUT and IMPORT accept command chaining. Extended APDUs return `0x6700`.
 
 Attestation generates DER X.509 with the F9 certificate's subject as issuer and
 its validity period, random serial, CanoKey subject, device serial and policy
 extensions. Serial numbers use minimal positive DER INTEGER encoding, including
 leading-zero removal and sign padding; the unit suite covers these boundaries.
-It covers RSA, all supported EC/Ed/X curves, both ML-DSA sets and both ML-KEM
+It covers RSA, all supported EC/Ed/X curves and all ML-DSA and ML-KEM
 sets. KEM subject attestation uses the same command; F9 remains
 a P-256 issuer. The response is an 18-segment plan with at most
 256 encoded bytes; issuer/validity are read from storage, and the PQ public

@@ -68,38 +68,25 @@ fn parse_sm2_packet(
 pub(super) fn public_envelope(
     header: &mut [u8],
     metadata: bool,
-    n: usize,
-    rsa: bool,
-    point: usize,
+    tag: u8,
     public_bytes: usize,
 ) -> Result<usize, Sw> {
-    let mut at = 0;
-    // RSA includes modulus/exponent headers and the four-byte exponent.
-    // Streaming public bytes already include any point prefix.
-    let inner = if rsa {
-        n + 4 + 2 + crate::platform_api::key_layout::EXPONENT_BYTES
+    let length_bytes = 1 + usize::from(public_bytes >= 128) + usize::from(public_bytes >= 256);
+    let exponent_bytes = if tag == key_tag::MODULUS {
+        2 + crate::platform_api::key_layout::EXPONENT_BYTES
     } else {
-        n + point + if n + point < 128 { 2 } else { 3 }
+        0
     };
-    at += codec::header(
-        &mut header[at..],
+    let outer = codec::header(
+        header,
         if metadata {
             &[metadata_tag::PUBLIC_KEY]
         } else {
             &key_tag::PUBLIC_TEMPLATE
         },
-        inner,
+        1 + length_bytes + public_bytes + exponent_bytes,
     )?;
-    at += codec::header(
-        &mut header[at..],
-        &[if rsa {
-            key_tag::MODULUS
-        } else {
-            key_tag::PUBLIC_POINT
-        }],
-        public_bytes,
-    )?;
-    Ok(at)
+    Ok(outer + codec::header(&mut header[outer..], &[tag], public_bytes)?)
 }
 impl Piv {
     #[inline(never)]
@@ -147,7 +134,12 @@ impl Piv {
         } else {
             0
         };
-        at += public_envelope(&mut self.header[at..], metadata, n, rsa, point, n + point)?;
+        let tag = if rsa {
+            key_tag::MODULUS
+        } else {
+            key_tag::PUBLIC_POINT
+        };
+        at += public_envelope(&mut self.header[at..], metadata, tag, n + point)?;
         if rsa {
             self.suffix[..2].copy_from_slice(&[key_tag::EXPONENT, 0x04]);
             self.suffix[2..]

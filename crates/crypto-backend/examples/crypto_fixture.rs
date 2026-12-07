@@ -83,6 +83,8 @@ mod stream {
             DecapsulateUpdate,
             DecapsulateFinal,
             Sm2Identity,
+            MldsaSignInit,
+            MldsaMuUpdate,
         ];
         let Some(op) = operations
             .into_iter()

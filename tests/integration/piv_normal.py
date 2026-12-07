@@ -25,7 +25,7 @@ from cryptography.hazmat.primitives.asymmetric import (
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.x509.oid import NameOID
 from key_test import CURVES, pubkey, encoding_vectors, chained_import, ALICE_PRIVATE_LE, ALICE_PUBLIC
-from pq_reference import MLKEM512PrivateKey, MLKEM512PublicKey
+from pq_reference import MLKEM512PrivateKey, MLKEM512PublicKey, mldsa_mu
 
 AID = bytes.fromhex("a000000308000010000100")
 PIN = b"123456\xff\xff"
@@ -664,7 +664,7 @@ def encoding_regressions(c):
     for seed in (bytes(32), bytes([255]) * 32, bytes(i * 2 + 1 for i in range(32)), bytes(i * 3 + 1 for i in range(32))):
         c.cmd("mldsa_fixed_seed", 0xfe, 0xe3, 0x9a, tlv(9, seed))
         public = mldsa.MLDSA65PrivateKey.from_seed_bytes(seed).public_key().public_bytes_raw()
-        expected = bytes.fromhex("868207a0") + public
+        expected = bytes.fromhex("878207a0") + public
         assert len(public) == 1952
         for _ in range(2):
             assert fields(c.cmd("mldsa_fixed_encoding", 0xf7, 0, 0x9a))[4] == expected
@@ -695,8 +695,10 @@ def pq_keys(c):
             if c.host_only("internal record sizes"):
                 # Discriminator, seed and the six-byte unnamed footer.
                 assert c.wire.command("SIZE 17") == (1 + size + 6).to_bytes(4, "big")
-            public = cls.from_public_bytes(fields(encoded)[0x86])
-            assert len(fields(encoded)[0x86]) == public_size
+            public_tag = 0x87 if signature_size else 0x88
+            raw_public = fields(encoded)[public_tag]
+            assert len(raw_public) == public_size and encoded == tlv(public_tag, raw_public)
+            public = cls.from_public_bytes(raw_public)
             c.verify()
             if imported:
                 private = private_cls.from_seed_bytes(bytes(range(size)))
@@ -709,10 +711,16 @@ def pq_keys(c):
                     signature = fields(fields(answer)[0x7C])[0x82]
                     assert len(signature) == signature_size
                     public.verify(signature, message)
+                if imported:
+                    pq_sign_modes(c, alg, public)
             else:
                 shared, ciphertext = public.encapsulate()
+                if imported:
+                    c.raw("pq_reject_legacy_ciphertext_tag", 0x87, alg, 0x9A,
+                          tlv(0x7C, tlv(0x82, b"") + tlv(0x81, ciphertext))[:80],
+                          cla=0x10, status=0x6A80)
                 answer = c.cmd(
-                    "pq_decaps", 0x87, alg, 0x9A, tlv(0x7C, tlv(0x82, b"") + tlv(0x81, ciphertext))
+                    "pq_decaps", 0x87, alg, 0x9A, tlv(0x7C, tlv(0x82, b"") + tlv(0x86, ciphertext))
                 )
                 assert fields(fields(answer)[0x7C])[0x82] == shared
                 changed = bytearray(ciphertext)
@@ -725,7 +733,7 @@ def pq_keys(c):
                         0x87,
                         alg,
                         0x9A,
-                        tlv(0x7C, tlv(0x82, b"") + tlv(0x81, bytes(changed))),
+                        tlv(0x7C, tlv(0x82, b"") + tlv(0x86, bytes(changed))),
                     )
                     results.append(fields(fields(answer)[0x7C])[0x82])
                 assert (
@@ -733,6 +741,33 @@ def pq_keys(c):
                     and results[0] != shared
                     and (expected is None or results[0] == expected)
                 )
+
+
+def pq_sign_modes(c, alg, public):
+    message = bytes(range(256)) * 2
+    response = tlv(0x82, b"")
+    for n in (0, 1, 127, 128, 255):
+        context = bytes(range(n))
+        body = tlv(0x7C, response + tlv(0x87, context) + tlv(0x81, message))
+        signature = fields(fields(c.cmd("pq_context_sign", 0x87, alg, 0x9A, body))[0x7C])[0x82]
+        public.verify(signature, message, context=context)
+    mu = mldsa_mu(public, message, context)
+    body = tlv(0x7C, response + tlv(0x88, mu))
+    for start, end in ((0, 5), (5, 6), (6, 37)):
+        c.raw("pq_mu_fragment", 0x87, alg, 0x9A, body[start:end], cla=0x10)
+    signature = fields(fields(c.cmd("pq_mu_sign", 0x87, alg, 0x9A, body[37:]))[0x7C])[0x82]
+    public.verify_mu(signature, mu)
+    public.verify(signature, message, context=context)
+    for fields_bytes in (tlv(0x88, mu[:-1]), tlv(0x88, mu + b"\x00"),
+                         tlv(0x88, mu) + tlv(0x81, b""),
+                         tlv(0x87, b"a") + tlv(0x87, b"b") + tlv(0x81, b""),
+                         tlv(0x87, b""), tlv(0x81, b"") + tlv(0x87, b"c")):
+        c.cmd("pq_invalid_sign_mode", 0x87, alg, 0x9A, tlv(0x7C, response + fields_bytes),
+              status=0x6A80)
+    c.cmd("pq_truncated_mu", 0x87, alg, 0x9A, body[:-1], status=0x6700)
+    oversized_context = tlv(0x7C, response + tlv(0x87, bytes(256)) + tlv(0x81, b""))
+    c.raw("pq_context_too_long", 0x87, alg, 0x9A, oversized_context[:80],
+          cla=0x10, status=0x6A80)
 
 
 def pq_seed_lifecycle(c):
@@ -756,7 +791,8 @@ def pq_seed_lifecycle(c):
         before = c.cmd("custom_pq_import_metadata", 0xF7, 0, 0x9A)
         meta = fields(before)
         assert meta[1] == bytes([algorithm]) and meta[3] == b"\x02"
-        assert fields(meta[4])[0x86] == private.public_key().public_bytes_raw()
+        public_tag = 0x87 if tag == 9 else 0x88
+        assert fields(meta[4])[public_tag] == private.public_key().public_bytes_raw()
         c.cmd("pq_seed_explicit_policy", 0xFE, algorithm, 0x94,
               body + bytes.fromhex("aa0103ab0102"))
         assert fields(c.cmd("pq_seed_policy_metadata", 0xF7, 0, 0x94))[2] == b"\x03\x02"
@@ -786,7 +822,7 @@ def pq_seed_lifecycle(c):
         else:
             secret, ciphertext = private.public_key().encapsulate()
             answer = c.cmd("custom_moved_pq_decaps", 0x87, algorithm, 0x95,
-                           tlv(0x7C, tlv(0x82, b"") + tlv(0x81, ciphertext)))
+                           tlv(0x7C, tlv(0x82, b"") + tlv(0x86, ciphertext)))
             assert fields(fields(answer)[0x7C])[0x82] == secret
         c.auth()
         c.cmd("delete_imported_pq", 0xF6, 0xFF, 0x95)
@@ -1173,7 +1209,8 @@ def attestation(c):
             encoded = fields(
                 c.cmd("attest_pq_generate", 0x47, 0, 0x9A, tlv(0xAC, tlv(0x80, bytes([wire_id]))))
             )[0x7F49]
-            public = public_cls.from_public_bytes(fields(encoded)[0x86])
+            tag = 0x87 if wire_id <= 0xE4 else 0x88
+            public = public_cls.from_public_bytes(fields(encoded)[tag])
         elif alg == 10:
             encoded = fields(c.cmd("attest_sm2_generate", 0x47, 0, 0x9A,
                                    tlv(0xAC, tlv(0x80, b"\x54"))))[0x7F49]
@@ -1335,7 +1372,7 @@ def interruptions(c):
         "pq_after_abort", 0x87, 0xE3, 0x9A, tlv(0x7C, tlv(0x82, b"") + tlv(0x81, b"abort recovery"))
     )
     public = mldsa.MLDSA65PublicKey.from_public_bytes(
-        fields(fields(c.cmd("pq_after_abort_public", 0xF7, 0, 0x9A))[4])[0x86]
+        fields(fields(c.cmd("pq_after_abort_public", 0xF7, 0, 0x9A))[4])[0x87]
     )
     public.verify(fields(fields(reply)[0x7C])[0x82], b"abort recovery")
 

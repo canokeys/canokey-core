@@ -150,6 +150,14 @@ fn header() -> String {
             "CK_STREAM_SM2_IDENTITY",
             crypto::StreamOperation::Sm2Identity as usize,
         ),
+        (
+            "CK_STREAM_MLDSA_SIGN_INIT",
+            crypto::StreamOperation::MldsaSignInit as usize,
+        ),
+        (
+            "CK_STREAM_MLDSA_MU_UPDATE",
+            crypto::StreamOperation::MldsaMuUpdate as usize,
+        ),
     ] {
         text.push_str(&std::format!("  {name} = 0x{value:02X},\n"));
     }

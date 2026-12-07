@@ -8,6 +8,7 @@
 #include "platform_abi.h"
 #include <ecc.h>
 #include <rsa.h>
+#include <stdbool.h>
 
 // The CTAP-only adapter must not keep X25519 through the generic, out-of-line
 // ECC public-key dispatcher. Keep the same primitive and validation semantics.
@@ -48,10 +49,11 @@ const uint8_t *ck_stream_output(const void *scratch, uint8_t alg, uint8_t kind);
 int32_t ck_stream_refill(void *scratch, uint8_t alg, uint8_t kind, size_t remaining);
 /* Return the length of the first public-key chunk, or -1. */
 int32_t ck_stream_public_init(uint8_t alg, void *scratch, const uint8_t *input);
-int32_t ck_stream_sign_init(uint8_t alg, void *scratch, const uint8_t *input);
+int32_t ck_stream_sign_init(uint8_t alg, void *scratch, const uint8_t *input, bool defer_context);
 int32_t ck_stream_sm2_identity(void *scratch, const uint8_t *input, size_t n);
 int32_t ck_stream_sign_update(void *scratch, uint8_t alg, const uint8_t *input, size_t n);
-int32_t ck_stream_sign_final(void *scratch, uint8_t alg, size_t total);
+void ck_stream_mldsa_mu_update(void *scratch, size_t offset, const uint8_t *input, size_t n);
+int32_t ck_stream_sign_final(void *scratch, uint8_t alg, size_t total, bool external_mu);
 void ck_stream_decapsulate_init(void *scratch, const uint8_t *input);
 void ck_stream_decapsulate_update(void *scratch, size_t offset, const uint8_t *input, size_t n);
 int32_t ck_stream_decapsulate_final(void *scratch, uint8_t alg, uint8_t *out);

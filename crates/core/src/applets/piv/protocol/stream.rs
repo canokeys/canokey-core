@@ -91,6 +91,8 @@ impl Piv {
                 let s = w.stream_with(p.memory);
                 let operation = if crate::platform_api::mlkem::parameters(a).is_some() {
                     StreamOperation::DecapsulateInit
+                } else if crate::platform_api::mldsa::parameters(a).is_some() {
+                    StreamOperation::MldsaSignInit
                 } else {
                     StreamOperation::SignInit
                 };
@@ -118,14 +120,16 @@ impl Piv {
             let SessionWorkspace::Stream(s) = w else {
                 return Err(Sw::UNABLE_TO_PROCESS);
             };
-            // Long message/ciphertext chunks go straight to the primitive;
-            // only the optional SM2 identity is retained in applet state.
+            let kem = crate::platform_api::mlkem::parameters(a);
+            let dsa = crate::platform_api::mldsa::parameters(a).is_some();
+            // Only the optional SM2 identity is retained in applet state.
             self.ga.events(b, &mut |tag, length, bytes| {
                 if let Some(n) = length {
                     match tag {
                         ga_tag::WITNESS
                             if a == alg::SM2
                                 && self.stream_phase == StreamPhase::Identity
+                                && self.sm2_id_used == 0
                                 && n > 0
                                 && n <= limits::SM2_ID_MAX => {}
                         ga_tag::RESPONSE
@@ -133,12 +137,40 @@ impl Piv {
                         {
                             self.stream_phase = StreamPhase::ResponseTag;
                         }
-                        ga_tag::CHALLENGE
+                        ga_tag::KEM_CIPHERTEXT | ga_tag::MLDSA_MU
                             if self.stream_phase == StreamPhase::ResponseTag
-                                && crate::platform_api::mlkem::parameters(a)
-                                    .is_none_or(|params| n == params.ciphertext_bytes) =>
+                                && (if tag == ga_tag::KEM_CIPHERTEXT {
+                                    kem.is_some_and(|params| n == params.ciphertext_bytes)
+                                } else {
+                                    dsa && n == crate::platform_api::mldsa::MU_BYTES
+                                }) =>
                         {
-                            if a == alg::SM2 {
+                            self.stream_phase = StreamPhase::Payload;
+                        }
+                        ga_tag::CHALLENGE | ga_tag::MLDSA_CONTEXT
+                            if kem.is_none()
+                                && (if tag == ga_tag::MLDSA_CONTEXT {
+                                    dsa && self.stream_phase == StreamPhase::ResponseTag
+                                        && n <= u8::MAX.into()
+                                } else {
+                                    matches!(
+                                        self.stream_phase,
+                                        StreamPhase::ResponseTag | StreamPhase::Context
+                                    )
+                                }) =>
+                        {
+                            let context = tag == ga_tag::MLDSA_CONTEXT;
+                            if dsa && self.stream_phase == StreamPhase::ResponseTag {
+                                p.crypto
+                                    .stream(
+                                        StreamOperation::SignUpdate,
+                                        a,
+                                        s,
+                                        &[if context { n as u8 } else { 0 }],
+                                        &mut [],
+                                    )
+                                    .map_err(|_| Sw::UNABLE_TO_PROCESS)?;
+                            } else if a == alg::SM2 {
                                 p.crypto
                                     .stream(
                                         StreamOperation::Sm2Identity,
@@ -149,7 +181,11 @@ impl Piv {
                                     )
                                     .map_err(|_| Sw::UNABLE_TO_PROCESS)?;
                             }
-                            self.stream_phase = StreamPhase::Payload;
+                            self.stream_phase = if context {
+                                StreamPhase::Context
+                            } else {
+                                StreamPhase::Payload
+                            };
                         }
                         _ => return Err(Sw::WRONG_DATA),
                     }
@@ -160,13 +196,13 @@ impl Piv {
                     }
                     self.sm2_id[self.sm2_id_used..end].copy_from_slice(bytes);
                     self.sm2_id_used = end;
-                } else if tag == ga_tag::CHALLENGE {
+                } else {
                     p.crypto
                         .stream(
-                            if crate::platform_api::mlkem::parameters(a).is_some() {
-                                StreamOperation::DecapsulateUpdate
-                            } else {
-                                StreamOperation::SignUpdate
+                            match tag {
+                                ga_tag::KEM_CIPHERTEXT => StreamOperation::DecapsulateUpdate,
+                                ga_tag::MLDSA_MU => StreamOperation::MldsaMuUpdate,
+                                _ => StreamOperation::SignUpdate,
                             },
                             a,
                             s,
@@ -208,9 +244,7 @@ impl Piv {
         }
         if let Request::Stream(a) = self.request {
             self.ga.finish()?;
-            if self.ga.field_len(ga_field::RESPONSE).is_none_or(|n| n != 0)
-                || self.ga.field_len(ga_field::CHALLENGE).is_none()
-            {
+            if self.stream_phase != StreamPhase::Payload {
                 return Err(Sw::WRONG_DATA);
             }
             self.check_private(self.stream_pin_policy)?;
@@ -298,8 +332,12 @@ impl Piv {
         } else {
             0
         };
-        let point = usize::from(a != alg::ED25519 && a != alg::X25519);
-        at += super::keys::public_envelope(&mut self.header[at..], metadata, n, false, point, n)?;
+        let tag = if crate::platform_api::mlkem::parameters(a).is_some() {
+            key_tag::PUBLIC_MLKEM
+        } else {
+            key_tag::PUBLIC_MLDSA
+        };
+        at += super::keys::public_envelope(&mut self.header[at..], metadata, tag, n)?;
         self.header_len = at;
         Ok(((at + n) as u32, Sw::SUCCESS))
     }

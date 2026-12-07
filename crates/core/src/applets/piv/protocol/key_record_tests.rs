@@ -332,7 +332,7 @@ fn stream_validation_and_pin_precede_touch_and_one_use_grant() {
     assert!(!piv.pin_grant_consumed);
 
     let mut command = [0; 1098];
-    command[..10].copy_from_slice(&[0x7c, 0x82, 0x04, 0x46, 0x82, 0, 0x81, 0x82, 0x04, 0x40]);
+    command[..10].copy_from_slice(&[0x7c, 0x82, 0x04, 0x46, 0x82, 0, 0x86, 0x82, 0x04, 0x40]);
     piv.begin(h, &mut workspace, &mut platform!()).unwrap();
     piv.consume(
         &command[..command.len() - 1],

@@ -82,11 +82,13 @@ enum AuthMode {
     Mutual,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
-// Streaming GA order: optional SM2 identity, empty response tag, then payload.
+// Streaming GA order: optional SM2 identity, empty response tag, then payload
+// with an optional ML-DSA context before its message.
 // A field header advances this state before its value chunks are consumed.
 enum StreamPhase {
     Identity,
     ResponseTag,
+    Context,
     Payload,
 }
 enum Request {

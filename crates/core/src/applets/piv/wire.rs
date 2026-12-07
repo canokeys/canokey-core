@@ -30,20 +30,33 @@ pub(super) mod ga_tag {
     pub const CHALLENGE: u8 = 0x81;
     pub const RESPONSE: u8 = 0x82;
     pub const EXPONENTIATION: u8 = 0x85;
+    pub const KEM_CIPHERTEXT: u8 = 0x86;
+    pub const MLDSA_CONTEXT: u8 = 0x87;
+    pub const MLDSA_MU: u8 = 0x88;
+    // These tags are nested inside the SM2 EXPONENTIATION value.
     pub const PEER_STATIC: u8 = 0x86;
     pub const PEER_EPHEMERAL: u8 = 0x87;
     pub const PEER_ID: u8 = 0x88;
     pub const OUTPUT_LENGTH: u8 = 0x89;
 }
-// Dense indexes used by the GA parser, derived from wire tags. They are not
-// byte offsets into a received APDU; each entry records a parsed field range.
+// Only classic GA and management authentication retain field ranges.
 pub(super) mod ga_field {
     use super::ga_tag;
     pub const WITNESS: usize = 0;
-    pub const CHALLENGE: usize = (ga_tag::CHALLENGE - ga_tag::WITNESS) as usize;
-    pub const RESPONSE: usize = (ga_tag::RESPONSE - ga_tag::WITNESS) as usize;
-    pub const EXPONENTIATION: usize = (ga_tag::EXPONENTIATION - ga_tag::WITNESS) as usize;
+    pub const CHALLENGE: usize = 1;
+    pub const RESPONSE: usize = 2;
+    pub const EXPONENTIATION: usize = 3;
     pub const COUNT: usize = EXPONENTIATION + 1;
+
+    pub fn index(tag: u8) -> Option<usize> {
+        match tag {
+            ga_tag::WITNESS => Some(WITNESS),
+            ga_tag::CHALLENGE => Some(CHALLENGE),
+            ga_tag::RESPONSE => Some(RESPONSE),
+            ga_tag::EXPONENTIATION => Some(EXPONENTIATION),
+            _ => None,
+        }
+    }
 }
 pub(super) mod key_tag {
     pub const GENERATION_TEMPLATE: u8 = 0xac;
@@ -54,6 +67,8 @@ pub(super) mod key_tag {
     pub const MODULUS: u8 = 0x81;
     pub const EXPONENT: u8 = 0x82;
     pub const PUBLIC_POINT: u8 = 0x86;
+    pub const PUBLIC_MLDSA: u8 = 0x87;
+    pub const PUBLIC_MLKEM: u8 = 0x88;
     pub const IMPORT_RSA_P: u8 = 0x01;
     pub const IMPORT_EC: u8 = 0x06;
     pub const IMPORT_ED25519: u8 = 0x07;

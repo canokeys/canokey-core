@@ -43,6 +43,11 @@ pub enum StreamOperation {
     DecapsulateUpdate = 7,
     DecapsulateFinal = 8,
     Sm2Identity = 9,
+    /// Prepare an ML-DSA key for PIV. SignUpdate first supplies the context
+    /// length byte, or MldsaMuUpdate supplies the external representative.
+    MldsaSignInit = 10,
+    /// Append to the 64-byte external message representative.
+    MldsaMuUpdate = 11,
 }
 
 #[cfg(any(feature = "piv", feature = "ctap"))]
@@ -289,6 +294,7 @@ pub const HASH_STATE_BYTES: usize = 256;
 pub const RSA_OUTPUT_BYTES: usize = 512;
 /// Parameter metadata shared by applet selection, encoding and stream bounds.
 pub mod mldsa {
+    pub const MU_BYTES: usize = 64;
     pub const SEED_BYTES: usize = 32;
     #[derive(Clone, Copy)]
     pub struct Parameters {

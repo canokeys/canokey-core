@@ -43,7 +43,10 @@ typedef union {
     union {
       struct {
         uint8_t seed[MLDSA_SEEDBYTES];
-        SHA3_CTX_T hash;
+        union {
+          SHA3_CTX_T hash;
+          uint8_t mu[MLDSA_CRHBYTES];
+        } message;
         uint8_t tail[CK_MLDSA65_PREP_TAIL];
       } absorb;
       mldsa44_sign_state_t sign;
@@ -245,7 +248,7 @@ int32_t ck_stream_public_init(uint8_t alg, void *scratch, const uint8_t *input) 
   return alg == MLDSA44 ? MLDSA44_PUBLIC_KEY_BYTES : MLDSA_PK_BYTES;
 }
 
-int32_t ck_stream_sign_init(uint8_t alg, void *scratch, const uint8_t *input) {
+int32_t ck_stream_sign_init(uint8_t alg, void *scratch, const uint8_t *input, bool defer_context) {
   stream_data_t *s = scratch;
   if (alg == SM2) {
     memcpy(s->sm2.key.pri, input, SM2_SCALAR_BYTES);
@@ -260,11 +263,12 @@ int32_t ck_stream_sign_init(uint8_t alg, void *scratch, const uint8_t *input) {
                              : ck_mldsa_prepare(true, s->dsa.stage, tr, input);
     if (r < 0) return -1;
     memcpy(s->dsa.state.absorb.seed, input, MLDSA_SEEDBYTES);
-    SHA3_CTX_T *hash = &s->dsa.state.absorb.hash;
+    SHA3_CTX_T *hash = &s->dsa.state.absorb.message.hash;
     shake256_init(hash);
     shake_update(hash, tr, sizeof(tr));
-    const uint8_t prefix[2] = {0, 0};
-    shake_update(hash, prefix, sizeof(prefix));
+    // FIPS 204 pure ML-DSA domain byte, followed by the context length.
+    const uint8_t prefix[] = {0x00, 0};
+    shake_update(hash, prefix, defer_context ? 1 : sizeof(prefix));
     return 0;
   }
   if (is_edwards(alg)) return ed_init(s, alg, input);
@@ -281,7 +285,7 @@ int32_t ck_stream_sign_update(void *scratch, uint8_t alg, const uint8_t *input, 
     return 0;
   }
   if (is_dsa(alg)) {
-    shake_update(&s->dsa.state.absorb.hash, input, n);
+    shake_update(&s->dsa.state.absorb.message.hash, input, n);
     return 0;
   }
   if (alg == ED25519) return ed25519_randomized_sign_update(&s->ed.state.ed25519, input, n);
@@ -293,15 +297,27 @@ int32_t ck_stream_sign_update(void *scratch, uint8_t alg, const uint8_t *input, 
 #endif
   return -1;
 }
-int32_t ck_stream_sign_final(void *scratch, uint8_t alg, size_t total) {
+#ifdef CANOKEY_APPLET_PIV
+void ck_stream_mldsa_mu_update(void *scratch, size_t offset, const uint8_t *input, size_t n) {
+  stream_data_t *s = scratch;
+  memcpy(s->dsa.state.absorb.message.mu + offset, input, n);
+}
+#endif
+
+int32_t ck_stream_sign_final(void *scratch, uint8_t alg, size_t total, bool external_mu) {
   stream_data_t *s = scratch;
   if (alg == SM2) {
     return sm2_finish(s);
   }
   if (is_dsa(alg)) {
     uint8_t mu[MLDSA_CRHBYTES], seed[MLDSA_SEEDBYTES];
-    shake_finalize(&s->dsa.state.absorb.hash);
-    shake_squeeze(&s->dsa.state.absorb.hash, mu, sizeof(mu));
+    if (external_mu) {
+      memcpy(mu, s->dsa.state.absorb.message.mu, sizeof(mu));
+    } else {
+      SHA3_CTX_T *hash = &s->dsa.state.absorb.message.hash;
+      shake_finalize(hash);
+      shake_squeeze(hash, mu, sizeof(mu));
+    }
     memcpy(seed, s->dsa.state.absorb.seed, sizeof(seed));
     /* INIT cleared the union. Only seed and hash precede the prepared 65
      * fragment, which survives until the first signing call consumes it.
