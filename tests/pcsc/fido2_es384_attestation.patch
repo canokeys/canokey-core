@@ -1,0 +1,39 @@
+--- a/cose.py
++++ b/cose.py
+@@ -176,6 +176,36 @@
+         )
+
+
++class ES384(CoseKey):
++    ALGORITHM = -35
++
++    def verify(self, message, signature):
++        if self[-1] != 2:
++            raise ValueError("Unsupported elliptic curve")
++        ec.EllipticCurvePublicNumbers(
++            bytes2int(self[-2]), bytes2int(self[-3]), ec.SECP384R1()
++        ).public_key(default_backend()).verify(
++            signature, message, ec.ECDSA(hashes.SHA384())
++        )
++
++    @classmethod
++    def from_cryptography_key(cls, public_key):
++        if not isinstance(public_key, ec.EllipticCurvePublicKey) or not isinstance(
++            public_key.curve, ec.SECP384R1
++        ):
++            raise ValueError("Expected a P-384 public key")
++        pn = public_key.public_numbers()
++        return cls(
++            {
++                1: 2,
++                3: cls.ALGORITHM,
++                -1: 2,
++                -2: int2bytes(pn.x, 48),
++                -3: int2bytes(pn.y, 48),
++            }
++        )
++
++
+ class RS256(CoseKey):
+     ALGORITHM = -257
+     _HASH_ALG = hashes.SHA256()

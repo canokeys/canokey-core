@@ -102,6 +102,9 @@ EOF
 fi
 apply_patch_if_missing 'class SM2(CoseKey)' "${FIDO2_PACKAGE_DIR}/cose.py" \
   1 "${FIDO2_PACKAGE_DIR}" ../tests/pcsc/fido2_SM2_COSE_key.patch
+# The pinned verifier predates ES384 packed attestation.
+apply_patch_if_missing 'class ES384(CoseKey)' "${FIDO2_PACKAGE_DIR}/cose.py" \
+  1 "${FIDO2_PACKAGE_DIR}" ../tests/pcsc/fido2_es384_attestation.patch
 "${VENV_PYTHON}" ../tests/pcsc/test_fido_pcsc_selection.py tests/conftest.py
 popd
 
