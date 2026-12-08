@@ -1,17 +1,20 @@
+#[cfg(feature = "ctap")]
 #[path = "codegen/ctap.rs"]
 mod ctap;
 #[path = "codegen/release.rs"]
 mod release;
 
+#[cfg(feature = "ctap")]
 #[path = "src/config.rs"]
 mod config;
 
 fn main() {
     println!("cargo:rerun-if-changed=src/config.rs");
     let firmware = release::main();
-    if std::env::var_os("CARGO_FEATURE_CTAP").is_some() {
-        ctap::generate_info(firmware);
-    }
+    #[cfg(feature = "ctap")]
+    ctap::generate_info(firmware);
+    #[cfg(not(feature = "ctap"))]
+    let _ = firmware;
     cfg_aliases::cfg_aliases! {
         // APDU applets need shared runtime support; PASS only supplies credential output.
         has_applet: { any(feature = "ndef", feature = "admin", feature = "oath", feature = "openpgp", feature = "piv", feature = "ctap") },

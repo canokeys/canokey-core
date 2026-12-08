@@ -28,7 +28,6 @@ udp-binary = ["dep:libc"]
 pcsc-plugin = ["dep:libc"]
 regression-binary = ["pcsc-plugin"]
 usbip = ["canokey-ffi/usb-device", "canokey-ffi/usb-webusb"]
-ctap-restrict-algorithms = ["canokey-ffi/ctap-restrict-algorithms"]
 
 [lints]
 workspace = true

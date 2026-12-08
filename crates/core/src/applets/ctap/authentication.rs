@@ -50,7 +50,7 @@ impl Session {
         workspace: &mut SessionWorkspace,
         p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<usize, Status> {
-        if params.make && params.algorithm.is_none() {
+        if params.make && params.scheme.is_none() {
             return Err(Status::UnsupportedAlgorithm);
         }
         // Reject pure request constraints before policy IO or RP hashing. The
@@ -387,6 +387,14 @@ impl<B: crate::platform_api::Backends> canokey_ctap::attestation::Backend
             statement,
             canokey_ctap::attestation::Statement::SelfAttestation
         );
+        let self_attestation_algorithm = if self_attest {
+            Some(credential::cose_algorithm(
+                request.id,
+                request.sm2.algorithm,
+            )?)
+        } else {
+            None
+        };
         let mut signature = [0x00; MAX_CLASSIC_SIGNATURE_BYTES];
         signature[..n].copy_from_slice(&w.output[..n]);
         p.memory.wipe(&mut w.key.bytes);
@@ -413,8 +421,7 @@ impl<B: crate::platform_api::Backends> canokey_ctap::attestation::Backend
             certificate = reply::statement(
                 &mut e,
                 request.make,
-                self_attest
-                    .then(|| credential::classic_cose_algorithm(request.algorithm, request.sm2)),
+                self_attestation_algorithm,
                 &signature[..n],
                 (cert_len != 0).then_some(Body::External(cert_len)),
             )?
@@ -639,6 +646,7 @@ impl<B: crate::platform_api::Backends> auth_data::Constructor for AuthData<'_, '
         super::encoding::public_key(
             &mut e,
             self.request.algorithm,
+            credential::cose_algorithm(self.request.id, self.request.sm2.algorithm)?,
             self.request.sm2,
             &self.workspace.output[..length],
         )

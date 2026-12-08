@@ -135,8 +135,7 @@ impl Applet {
             };
             stream.read(offset, output, p)
         } else {
-            self.response
-                .read(&mut w.classic_with(p.memory), offset, output, p.storage)
+            self.response.read(w, offset, output, p.storage, p.memory)
         }
     }
     fn prepare(

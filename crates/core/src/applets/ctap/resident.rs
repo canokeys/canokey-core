@@ -251,9 +251,8 @@ impl Scan {
         scan::descending(next, |index| {
             Ok(self.read(index, out, p)?.and_then(|(_, entry)| {
                 (entry.rp_hash == rp
-                    && (uv || entry.id[1] & super::credential::CRED_PROTECT_MASK == 1)
-                    && super::credential::permitted_id(entry.id))
-                .then_some(*entry.id)
+                    && (uv || entry.id[1] & super::credential::CRED_PROTECT_MASK == 1))
+                    .then_some(*entry.id)
             }))
         })
     }

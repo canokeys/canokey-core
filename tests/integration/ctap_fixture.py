@@ -3,8 +3,10 @@
 import datetime
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec, ed448, mldsa
+from cryptography.hazmat.primitives.asymmetric import ec, ed25519, ed448, mldsa
 from cryptography.x509.oid import NameOID, ObjectIdentifier
+
+RFC9864_ALGORITHMS = [-9, -51, -19]
 
 AAGUID = bytes.fromhex("244eb29ee0904e4981fe1f20f8d3b8f4")
 AAGUID_OID = ObjectIdentifier("1.3.6.1.4.1.45724.1.1.4")
@@ -72,7 +74,16 @@ def verify_credential(key, message, signature):
     elif key[3] == -53:
         assert key[1] == 1 and key[-1] == 7 and len(key[-2]) == 57 and len(signature) == 114
         ed448.Ed448PublicKey.from_public_bytes(key[-2]).verify(signature, message)
-    elif key[3] == -35:
+    elif key[3] == -19:
+        assert key[1] == 1 and key[-1] == 6 and len(key[-2]) == 32 and len(signature) == 64
+        ed25519.Ed25519PublicKey.from_public_bytes(key[-2]).verify(signature, message)
+    elif key[3] == -9:
+        assert key[1] == 2 and key[-1] == 1
+        assert len(key[-2]) == len(key[-3]) == 32
+        ec.EllipticCurvePublicKey.from_encoded_point(
+            ec.SECP256R1(), b"\x04" + key[-2] + key[-3]
+        ).verify(signature, message, ec.ECDSA(hashes.SHA256()))
+    elif key[3] in (-35, -51):
         assert key[1] == 2 and key[-1] == 2
         assert len(key[-2]) == len(key[-3]) == 48
         ec.EllipticCurvePublicKey.from_encoded_point(
@@ -91,7 +102,8 @@ def mixed_management(call, verify_attestation, curve=9, algorithm=-54, cycle=lam
     rp = "otherprotocol://myfidousingwebsite.hostingprovider.net"
     challenge = hashlib.sha256(b"mixed management").digest()
     expected = []
-    for i, alg in enumerate([algorithm, -49, -7, -48, -50, -8, algorithm]):
+    algorithms = [algorithm, -49, -7, -48, -50, -8, -35, -53, *RFC9864_ALGORITHMS, algorithm]
+    for i, alg in enumerate(algorithms):
         result = call(1, {1: challenge, 2: {"id": rp}, 3: {"id": bytes([i])},
                           4: [{"type": "public-key", "alg": alg}],
                           6: {"thirdPartyPayment": True} | ({"largeBlobKey": True} if i < 3 else {}),
@@ -100,14 +112,18 @@ def mixed_management(call, verify_attestation, curve=9, algorithm=-54, cycle=lam
         credential = AuthenticatorData(result[2]).credential_data
         key = credential.public_key
         assert key[3] == alg
-        assert key[1] == (7 if alg in (-49, -48, -50) else 1 if alg == -8 else 2)
         if alg in (-49, -48, -50):
-            assert set(key) == {1, 3, -1} and len(key[-1]) == {-49: 1952, -48: 1312, -50: 2592}[alg]
+            assert set(key) == {1, 3, -1} and key[1] == 7
+            assert len(key[-1]) == {-49: 1952, -48: 1312, -50: 2592}[alg]
+        elif alg in (-8, -19, -53):
+            expected_curve, width = (7, 57) if alg == -53 else (6, 32)
+            assert set(key) == {1, 3, -1, -2} and key[1] == 1
+            assert key[-1] == expected_curve and len(key[-2]) == width
         else:
-            assert key[-1] == (6 if alg == -8 else 1 if alg == -7 else curve)
-            assert len(key[-2]) == 32
-        if alg not in (-49, -48, -50, -8):
-            assert len(key[-3]) == 32
+            expected_curve, width = {-7: (1, 32), -9: (1, 32),
+                                     -35: (2, 48), -51: (2, 48)}.get(alg, (curve, 32))
+            assert set(key) == {1, 3, -1, -2, -3} and key[1] == 2
+            assert key[-1] == expected_curve and len(key[-2]) == len(key[-3]) == width
         blob_key = result.get(5)
         assert (blob_key is not None) == (i < 3)
         if blob_key is not None:
@@ -122,7 +138,7 @@ def mixed_management(call, verify_attestation, curve=9, algorithm=-54, cycle=lam
             assert answer[1] == descriptor and answer[4] == {"id": bytes([i])}
             assert answer.get(5) == (len(expected) if position == 0 else None)
             assert answer.get(7) == blob_key
-            if key[3] in (-7, -8, -49, -48, -50):
+            if key[3] != algorithm:
                 verify_credential(key, answer[2] + challenge, answer[3])
     call(2, {1: rp, 2: challenge, 3: [{"id": b"unknown", "type": "public-key"}]}, status=0x2e)
     protocol = PinProtocolV1()

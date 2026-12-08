@@ -58,6 +58,5 @@ openpgp = ["canokey-core/openpgp", "canokey-ffi?/openpgp", "canokey-crypto-backe
 piv = ["canokey-core/piv", "canokey-ffi?/piv", "canokey-crypto-backend/piv"]
 ctap = ["canokey-core/ctap", "canokey-ffi?/ctap", "canokey-crypto-backend/ctap"]
 ndef = ["canokey-core/ndef", "canokey-ffi?/ndef"]
-ctap-restrict-algorithms = ["ctap", "canokey-core/ctap-restrict-algorithms"]
 [lints]
 workspace = true

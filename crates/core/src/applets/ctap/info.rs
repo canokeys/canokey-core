@@ -43,44 +43,7 @@ pub(super) fn encode(
 #[cfg(test)]
 mod tests {
     use super::*;
-    include!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../tests/fixtures/ctap-getinfo/vectors.rs"
-    ));
-
-    #[test]
-    fn schema_matches_getinfo_vectors() {
-        let mut tested = 0;
-        for &(flags, configured, minimum, used, algorithm, restricted, nfc, before, after) in
-            VECTORS
-        {
-            if restricted != cfg!(feature = "ctap-restrict-algorithms")
-                || nfc != cfg!(feature = "ctap-nfc")
-            {
-                continue;
-            }
-            let mut actual = [0; 527];
-            let n = encode(&mut actual, flags, configured, minimum, used, algorithm).unwrap();
-            let mut expected = [0; 527];
-            let mut e = Encoder::new(&mut expected[..]);
-            e.encoded(before)
-                .u32(crate::release::FIDO_FIRMWARE)
-                .encoded(after)
-                .finish()
-                .unwrap();
-            let expected_len = 527 - e.writer().len();
-            assert_eq!(&actual[..n], &expected[..expected_len]);
-            tested += 1;
-        }
-        assert_eq!(
-            tested,
-            if cfg!(feature = "ctap-restrict-algorithms") {
-                64
-            } else {
-                32
-            }
-        );
-    }
+    const MAX_GET_INFO_BYTES: usize = canokey_ctap::streaming::FRAMING_BYTES - 1;
 
     // Encode the product schema field by field to check ordering and omissions.
     fn reference(
@@ -134,14 +97,9 @@ mod tests {
             } else {
                 e.array(1).str("usb");
             }
-            let algorithms = [-7, -8, -35, -53, -49, -48, -50, sm2_algorithm];
-            let algorithms = &algorithms[..if cfg!(feature = "ctap-restrict-algorithms") {
-                2
-            } else {
-                8
-            }];
+            let algorithms = [-7, -8, -35, -53, -49, -48, -50, sm2_algorithm, -9, -51, -19];
             e.u8(10).array(algorithms.len() as u64);
-            for &algorithm in algorithms {
+            for algorithm in algorithms {
                 e.map(2)
                     .str("alg")
                     .i32(algorithm)
@@ -192,8 +150,8 @@ mod tests {
                             65536,
                             i32::MAX,
                         ] {
-                            let mut expected = [0; 527];
-                            let mut actual = [0; 527];
+                            let mut expected = [0; MAX_GET_INFO_BYTES];
+                            let mut actual = [0; MAX_GET_INFO_BYTES];
                             let n = reference(
                                 &mut expected,
                                 flags,
@@ -216,10 +174,10 @@ mod tests {
     }
     #[test]
     fn generated_schema_rejects_every_short_buffer() {
-        let mut expected = [0; 527];
+        let mut expected = [0; MAX_GET_INFO_BYTES];
         let n = reference(&mut expected, 0, false, 63, 0, i32::MIN).unwrap();
         for size in 0..n {
-            let mut guarded = [0xa5; 529];
+            let mut guarded = [0xa5; MAX_GET_INFO_BYTES + 2];
             assert_eq!(
                 encode(&mut guarded[1..1 + size], 0, false, 63, 0, i32::MIN),
                 Err(EncodeError)

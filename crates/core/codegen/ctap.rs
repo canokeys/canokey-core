@@ -1,20 +1,28 @@
 // SPDX-License-Identifier: Apache-2.0
 // Product capabilities; the shared host compiler owns GetInfo wire structure.
 pub fn generate_info(firmware: u32) {
+    use canokey_ctap::credential::Scheme;
     use canokey_ctap::schema::{Algorithm, Boolean, Field, get_info};
-    let restricted = std::env::var_os("CARGO_FEATURE_CTAP_RESTRICT_ALGORITHMS").is_some();
     let nfc = std::env::var_os("CARGO_FEATURE_CTAP_NFC").is_some();
-    let mut algorithms = vec![Algorithm::Fixed(-7), Algorithm::Fixed(-8)];
-    if !restricted {
-        algorithms.push(Algorithm::Fixed(-35));
-        algorithms.push(Algorithm::Fixed(-53));
-        algorithms.extend(
-            canokey_platform_api::mldsa::PARAMETER_SETS
-                .into_iter()
-                .map(|parameter| Algorithm::Fixed(parameter.cose)),
-        );
-        algorithms.push(Algorithm::Configured);
-    }
+    let algorithms: Vec<_> = [
+        Scheme::P256,
+        Scheme::Ed25519,
+        Scheme::P384,
+        Scheme::Ed448,
+        Scheme::MlDsa65,
+        Scheme::MlDsa44,
+        Scheme::MlDsa87,
+        Scheme::Sm2,
+        Scheme::Esp256,
+        Scheme::Esp384,
+        Scheme::Ed25519Explicit,
+    ]
+    .into_iter()
+    .map(|scheme| match scheme {
+        Scheme::Sm2 => Algorithm::Configured,
+        _ => Algorithm::Fixed(scheme.fixed_cose().expect("standard credential scheme")),
+    })
+    .collect();
     let source = get_info(&[
         Field::Versions(&[]),
         Field::Extensions(&[

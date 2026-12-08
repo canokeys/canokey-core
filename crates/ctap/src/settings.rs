@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Provisioned SM2 COSE identifiers; products retain authorization and recovery.
-use crate::platform_api::Sm2Settings;
+use crate::{credential::Scheme, platform_api::Sm2Settings};
 use canokey_platform_api::StorageError;
 
 /// Persistent record: signed curve identifier, then signed algorithm identifier,
@@ -8,8 +8,6 @@ use canokey_platform_api::StorageError;
 /// independent of the variable-length CBOR representation of COSE integers.
 pub const RECORD_BYTES: usize = 8;
 const IDENTIFIER_BYTES: usize = 4;
-const ES256: i32 = -7;
-const EDDSA: i32 = -8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Sm2 {
@@ -35,14 +33,9 @@ impl Sm2 {
             curve: i32::from_be_bytes(wire[..IDENTIFIER_BYTES].try_into().ok()?),
             algorithm: i32::from_be_bytes(wire[IDENTIFIER_BYTES..].try_into().ok()?),
         };
-        // Keep configured SM2 identifiers disjoint from the supported standard
-        // COSE curves and ES256/ES384/EdDSA/ML-DSA algorithm assignments.
+        // SM2 provisioning cannot use supported standard COSE identifiers.
         if matches!(value.curve, 0..=8 | 256..=259)
-            || matches!(
-                value.algorithm,
-                ES256 | EDDSA | -35 | crate::response::encoding::cose::ED448
-            )
-            || canokey_platform_api::mldsa::algorithm_from_cose(value.algorithm).is_some()
+            || Scheme::from_fixed_cose(value.algorithm).is_some()
         {
             return None;
         }

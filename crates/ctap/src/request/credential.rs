@@ -4,7 +4,7 @@ use super::{
     Error, hmac_secret,
     stream::{self, Key},
 };
-use crate::credential::{ID_BYTES, Id};
+use crate::credential::{ID_BYTES, Id, Scheme};
 use schema::{Context, Field, text_field};
 pub(crate) mod schema;
 use canokey_protocol::cbor::Event;
@@ -24,7 +24,7 @@ pub struct Parameters<const ALGORITHMS: usize> {
     pub name_len: usize,
     pub display_len: usize,
     pub list_present: bool,
-    pub algorithm: Option<u8>,
+    pub scheme: Option<Scheme>,
     pub algorithm_count: usize,
     pub list_len: usize,
     pub resident: bool,
@@ -70,7 +70,7 @@ impl<const ALGORITHMS: usize> Parameters<ALGORITHMS> {
             display: [0; crate::resident::USER_DISPLAY_BYTES],
             display_len: 0,
             list_present: false,
-            algorithm: None,
+            scheme: None,
             algorithms: [0; ALGORITHMS],
             algorithm_count: 0,
             list: [0; ID_BYTES * MAX_LIST],

@@ -93,7 +93,7 @@ fn public_key_fragments_preserve_dynamic_cose_identifiers_and_pq_lengths() {
     }
     let mut expected = b"\xa4\x01\x01\x03\x27\x20\x06\x21\x58\x20".to_vec();
     expected.extend_from_slice(&public[..32]);
-    check(&expected, |e| ed25519(e, &public));
+    check(&expected, |e| edwards(e, cose::EDDSA, &public));
     check(b"\xa3\x01\x07\x03\x38\x30\x20\x59\x07\xa0", |e| {
         mldsa_public_header(e, alg::MLDSA65)
     });

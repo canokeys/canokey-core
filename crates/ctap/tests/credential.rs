@@ -121,21 +121,33 @@ fn extension_domains_bind_full_id_and_never_include_sm2_settings() {
 #[test]
 fn scheme_discriminators_and_layout_are_fixed_and_not_native_algorithm_ids() {
     let schemes = [
-        Scheme::P256,
-        Scheme::Ed25519,
-        Scheme::Sm2,
-        Scheme::MlDsa65,
-        Scheme::MlDsa44,
-        Scheme::P384,
-        Scheme::Ed448,
-        Scheme::MlDsa87,
+        (Scheme::P256, Some(-7)),
+        (Scheme::Ed25519, Some(-8)),
+        (Scheme::Sm2, None),
+        (Scheme::MlDsa65, Some(-49)),
+        (Scheme::MlDsa44, Some(-48)),
+        (Scheme::P384, Some(-35)),
+        (Scheme::Ed448, Some(-53)),
+        (Scheme::MlDsa87, Some(-50)),
+        (Scheme::Esp256, Some(-9)),
+        (Scheme::Esp384, Some(-51)),
+        (Scheme::Ed25519Explicit, Some(-19)),
     ];
     for byte in 0x00..=0xff {
         assert_eq!(
             Scheme::decode(byte),
-            schemes.get(usize::from(byte)).copied()
+            schemes.get(usize::from(byte)).map(|&(scheme, _)| scheme)
         );
     }
+    for (scheme, fixed_cose) in schemes {
+        assert_eq!(scheme.fixed_cose(), fixed_cose);
+        if let Some(algorithm) = fixed_cose {
+            assert_eq!(Scheme::from_fixed_cose(algorithm), Some(scheme));
+            assert_eq!(Scheme::from_fixed_cose(algorithm + 256), None);
+            assert_eq!(Scheme::from_fixed_cose(algorithm - 256), None);
+        }
+    }
+    assert_eq!(Scheme::from_fixed_cose(0), None);
     assert_eq!((credential::NONCE_OFFSET, credential::NONCE_BYTES), (2, 16));
     assert_eq!(
         (

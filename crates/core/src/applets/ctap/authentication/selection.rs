@@ -28,9 +28,6 @@ impl<B: crate::platform_api::Backends> selection::Backend for Operation<'_, '_, 
             params.ids().iter().map(|id| Ok::<_, Status>(Some(id))),
             Walk::First,
             |id| {
-                if !credential::permitted_id(id) {
-                    return Ok(None);
-                }
                 let user_slot = if id[1] & resident::RESIDENT != 0 {
                     let Some((index, _)) = resident::find(id, rp, w.input, p)? else {
                         return Ok(None);
@@ -124,7 +121,7 @@ impl<B: crate::platform_api::Backends> selection::Backend for Operation<'_, '_, 
                 p,
             );
         }
-        let algorithm = params.algorithm.ok_or(Status::UnsupportedAlgorithm)?;
+        let scheme = params.scheme.ok_or(Status::UnsupportedAlgorithm)?;
         let mut registration = Registration {
             session,
             params,
@@ -133,7 +130,7 @@ impl<B: crate::platform_api::Backends> selection::Backend for Operation<'_, '_, 
             rp,
             uv,
             min_pin_length: self.min_pin_length,
-            algorithm,
+            scheme,
         };
         let (length, pending) =
             canokey_ctap::registration::prepare(params.resident, &mut registration)?;
@@ -154,7 +151,7 @@ struct Registration<'a, 'p, B: crate::platform_api::Backends> {
     rp: &'a [u8; 32],
     uv: bool,
     min_pin_length: Option<u8>,
-    algorithm: u8,
+    scheme: credential::Scheme,
 }
 impl<B: crate::platform_api::Backends> canokey_ctap::registration::Backend
     for Registration<'_, '_, B>
@@ -170,9 +167,8 @@ impl<B: crate::platform_api::Backends> canokey_ctap::registration::Backend
         let p = &mut *self.platform;
         let w = &mut self.workspace.classic_with(p.memory);
         let session = &mut *self.session;
-        let algorithm = self.algorithm;
         let id = credential::create(
-            algorithm,
+            self.scheme,
             params.protection
                 | if params.third_party_payment {
                     credential::THIRD_PARTY_PAYMENT
@@ -246,7 +242,7 @@ impl<B: crate::platform_api::Backends> canokey_ctap::registration::Backend
         let p = &mut *self.platform;
         let w = &mut self.workspace.classic_with(p.memory);
         let session = &mut *self.session;
-        let algorithm = self.algorithm;
+        let algorithm = credential::native_algorithm(self.scheme);
         let uv = self.uv;
         let min_pin_length = self.min_pin_length;
         respond(

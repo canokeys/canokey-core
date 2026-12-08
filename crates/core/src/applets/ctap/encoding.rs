@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Shared CTAP response schemas. Fixed tokens are encoded on the build host.
-#[cfg(test)]
-use super::resident;
+use super::settings::Sm2;
 use super::wire::cose;
-use super::{credential, settings::Sm2};
+#[cfg(test)]
+use super::{credential, resident};
 use crate::platform_api::alg;
 #[cfg(test)]
 use canokey_ctap::response::encoding::mldsa_public_header;
@@ -33,17 +33,18 @@ pub(super) fn key_agreement(
 pub(super) fn public_key(
     e: &mut Encoder<&mut [u8]>,
     algorithm: u8,
+    cose_algorithm: i32,
     sm2: Sm2,
     public: &[u8],
 ) -> Result<(), EncodeError> {
     if crate::platform_api::mldsa::parameters(algorithm).is_some() {
         e.encoded(shared::mldsa_header(algorithm)?).bytes(public);
     } else if matches!(algorithm, alg::ED25519 | alg::ED448) {
-        return shared::edwards(e, algorithm, public);
+        return shared::edwards(e, cose_algorithm, public);
     } else {
         return shared::ec2(
             e,
-            credential::cose_algorithm(algorithm, sm2),
+            cose_algorithm,
             if algorithm == alg::SM2 {
                 sm2.curve
             } else if algorithm == alg::P384 {
@@ -79,14 +80,20 @@ mod tests {
     #[test]
     fn public_key_schemas_preserve_dynamic_identifiers_and_bounds() {
         let public = [0x5a; 1952];
-        for algorithm in [
-            alg::P256,
-            alg::ED25519,
-            alg::ED448,
-            alg::SM2,
-            alg::MLDSA65,
-            alg::MLDSA44,
+        use credential::Scheme;
+        for (scheme, expected_algorithm) in [
+            (Scheme::P256, -7),
+            (Scheme::Ed25519, -8),
+            (Scheme::Ed448, -53),
+            (Scheme::Sm2, 0),
+            (Scheme::MlDsa65, -49),
+            (Scheme::MlDsa44, -48),
+            (Scheme::P384, -35),
+            (Scheme::Esp256, -9),
+            (Scheme::Esp384, -51),
+            (Scheme::Ed25519Explicit, -19),
         ] {
+            let algorithm = credential::native_algorithm(scheme);
             for value in [
                 i32::MIN,
                 -65537,
@@ -105,20 +112,34 @@ mod tests {
                     algorithm: value,
                 };
                 let n = credential::public_length(algorithm);
+                let mut id = [0; credential::ID_BYTES];
+                id[canokey_ctap::credential::ALGORITHM_OFFSET] = scheme as u8;
+                let cose_algorithm = credential::cose_algorithm(&id, value).unwrap();
                 if matches!(algorithm, alg::ED25519 | alg::ED448) {
                     let mut output = [0; 80];
                     let mut e = Encoder::new(&mut output[..]);
                     assert_eq!(
-                        public_key(&mut e, algorithm, sm2, &public[..n - 1]),
+                        public_key(&mut e, algorithm, cose_algorithm, sm2, &public[..n - 1]),
                         Err(EncodeError)
                     );
                 }
                 let mut expected = [0; 2048];
                 let mut e = Encoder::new(&mut expected[..]);
-                reference_public_key(&mut e, algorithm, sm2, &public[..n]).unwrap();
+                reference_public_key(
+                    &mut e,
+                    algorithm,
+                    if scheme == Scheme::Sm2 {
+                        value
+                    } else {
+                        expected_algorithm
+                    },
+                    sm2,
+                    &public[..n],
+                )
+                .unwrap();
                 let used = 2048 - e.writer().len();
                 check(&expected[..used], |e| {
-                    public_key(e, algorithm, sm2, &public[..n])
+                    public_key(e, algorithm, cose_algorithm, sm2, &public[..n])
                 });
             }
         }
@@ -267,6 +288,7 @@ mod tests {
     fn reference_public_key(
         e: &mut Encoder<&mut [u8]>,
         algorithm: u8,
+        cose_algorithm: i32,
         sm2: Sm2,
         public: &[u8],
     ) -> Result<(), canokey_protocol::cbor::EncodeError> {
@@ -279,23 +301,28 @@ mod tests {
                 .i8(-1)
                 .bytes(public);
         } else if !matches!(algorithm, alg::ED25519 | alg::ED448) {
+            let width = public.len() / 2;
             e.map(5)
                 .u8(1)
                 .u8(2)
                 .u8(3)
-                .i32(credential::cose_algorithm(algorithm, sm2))
+                .i32(cose_algorithm)
                 .i8(-1)
-                .i32(if algorithm == alg::SM2 { sm2.curve } else { 1 })
+                .i32(match algorithm {
+                    alg::SM2 => sm2.curve,
+                    alg::P384 => 2,
+                    _ => 1,
+                })
                 .i8(-2)
-                .bytes(&public[..32])
+                .bytes(&public[..width])
                 .i8(-3)
-                .bytes(&public[32..64]);
+                .bytes(&public[width..]);
         } else {
             e.map(4)
                 .u8(1)
                 .u8(1)
                 .u8(3)
-                .i8(if algorithm == alg::ED448 { -53 } else { -8 })
+                .i32(cose_algorithm)
                 .i8(-1)
                 .u8(if algorithm == alg::ED448 { 7 } else { 6 })
                 .i8(-2)

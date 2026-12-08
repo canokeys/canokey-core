@@ -5,31 +5,40 @@ use canokey_ctap::{
 };
 use canokey_platform_api::StorageError;
 
-mod before {
-    include!("fixtures/settings_dcf88037.rs");
-}
-
 #[test]
-fn codec_matches_fixed_product_snapshot_including_reserved_and_signed_boundaries() {
-    assert_eq!(Sm2::DEFAULT.encode(), before::Sm2::DEFAULT.encode());
-    for curve in (-512..=512).chain([i32::MIN, i32::MAX]) {
-        for algorithm in (-128..=128).chain([i32::MIN, i32::MAX]) {
-            let wire = Sm2 { curve, algorithm }.encode();
-            assert_eq!(wire, before::Sm2 { curve, algorithm }.encode());
-            // ES384 and Ed448 reserve COSE algorithm IDs added since the snapshot.
-            let expected = before::Sm2::decode(&wire)
-                .filter(|value| !matches!(value.algorithm, -35 | -53))
-                .map(|value| (value.curve, value.algorithm));
-            let actual = Sm2::decode(&wire).map(|value| (value.curve, value.algorithm));
-            assert_eq!(actual, expected);
-        }
+fn codec_preserves_signed_big_endian_fields_and_rejects_reserved_ids() {
+    let default_wire = [0x00, 0x00, 0x00, 0x09, 0xff, 0xff, 0xff, 0xca];
+    assert_eq!(Sm2::DEFAULT.encode(), default_wire);
+    assert_eq!(Sm2::decode(&default_wire), Some(Sm2::DEFAULT));
+
+    let custom = Sm2 {
+        curve: i32::MAX,
+        algorithm: i32::MIN,
+    };
+    let custom_wire = [0x7f, 0xff, 0xff, 0xff, 0x80, 0x00, 0x00, 0x00];
+    assert_eq!(custom.encode(), custom_wire);
+    assert_eq!(Sm2::decode(&custom_wire), Some(custom));
+
+    for curve in (0..=8).chain(256..=259) {
+        let value = Sm2 {
+            curve,
+            ..Sm2::DEFAULT
+        };
+        assert_eq!(Sm2::decode(&value.encode()), None);
     }
-    for length in 0..=16 {
-        let bytes = [0xa5; 16];
-        assert_eq!(
-            Sm2::decode(&bytes[..length]).is_some(),
-            before::Sm2::decode(&bytes[..length]).is_some()
-        );
+    for curve in [i32::MIN, -1, 9, 255, 260, i32::MAX] {
+        let value = Sm2 {
+            curve,
+            ..Sm2::DEFAULT
+        };
+        assert_eq!(Sm2::decode(&value.encode()), Some(value));
+    }
+    for algorithm in [-7, -8, -9, -19, -35, -48, -49, -50, -51, -53] {
+        let value = Sm2 {
+            algorithm,
+            ..Sm2::DEFAULT
+        };
+        assert_eq!(Sm2::decode(&value.encode()), None);
     }
 }
 

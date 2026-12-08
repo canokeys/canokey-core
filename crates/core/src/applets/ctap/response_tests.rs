@@ -46,8 +46,8 @@ impl Storage for Certificate {
 #[test]
 fn certificate_progress_never_skips_or_publishes_the_unread_suffix() {
     let mut workspace = SessionWorkspace::new();
-    let workspace = workspace.classic();
-    workspace.output[..4].copy_from_slice(&[0x10, 0x11, 0x90, 0x91]);
+    workspace.classic().output[..4].copy_from_slice(&[0x10, 0x11, 0x90, 0x91]);
+    let memory = canokey_platform_api::default_memory();
     let response = Response::Authentication {
         prefix: 2,
         auth: 0,
@@ -62,8 +62,13 @@ fn certificate_progress_never_skips_or_publishes_the_unread_suffix() {
             for returned in 0..=5 {
                 let mut storage = Certificate { returned, calls: 0 };
                 let mut out = [POISON; 10];
-                let result =
-                    response.read(&workspace, offset, &mut out[1..1 + length], &mut storage);
+                let result = response.read(
+                    &mut workspace,
+                    offset,
+                    &mut out[1..1 + length],
+                    &mut storage,
+                    &memory,
+                );
                 if requested == 0 || returned == requested {
                     assert_eq!(result, Ok(()));
                     assert_eq!(&out[1..1 + length], &ENCODED[offset..offset + length]);
@@ -76,4 +81,56 @@ fn certificate_progress_never_skips_or_publishes_the_unread_suffix() {
             }
         }
     }
+}
+
+#[test]
+fn memory_stream_reads_past_classic_output_and_checks_its_backing() {
+    use crate::runtime::workspace::OUTPUT_BYTES;
+
+    let memory = canokey_platform_api::default_memory();
+    let mut workspace = SessionWorkspace::new();
+    workspace.classic();
+    let mut storage = Certificate {
+        returned: 0,
+        calls: 0,
+    };
+    let tail = [0x12, 0x34];
+    let end = OUTPUT_BYTES + tail.len();
+    workspace.ctap_framing().unwrap()[OUTPUT_BYTES..end].copy_from_slice(&tail);
+    let response = Response::MemoryStream(end);
+    let mut out = [0; 2];
+
+    assert_eq!(
+        response.read(
+            &mut workspace,
+            OUTPUT_BYTES,
+            &mut out,
+            &mut storage,
+            &memory
+        ),
+        Ok(())
+    );
+    assert_eq!(out, tail);
+    assert_eq!(
+        response.read(
+            &mut workspace,
+            OUTPUT_BYTES + 1,
+            &mut out,
+            &mut storage,
+            &memory
+        ),
+        Err(Sw::WRONG_LENGTH)
+    );
+    workspace.ctap_request();
+    assert_eq!(
+        response.read(
+            &mut workspace,
+            OUTPUT_BYTES,
+            &mut out,
+            &mut storage,
+            &memory
+        ),
+        Err(Sw::UNABLE_TO_PROCESS)
+    );
+    assert_eq!(storage.calls, 0);
 }

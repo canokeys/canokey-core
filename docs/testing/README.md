@@ -91,9 +91,9 @@ rustc --edition=2024 crates/platform-api/codegen/abi.rs -o /tmp/canokey-port-abi
 CTAP applet with simulated I/O and native crypto. It covers staged ClientPIN,
 streamed GetInfo, sequencing, timeout, cancellation and INIT resynchronization.
 `ctap-normal` exercises the APDU applet with independent CBOR and signature
-verification, including packed attestation, ML-DSA response streaming and
-credential reuse across full and restricted builds. `ctap-config` checks
-configuration, boot with missing or malformed attestation material, and repair
+verification, including packed attestation and ML-DSA response streaming.
+`ctap-config` checks configuration, credential management across supported
+algorithms, boot with missing or malformed attestation material, and repair
 via ADMIN.
 
 The wire tests in `tests/CMakeLists.txt` replay packet sequences and expected

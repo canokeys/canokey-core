@@ -1,6 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Authenticated credential ID layout and HMAC transcripts; no key storage.
 
+use crate::response::encoding::cose;
+pub use canokey_platform_api::curve448::ED448_BYTES as ED448_PUBLIC_BYTES;
+
+/// Ed25519 public-key width from RFC 8032 section 5.1.5.
+pub const ED25519_PUBLIC_BYTES: usize = 32;
+pub const P256_COORDINATE_BYTES: usize = 32;
+pub const P384_COORDINATE_BYTES: usize = 48;
+
 pub const ALGORITHM_OFFSET: usize = 0;
 pub const POLICY_OFFSET: usize = 1;
 pub const NONCE_OFFSET: usize = 2;
@@ -31,8 +39,50 @@ pub enum Scheme {
     P384 = 0x05,
     Ed448 = 0x06,
     MlDsa87 = 0x07,
+    Esp256 = 0x08,
+    Esp384 = 0x09,
+    Ed25519Explicit = 0x0a,
 }
+// Each supported standard identifier fits one signed byte. SM2's identifier
+// is provisioned separately and may use the entire signed 32-bit range.
+const CONFIGURED_COSE: i8 = 0;
+const COSE_ALGORITHMS: [i8; Scheme::Ed25519Explicit as usize + 1] = {
+    const fn compact_cose(id: i32) -> i8 {
+        assert!(id >= i8::MIN as i32 && id <= i8::MAX as i32 && id != CONFIGURED_COSE as i32);
+        id as i8
+    }
+    let mut ids = [CONFIGURED_COSE; Scheme::Ed25519Explicit as usize + 1];
+    ids[Scheme::P256 as usize] = compact_cose(cose::ES256);
+    ids[Scheme::Ed25519 as usize] = compact_cose(cose::EDDSA);
+    ids[Scheme::MlDsa65 as usize] = compact_cose(cose::MLDSA65);
+    ids[Scheme::MlDsa44 as usize] = compact_cose(cose::MLDSA44);
+    ids[Scheme::P384 as usize] = compact_cose(cose::ES384);
+    ids[Scheme::Ed448 as usize] = compact_cose(cose::ED448);
+    ids[Scheme::MlDsa87 as usize] = compact_cose(cose::MLDSA87);
+    ids[Scheme::Esp256 as usize] = compact_cose(cose::ESP256);
+    ids[Scheme::Esp384 as usize] = compact_cose(cose::ESP384);
+    ids[Scheme::Ed25519Explicit as usize] = compact_cose(cose::ED25519);
+    ids
+};
 impl Scheme {
+    pub const fn fixed_cose(self) -> Option<i32> {
+        let algorithm = COSE_ALGORITHMS[self as usize];
+        if algorithm == CONFIGURED_COSE {
+            None
+        } else {
+            Some(algorithm as i32)
+        }
+    }
+
+    pub fn from_fixed_cose(algorithm: i32) -> Option<Self> {
+        let algorithm = i8::try_from(algorithm).ok()?;
+        if algorithm == CONFIGURED_COSE {
+            return None;
+        }
+        let index = COSE_ALGORITHMS.iter().position(|&id| id == algorithm)?;
+        Self::decode(index as u8)
+    }
+
     pub fn decode(byte: u8) -> Option<Self> {
         match byte {
             0x00 => Some(Self::P256),
@@ -43,6 +93,9 @@ impl Scheme {
             0x05 => Some(Self::P384),
             0x06 => Some(Self::Ed448),
             0x07 => Some(Self::MlDsa87),
+            0x08 => Some(Self::Esp256),
+            0x09 => Some(Self::Esp384),
+            0x0a => Some(Self::Ed25519Explicit),
             _ => None,
         }
     }
@@ -230,11 +283,15 @@ pub fn valid_signing_seed(scheme: Scheme, seed: &[u8]) -> bool {
         0xc5, 0x29, 0x73,
     ];
     let limit: &[u8] = match scheme {
-        Scheme::P384 => &P384_ORDER,
-        Scheme::P256 => &P256_ORDER,
+        Scheme::P384 | Scheme::Esp384 => &P384_ORDER,
+        Scheme::P256 | Scheme::Esp256 => &P256_ORDER,
         Scheme::Sm2 => &SM2_LIMIT,
         Scheme::Ed448 => return seed.len() == canokey_platform_api::curve448::ED448_BYTES,
-        Scheme::Ed25519 | Scheme::MlDsa65 | Scheme::MlDsa44 | Scheme::MlDsa87 => return true,
+        Scheme::Ed25519
+        | Scheme::Ed25519Explicit
+        | Scheme::MlDsa65
+        | Scheme::MlDsa44
+        | Scheme::MlDsa87 => return true,
     };
     seed.len() == limit.len() && seed.iter().any(|byte| *byte != 0x00) && seed < limit
 }

@@ -19,7 +19,6 @@ cfg_aliases = "0.2.1"
 [features]
 # Declares the product NFC capability without installing the CTAP applet.
 ctap-nfc = []
-ctap-restrict-algorithms = ["ctap"]
 dynamic-backend = []
 static-backend = []
 default = []

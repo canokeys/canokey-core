@@ -50,7 +50,6 @@ def main():
         check(f"usb/{enabled}", ("static-backend", "usb-device", *interfaces))
     check("nfcc", ("static-backend", "device-runtime", "nfc", "usb-webusb",
                    "usb-hid", "usb-keyboard", *PROFILES["full"]))
-    check("restricted", ("static-backend", "ctap-restrict-algorithms"))
     # Each interface, fixture and runtime feature alone and with representative
     # applet sets; transports and fixtures carry their own feature gates.
     for feature in ("usb-ccid", "usb-hid", "usb-keyboard", "usb-webusb", "usb-device",

@@ -7,7 +7,7 @@ from fido2 import cbor
 from fido2.ctap2.base import AuthenticatorData
 from fido2.ctap2.pin import PinProtocolV1
 from card_test import Card, connection
-from ctap_fixture import provision, mixed_management, verify_credential
+from ctap_fixture import provision, mixed_management, verify_credential, RFC9864_ALGORITHMS
 
 
 def run(wire):
@@ -31,15 +31,26 @@ def run(wire):
     card.cmd("verify", 0x20, data=b"123456")
     default = bytes.fromhex("00000009ffffffca")
     assert card.cmd("read default", 0x11) == default
-    # Every reserved curve and algorithm from the legacy ADMIN policy.
+    # Provisioning rejects reserved curves and algorithms.
     for curve in [*range(9), 256, 257, 258, 259]:
         invalid = curve.to_bytes(4, "big", signed=True) + default[4:]
         card.cmd("reserved curve", 0x12, data=invalid, status=0x6a80)
         assert card.cmd("unchanged after invalid curve", 0x11) == default
-    for algorithm in [-7, -8, -35, -53, -49, -48, -50]:
+    for algorithm in [-7, -8, -35, -53, -49, -48, -50, *RFC9864_ALGORITHMS]:
         invalid = default[:4] + algorithm.to_bytes(4, "big", signed=True)
         card.cmd("reserved algorithm", 0x12, data=invalid, status=0x6a80)
         assert card.cmd("unchanged after invalid algorithm", 0x11) == default
+    # Persisted settings undergo the same validation as ADMIN writes.
+    for algorithm in RFC9864_ALGORITHMS:
+        invalid = default[:4] + algorithm.to_bytes(4, "big", signed=True)
+        wire.command(f"RECORD {SM2_RECORD} {invalid.hex()}")
+        wire.command("RESET")
+        fido()
+        call(4, status=0x7f)
+        admin()
+        card.cmd("verify", 0x20, data=b"123456")
+        card.cmd("reject reserved stored algorithm", 0x11, status=0x6900)
+        card.cmd("restore SM2 default", 0x12, data=default)
     for curve in [9, 23, 24, 255, 260, -1, -65536, -65537, -(1 << 31), (1 << 31)-1]:
         config = curve.to_bytes(4, "big", signed=True) + default[4:]
         card.cmd("allowed curve", 0x12, data=config)
@@ -61,10 +72,14 @@ def run(wire):
             card.cmd("invalid config size", 0x12, data=bytes(size), status=0x6700)
             assert card.cmd("unchanged after invalid size", 0x11) == config
         fido()
-        assert [a["alg"] for a in call(4)[10]] == [-7, -8, -35, -53, -49, -48, -50, algorithm]
-        mixed_management(call, verify_attestation, int.from_bytes(config[:4], "big", signed=True), algorithm)
+        assert [a["alg"] for a in call(4)[10]] == [-7, -8, -35, -53, -49, -48, -50, algorithm, *RFC9864_ALGORITHMS]
         admin()
         card.cmd("verify", 0x20, data=b"123456")
+    # Exercise mixed credential export with the last signed-boundary configuration.
+    fido()
+    mixed_management(call, verify_attestation, (1 << 31) - 1, -(1 << 31))
+    admin()
+    card.cmd("verify", 0x20, data=b"123456")
     # Certificate provisioning above traverses multiple ISO command fragments;
     # other ADMIN commands must not silently accept the chaining class bit.
     card.raw("version cannot chain", 0x31, cla=0x10, status=0x6e00)
@@ -75,7 +90,7 @@ def run(wire):
     wire.command("RESET")
     fido()
     info = call(4)
-    assert [a["alg"] for a in info[10]] == [-7, -8, -35, -53, -49, -48, -50, -65537]
+    assert [a["alg"] for a in info[10]] == [-7, -8, -35, -53, -49, -48, -50, -65537, *RFC9864_ALGORITHMS]
     request = {1: hashlib.sha256(b"test").digest(), 2: {"id": "example.com"}, 3: {"id": b"user"},
                4: [{"type": "public-key", "alg": -54}]}
     call(1, request, 0x26)
@@ -89,7 +104,7 @@ def run(wire):
     call(7) # Credential reset preserves provisioned SM2 identifiers.
     retired = dict(handle)
     call(2, {1: "example.com", 2: request[1], 3: [retired]}, 0x2e)
-    assert [a["alg"] for a in call(4)[10]] == [-7, -8, -35, -53, -49, -48, -50, -65537]
+    assert [a["alg"] for a in call(4)[10]] == [-7, -8, -35, -53, -49, -48, -50, -65537, *RFC9864_ALGORITHMS]
     # Factory recovery also revokes CTAP credentials, but retains manufacturing material.
     result = call(1, request)
     verify_attestation(result, request[1])
@@ -101,7 +116,7 @@ def run(wire):
     card.cmd("factory reset", 0x50, data=b"RESET")
     fido()
     call(2, {1: "example.com", 2: request[1], 3: [handle]}, 0x2e)
-    assert [a["alg"] for a in call(4)[10]] == [-7, -8, -35, -53, -49, -48, -50, -65537]
+    assert [a["alg"] for a in call(4)[10]] == [-7, -8, -35, -53, -49, -48, -50, -65537, *RFC9864_ALGORITHMS]
     verify_attestation(call(1, request), request[1])
     wire.command(f"FAIL_READ {KEY_RECORD}")
     call(1, request, 0x7f)
@@ -171,6 +186,7 @@ BOOT_CASES = (
     "missing-key", "short-key", "empty-cert", "missing-cert", "malformed-cert", "key-io",
     "missing-sm2", "short-sm2", "invalid-sm2", "sm2-io",
     "unprovisioned-es256", "unprovisioned-ed25519",
+    "unprovisioned-esp256", "unprovisioned-esp384", "unprovisioned-ed25519-explicit",
 )
 
 
@@ -180,7 +196,10 @@ def boot_preserves(wire, damage):
     custom = bytes.fromhex("800000007fffffff")
     client_hash = hashlib.sha256(b"boot preservation").digest()
     unprovisioned = damage.startswith("unprovisioned-")
-    algorithm = -8 if damage == "unprovisioned-ed25519" else -7
+    algorithm = {
+        "unprovisioned-ed25519": -8, "unprovisioned-esp256": -9,
+        "unprovisioned-esp384": -51, "unprovisioned-ed25519-explicit": -19,
+    }.get(damage, -7)
     def admin():
         card.cmd("admin", 0xa4, 4, data=bytes.fromhex("f000000000"))
     def fido():
@@ -213,8 +232,8 @@ def boot_preserves(wire, damage):
     made = call(1, registration)
     credential = AuthenticatorData(made[2]).credential_data
     if unprovisioned:
-        assert set(made[3]) == {"alg", "sig"}
-        credential.public_key.verify(made[2] + client_hash, made[3]["sig"])
+        assert set(made[3]) == {"alg", "sig"} and made[3]["alg"] == algorithm
+        verify_credential(credential.public_key, made[2] + client_hash, made[3]["sig"])
         saved_certificate = None
     else:
         verify_attestation(made, client_hash)
@@ -279,15 +298,15 @@ def boot_preserves(wire, damage):
         fido()
     assert call(4)[4]["clientPin"] is True
     expected_sm2 = -54 if damage == "missing-sm2" or unprovisioned else 2147483647
-    assert call(4)[10][-1]["alg"] == expected_sm2
+    assert call(4)[10][-4]["alg"] == expected_sm2
     signed = call(2, assertion)
-    credential.public_key.verify(signed[2] + client_hash, signed[3])
+    verify_credential(credential.public_key, signed[2] + client_hash, signed[3])
     counter = AuthenticatorData(signed[2]).counter
     assert counter > AuthenticatorData(made[2]).counter
     # Discover the resident credential as well as opening its explicit handle.
     discovered = call(2, {1: "boot.example", 2: client_hash})
     assert discovered[1] == descriptor
-    credential.public_key.verify(discovered[2] + client_hash, discovered[3])
+    verify_credential(credential.public_key, discovered[2] + client_hash, discovered[3])
     assert AuthenticatorData(discovered[2]).counter > counter
     assert call(12, {1: len(blob), 3: 0})[1] == blob
     public, secret = protocol.encapsulate(call(6, {1: 1, 2: 2})[1])
@@ -300,8 +319,9 @@ def boot_preserves(wire, damage):
     if damage in ("missing-cert", "empty-cert") or unprovisioned:
         fresh = call(1, registration | {7: {"rk": False}})
         assert set(fresh[3]) == {"alg", "sig"}
-        AuthenticatorData(fresh[2]).credential_data.public_key.verify(
-            fresh[2] + client_hash, fresh[3]["sig"])
+        assert fresh[3]["alg"] == algorithm
+        verify_credential(AuthenticatorData(fresh[2]).credential_data.public_key,
+                          fresh[2] + client_hash, fresh[3]["sig"])
     # Repair through the public ADMIN path, which streams the certificate.
     admin()
     card.cmd("verify to restore manufacturing material", 0x20, data=b"123456")
@@ -316,7 +336,7 @@ def boot_preserves(wire, damage):
     assert snapshot() == before
     fido()
     signed = call(2, assertion)
-    credential.public_key.verify(signed[2] + client_hash, signed[3])
+    verify_credential(credential.public_key, signed[2] + client_hash, signed[3])
     assert AuthenticatorData(signed[2]).counter > counter
     verify_attestation(call(1, registration | {7: {"rk": False}}), client_hash)
     print(f"CTAP boot preservation {damage}: {len(card.checks)} checks passed")

@@ -2,6 +2,13 @@
 // CTAP response tokens are compiled on the host; runtime uses only fixed bytes.
 use minicbor::{Encoder, encode::Error};
 use std::{convert::Infallible, fmt::Write};
+#[path = "src/response/cose.rs"]
+#[allow(
+    dead_code,
+    reason = "the host encoder uses only a subset of the COSE identifiers"
+)]
+mod cose;
+
 type E = Encoder<Vec<u8>>;
 type R = Result<(), Error<Infallible>>;
 fn fragment(out: &mut String, name: &str, encode: impl FnOnce(&mut E) -> R) {
@@ -30,7 +37,7 @@ fn main() {
         Ok(())
     });
     fragment(&mut out, "ATTESTATION", |e| {
-        e.map(3)?.str("alg")?.i8(-7)?.str("sig")?;
+        e.map(3)?.str("alg")?.i32(cose::ES256)?.str("sig")?;
         Ok(())
     });
     fragment(&mut out, "CERTIFICATE", |e| {
@@ -55,29 +62,41 @@ fn main() {
             Ok(())
         });
     }
-    for (name, kind, algorithm) in [
-        ("COSE_ED25519", 1, -8),
-        ("COSE_ED448", 1, -53),
-        ("COSE_MLDSA65", 7, canokey_platform_api::mldsa::DSA65.cose),
-        ("COSE_MLDSA44", 7, canokey_platform_api::mldsa::DSA44.cose),
-        ("COSE_MLDSA87", 7, canokey_platform_api::mldsa::DSA87.cose),
+    for (name, algorithm, curve) in [
+        ("COSE_EDDSA", cose::EDDSA, cose::ED25519_CURVE),
+        ("COSE_ED25519", cose::ED25519, cose::ED25519_CURVE),
+        ("COSE_ED448", cose::ED448, cose::ED448_CURVE),
     ] {
         fragment(&mut out, name, |e| {
-            e.map(if kind == 7 { 3 } else { 4 })?
-                .u8(1)?
-                .u8(kind)?
-                .u8(3)?
+            e.map(4)?
+                .u8(cose::KTY)?
+                .u8(cose::OKP)?
+                .u8(cose::ALG)?
                 .i32(algorithm)?
-                .i8(-1)?;
-            // AKP carries the public key directly at -1, without an OKP curve.
-            if kind != 7 {
-                e.u8(if algorithm == -53 { 7 } else { 6 })?.i8(-2)?;
-            }
+                .i8(cose::CRV)?
+                .u8(curve)?
+                .i8(cose::X)?;
+            Ok(())
+        });
+    }
+    for (name, algorithm) in [
+        ("COSE_MLDSA65", cose::MLDSA65),
+        ("COSE_MLDSA44", cose::MLDSA44),
+        ("COSE_MLDSA87", cose::MLDSA87),
+    ] {
+        fragment(&mut out, name, |e| {
+            // AKP carries the public key directly at -1.
+            e.map(3)?
+                .u8(cose::KTY)?
+                .u8(cose::AKP)?
+                .u8(cose::ALG)?
+                .i32(algorithm)?
+                .i8(cose::CRV)?;
             Ok(())
         });
     }
     fragment(&mut out, "COSE_EC2", |e| {
-        e.map(5)?.u8(1)?.u8(2)?.u8(3)?;
+        e.map(5)?.u8(cose::KTY)?.u8(cose::EC2)?.u8(cose::ALG)?;
         Ok(())
     });
     let path = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());

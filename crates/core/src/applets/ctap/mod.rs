@@ -110,12 +110,19 @@ impl Response {
     }
     pub fn read(
         &self,
-        workspace: &crate::runtime::workspace::Workspace,
+        backing: &mut crate::runtime::workspace::SessionWorkspace,
         offset: usize,
         out: &mut [u8],
         storage: &mut (impl crate::platform_api::Storage + ?Sized),
+        memory: &(impl crate::platform_api::Memory + ?Sized),
     ) -> Result<(), canokey_protocol::response::StatusWord> {
         use canokey_protocol::response::StatusWord as Sw;
+        if let Self::MemoryStream(n) = *self {
+            let bytes = backing.ctap_framing().ok_or(Sw::UNABLE_TO_PROCESS)?;
+            let bytes = bytes.get(..n).ok_or(Sw::WRONG_LENGTH)?;
+            return crate::applets::read_response_chunk(bytes, n, offset, out);
+        }
+        let workspace = backing.classic_with(memory);
         if let Self::Authentication {
             prefix,
             auth,
@@ -186,8 +193,9 @@ impl Response {
                 &status[..]
             }
             Self::Constant(bytes) => bytes,
-            Self::Prepared(n) | Self::MemoryStream(n) => &workspace.output[..*n],
-            Self::Blob { .. }
+            Self::Prepared(n) => &workspace.output[..*n],
+            Self::MemoryStream(_)
+            | Self::Blob { .. }
             | Self::Authentication { .. }
             | Self::Pending(_)
             | Self::Stream(_) => unreachable!(),
@@ -284,33 +292,12 @@ impl Session {
             Ok(Command::NextAssertion) => self.credential(None, workspace, p),
             Ok(Command::Reset) => self.reset_data(&mut classic, p),
             Ok(Command::Selection) => self.selection(&mut classic, p),
-            Ok(Command::GetInfo) => self.info(&mut classic, p),
+            Ok(Command::GetInfo) => self.info(workspace, p),
             Ok(Command::GetPinRetries) => self.retries(&mut classic, p),
             Ok(Command::Credential(params)) => {
-                params.algorithm =
-                    params.algorithms[..params.algorithm_count]
-                        .iter()
-                        .find_map(|id| match *id {
-                            wire::cose::ES256 => Some(crate::platform_api::alg::P256),
-                            wire::cose::ES384
-                                if credential::permitted(crate::platform_api::alg::P384) =>
-                            {
-                                Some(crate::platform_api::alg::P384)
-                            }
-                            wire::cose::ED448
-                                if credential::permitted(crate::platform_api::alg::ED448) =>
-                            {
-                                Some(crate::platform_api::alg::ED448)
-                            }
-                            wire::cose::EDDSA => Some(crate::platform_api::alg::ED25519),
-                            n if n == self.sm2.algorithm
-                                && credential::permitted(crate::platform_api::alg::SM2) =>
-                            {
-                                Some(crate::platform_api::alg::SM2)
-                            }
-                            n => crate::platform_api::mldsa::algorithm_from_cose(n)
-                                .filter(|&a| credential::permitted(a)),
-                        });
+                params.scheme = params.algorithms[..params.algorithm_count]
+                    .iter()
+                    .find_map(|&id| credential::scheme_for_cose(id, self.sm2.algorithm));
                 self.credential(Some(params), workspace, p)
             }
             Ok(Command::LargeBlob(params)) => self.large_blob(params, &mut classic, p),
@@ -407,14 +394,17 @@ impl Session {
     #[inline(never)]
     fn info(
         &mut self,
-        w: &mut crate::runtime::workspace::Workspace,
+        workspace: &mut crate::runtime::workspace::SessionWorkspace,
         p: &mut crate::platform_api::Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<usize, Status> {
         let policy = pin::policy(p)?;
-        w.output[0] = 0;
+        let w = workspace.classic_with(p.memory);
         let used = resident::count(&mut w.key.bytes, w.input, p)?;
+        // The full CTAP framing buffer also backs longer GetInfo replies.
+        let output = workspace.ctap_framing().ok_or(Status::Other)?;
+        output[0] = 0;
         let n = info::encode(
-            &mut w.output[1..],
+            &mut output[1..],
             policy.flags,
             policy.pin_length != 0,
             policy.minimum,

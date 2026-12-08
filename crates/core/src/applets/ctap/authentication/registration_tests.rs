@@ -364,17 +364,6 @@ fn actual_registration_stages_before_signing_and_publishes_only_after_complete_c
                 }
                 applet.complete(&mut workspace, &mut platform);
                 let response = &applet.response;
-                if cfg!(feature = "ctap-restrict-algorithms") && algorithm != -7 {
-                    assert!(matches!(
-                        response,
-                        super::super::Response::Error(Status::UnsupportedAlgorithm)
-                    ));
-                    assert!(trace.borrow().is_empty());
-                    assert_eq!(disk.group, old);
-                    assert!(disk.stage.is_empty());
-                    assert!(applet.session.auth_response.is_none());
-                    continue;
-                }
                 if fault == Fault::None {
                     assert!(!matches!(response, super::super::Response::Error(_)));
                     if let Some(mut stream) = workspace.ctap_stream() {
@@ -455,10 +444,6 @@ fn abandoning_deferred_registration_discards_staging_and_seed_once() {
             &mut workspace,
             &mut platform,
         );
-        if cfg!(feature = "ctap-restrict-algorithms") && algorithm != -7 {
-            assert!(trace.borrow().is_empty());
-            continue;
-        }
         assert!(!matches!(applet.response, super::super::Response::Error(_)));
         assert!(applet.session.pending_registration.is_resident());
         assert!(

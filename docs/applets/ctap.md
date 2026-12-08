@@ -62,9 +62,14 @@ through its platform profile.
   cached authorization but does not restore retry counters. Future CTAP records
   must join this reset path when their owning commands are added.
 
-- makeCredential/getAssertion/getNextAssertion support ES256, Ed25519, ES384,
-  Ed448, ML-DSA-65, ML-DSA-44, ML-DSA-87 and SM2. ML-DSA registration requires
-  provisioned P-256 packed attestation.
+- makeCredential/getAssertion/getNextAssertion support ES256 (-7) and ESP256
+  (-9) for P-256, ES384 (-35) and ESP384 (-51) for P-384, and EdDSA (-8) and
+  Ed25519 (-19) for Ed25519. Ed448 (-53), ML-DSA-65, ML-DSA-44, ML-DSA-87
+  and SM2 are also available. GetInfo advertises both identifiers for each
+  supported pair. Registration selects the first supported entry in the
+  client's list and uses its identifier in the credential public key and
+  packed self-attestation. ML-DSA registration requires provisioned P-256
+  packed attestation.
   Discoverable credentials, exclusion, credProtect, minPinLength (RP allowlist),
   credBlob (32 bytes), largeBlobKey, hmac-secret/hmac-secret-mc (protocols 1/2),
   and thirdPartyPayment are implemented.
@@ -72,7 +77,8 @@ through its platform profile.
   enumeration, deletion and user-information updates with CM token permission.
 - largeBlobs (`0c`) supports a 4096-byte serialized array and 1232-byte fragments.
 
-Admin configures SM2 COSE identifiers, excluding reserved algorithm IDs.
+Admin configures SM2 COSE identifiers. SM2 settings reserve standard COSE
+identifiers supported by the applet, including -9, -51 and -19.
 Idle/late bounded CANCEL is silent. During fragmented RX, same-channel CANCEL
 is an unexpected initial report and returns HID sequence error; a foreign
 CANCEL returns busy without altering RX. While a command executes, matching
@@ -81,14 +87,17 @@ zero-length CANCEL uses the transport progress path and returns CTAP `2d`.
 ## Credentials and large blobs
 
 Record `4e` holds a 32-byte random master; `4f` holds the four-byte big-endian
-signature counter. A 34-byte credential ID contains algorithm, policy flags,
-16-byte nonce and 16-byte authentication tag. HMAC domains separate handle tags,
+signature counter. A 34-byte credential ID contains the credential scheme,
+policy flags, a 16-byte nonce and a 16-byte authentication tag. The scheme
+distinguishes both COSE identifiers in each pair, including when credential
+management exports the public key. HMAC domains separate handle tags,
 private keys and largeBlob keys; all bind the RP hash. Nonresident credentials
 use no per-credential Flash. Counters commit before signatures are published.
 
 For allowList and excludeList selection, every handle must authenticate its tag.
-P-256 and SM2 also require a valid private scalar. Ed25519 and ML-DSA accept
-every 32-byte seed, so selection can defer seed derivation until signing.
+P-256, P-384 and SM2 also require a valid private scalar. Ed25519, Ed448 and
+ML-DSA accept every seed of their respective widths, so selection can defer
+seed derivation until signing.
 
 Ed448 uses COSE algorithm -53 and an OKP key with curve 7 and a 57-byte
 public value. Handle scheme `0x06` derives the seed from the first 57 bytes
@@ -619,17 +628,6 @@ ML-DSA credentials require a nonempty certificate; their stricter material admis
 is independent of ordinary self-attestation. The configuration fixture verifies
 ES256/ES384/Ed25519 self signatures, strict ML-DSA rejection, deferred key-read faults
 and recovery through authorized ADMIN provisioning.
-
-## Optional credential algorithm restriction
-
-The standalone Core host's `CTAP_RESTRICT_ALGORITHMS=ON` CMake option enables
-the `ctap-restrict-algorithms` Cargo feature. GetInfo
-advertises only ES256/Ed25519; makeCredential chooses the first permitted RP
-algorithm or returns UnsupportedAlgorithm (26). Allow/exclude lists and
-discoverable assertions ignore credentials outside the two enabled algorithms.
-Authentication with only those credentials returns NoCredentials (`0x2E`).
-Credential management still lists their original public keys and can delete
-them. CIU product presets use the full algorithm set.
 
 ## Reader logical power and device reset
 

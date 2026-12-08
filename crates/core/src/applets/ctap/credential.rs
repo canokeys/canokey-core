@@ -7,8 +7,10 @@ use super::{
 use crate::platform_api::{KeyMaterial, Platform, Record, StorageError, alg};
 use canokey_platform_api::{Crypto as _, Memory as _, Storage as _};
 
-use canokey_ctap::credential::{self as shared, ExtensionDomain, HandleDomain, Scheme};
-pub(super) use canokey_ctap::credential::{CRED_PROTECT_MASK, ID_BYTES, Id, THIRD_PARTY_PAYMENT};
+use canokey_ctap::credential::{self as shared, ExtensionDomain, HandleDomain};
+pub(super) use canokey_ctap::credential::{
+    CRED_PROTECT_MASK, ID_BYTES, Id, Scheme, THIRD_PARTY_PAYMENT,
+};
 
 // The native primitive accepts contiguous input. Lend the original bounded
 // transcript buffer; no root/key or transcript borrow survives a MAC call.
@@ -56,11 +58,11 @@ fn master(
     Ok(key)
 }
 
-fn native_algorithm(scheme: Scheme) -> u8 {
+pub(super) fn native_algorithm(scheme: Scheme) -> u8 {
     match scheme {
-        Scheme::P256 => alg::P256,
-        Scheme::P384 => alg::P384,
-        Scheme::Ed25519 => alg::ED25519,
+        Scheme::P256 | Scheme::Esp256 => alg::P256,
+        Scheme::P384 | Scheme::Esp384 => alg::P384,
+        Scheme::Ed25519 | Scheme::Ed25519Explicit => alg::ED25519,
         Scheme::Ed448 => alg::ED448,
         Scheme::Sm2 => alg::SM2,
         Scheme::MlDsa65 => alg::MLDSA65,
@@ -68,10 +70,8 @@ fn native_algorithm(scheme: Scheme) -> u8 {
         Scheme::MlDsa87 => alg::MLDSA87,
     }
 }
-pub(super) fn algorithm(id: &Id) -> Result<u8, Status> {
-    Scheme::decode(id[shared::ALGORITHM_OFFSET])
-        .map(native_algorithm)
-        .ok_or(Status::NoCredentials)
+fn scheme(id: &Id) -> Result<Scheme, Status> {
+    Scheme::decode(id[shared::ALGORITHM_OFFSET]).ok_or(Status::NoCredentials)
 }
 
 fn derive(
@@ -101,7 +101,7 @@ fn derive(
 }
 
 fn seed_length(scheme: Scheme) -> usize {
-    if scheme == Scheme::P384 {
+    if matches!(scheme, Scheme::P384 | Scheme::Esp384) {
         shared::P384_SCALAR_BYTES
     } else if scheme == Scheme::Ed448 {
         canokey_platform_api::curve448::ED448_BYTES
@@ -145,7 +145,7 @@ fn derive_seed(
 }
 
 pub(super) fn create(
-    algorithm: u8,
+    scheme: Scheme,
     flags: u8,
     sm2: super::settings::Sm2,
     rp: &[u8; 32],
@@ -153,31 +153,18 @@ pub(super) fn create(
     p: &mut Platform<'_, impl crate::platform_api::Backends>,
 ) -> Result<Id, Status> {
     let mut master = master(true, p)?;
-    let result = (|| {
-        let scheme = match algorithm {
-            alg::P256 => Scheme::P256,
-            alg::P384 => Scheme::P384,
-            alg::ED25519 => Scheme::Ed25519,
-            alg::ED448 => Scheme::Ed448,
-            alg::SM2 => Scheme::Sm2,
-            alg::MLDSA65 => Scheme::MlDsa65,
-            alg::MLDSA44 => Scheme::MlDsa44,
-            alg::MLDSA87 => Scheme::MlDsa87,
-            _ => return Err(Status::UnsupportedAlgorithm),
-        };
-        shared::create(
+    let result = shared::create(
+        scheme,
+        flags,
+        &mut CreateCredential {
+            master: &master,
+            rp,
+            sm2,
             scheme,
-            flags,
-            &mut CreateCredential {
-                master: &master,
-                rp,
-                sm2,
-                scheme,
-                key,
-                platform: p,
-            },
-        )
-    })();
+            key,
+            platform: p,
+        },
+    );
     p.memory.wipe(&mut master);
     result
 }
@@ -278,6 +265,7 @@ impl<B: crate::platform_api::Backends> shared::Opening for OpenCredential<'_, '_
                 self.scheme,
                 Scheme::Ed448
                     | Scheme::Ed25519
+                    | Scheme::Ed25519Explicit
                     | Scheme::MlDsa44
                     | Scheme::MlDsa65
                     | Scheme::MlDsa87
@@ -320,7 +308,7 @@ fn open_handle(
     p: &mut Platform<'_, impl crate::platform_api::Backends>,
 ) -> Result<u8, Status> {
     let result = (|| {
-        let scheme = Scheme::decode(id[shared::ALGORITHM_OFFSET]).ok_or(Status::NoCredentials)?;
+        let scheme = scheme(id)?;
         let mut master = master(false, p)?;
         let result = shared::open(
             id,
@@ -401,47 +389,27 @@ pub(super) fn large_blob_key(
     extension_key(ExtensionDomain::LargeBlobKey, id, rp, out, p)
 }
 
-// Keep credential decoding available to management even when authentication is restricted.
-pub(super) fn permitted(algorithm: u8) -> bool {
-    !cfg!(feature = "ctap-restrict-algorithms") || matches!(algorithm, alg::P256 | alg::ED25519)
-}
-pub(super) fn permitted_id(id: &Id) -> bool {
-    !cfg!(feature = "ctap-restrict-algorithms") || algorithm(id).is_ok_and(permitted)
+pub(super) fn scheme_for_cose(algorithm: i32, sm2_algorithm: i32) -> Option<Scheme> {
+    Scheme::from_fixed_cose(algorithm)
+        .or_else(|| (algorithm == sm2_algorithm).then_some(Scheme::Sm2))
 }
 
-/// Classic packed self-attestation cannot name a streamed PQ signing algorithm.
-#[inline(always)]
-pub(super) fn classic_cose_algorithm(algorithm: u8, sm2: super::settings::Sm2) -> i32 {
-    match algorithm {
-        alg::ED25519 => super::wire::cose::EDDSA,
-        alg::ED448 => super::wire::cose::ED448,
-        alg::P384 => super::wire::cose::ES384,
-        alg::SM2 => sm2.algorithm,
-        _ => super::wire::cose::ES256,
-    }
+pub(super) fn cose_algorithm(id: &Id, sm2_algorithm: i32) -> Result<i32, Status> {
+    Ok(scheme(id)?.fixed_cose().unwrap_or(sm2_algorithm))
 }
-pub(super) fn cose_algorithm(algorithm: u8, sm2: super::settings::Sm2) -> i32 {
-    match algorithm {
-        alg::MLDSA65 => super::wire::cose::MLDSA65,
-        alg::MLDSA44 => super::wire::cose::MLDSA44,
-        alg::MLDSA87 => super::wire::cose::MLDSA87,
-        _ => classic_cose_algorithm(algorithm, sm2),
-    }
-}
-// Native classic public output is compressed Ed25519 (32 bytes), or the two
-// 32-byte affine coordinates of P-256/SM2 without a SEC1 point prefix.
-const ED25519_PUBLIC_BYTES: usize = 32;
-const EC2_PUBLIC_BYTES: usize = 64;
-const P384_PUBLIC_BYTES: usize = 2 * shared::P384_SCALAR_BYTES;
+
+// Native EC2 public output is the raw X || Y pair without a SEC1 point prefix.
+const P256_PUBLIC_BYTES: usize = 2 * shared::P256_COORDINATE_BYTES;
+const P384_PUBLIC_BYTES: usize = 2 * shared::P384_COORDINATE_BYTES;
 /// AuthData construction dispatches streamed public keys before this capability.
 /// Keep their large lengths out of the contiguous public-output check.
 #[inline(always)]
 pub(super) fn classic_public_length(algorithm: u8) -> usize {
     match algorithm {
-        alg::ED25519 => ED25519_PUBLIC_BYTES,
-        alg::ED448 => canokey_platform_api::curve448::ED448_BYTES,
+        alg::ED25519 => shared::ED25519_PUBLIC_BYTES,
+        alg::ED448 => shared::ED448_PUBLIC_BYTES,
         alg::P384 => P384_PUBLIC_BYTES,
-        _ => EC2_PUBLIC_BYTES,
+        _ => P256_PUBLIC_BYTES,
     }
 }
 

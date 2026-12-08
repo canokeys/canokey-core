@@ -431,6 +431,7 @@ impl<B: crate::platform_api::Backends> canokey_ctap::management::Backend
                     self.session.auth_response = Some(super::Response::Pending(plan));
                     return Ok(Some(length + credential::public_length(algorithm)));
                 }
+                let cose_algorithm = credential::cose_algorithm(id, self.session.sm2.algorithm)?;
                 w.output[0] = 0;
                 let mut e = Encoder::new(&mut w.output[1..]);
                 let result = (|| {
@@ -440,6 +441,7 @@ impl<B: crate::platform_api::Backends> canokey_ctap::management::Backend
                         super::encoding::public_key(
                             &mut e,
                             algorithm,
+                            cose_algorithm,
                             self.session.sm2,
                             &w.key.bytes[PUBLIC_KEY_OFFSET..PUBLIC_KEY_OFFSET + public_len],
                         )?;
@@ -452,8 +454,7 @@ impl<B: crate::platform_api::Backends> canokey_ctap::management::Backend
                             .then_some(&w.key.bytes[LARGE_BLOB_KEY_OFFSET..LARGE_BLOB_KEY_END]),
                     )?;
                     if public_len == 0 {
-                        e.u8(cm::VENDOR_ALGORITHM)
-                            .i32(credential::cose_algorithm(algorithm, self.session.sm2));
+                        e.u8(cm::VENDOR_ALGORITHM).i32(cose_algorithm);
                     }
                     e.finish()
                 })();

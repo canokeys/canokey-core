@@ -2,7 +2,7 @@
 # Host tools remain available when only regression execution is disabled.
 find_package(OpenSSL REQUIRED)
 if(CANOKEY_APDU_REPLAY)
-  add_rust_card(apdu-replay FALSE apdu-replay)
+  add_rust_card(apdu-replay apdu-replay)
   if(BUILD_TESTING)
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
     add_test(NAME apdu-replay COMMAND "${Python3_EXECUTABLE}"
@@ -15,10 +15,6 @@ endif()
 if(CANOKEY_VIRTUAL_CARD)
   find_program(CARGO cargo REQUIRED)
   find_package(Threads REQUIRED)
-  set(HOST_FEATURE_ARGS "")
-  if(CTAP_RESTRICT_ALGORITHMS)
-    list(APPEND HOST_FEATURE_ARGS --features ctap-restrict-algorithms)
-  endif()
   # Same native crypto facade as firmware; no C applet, dispatcher or USB stack.
   add_library(virtual-card-crypto-backend STATIC
     ${CANOKEY_ROOT}/crates/crypto-backend/c/key_crypto.c
@@ -49,7 +45,7 @@ if(CANOKEY_VIRTUAL_CARD)
       ${CARGO} +${CANOKEY_RUST_TOOLCHAIN} rustc
       --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/Cargo.toml
       --target-dir ${CMAKE_CURRENT_BINARY_DIR}/cargo-udp --profile host-test
-      --features udp-binary ${HOST_FEATURE_ARGS} --bin fido-hid-over-udp
+      --features udp-binary --bin fido-hid-over-udp
       -- -C "linker=${CMAKE_C_COMPILER}" -C default-linker-libraries=yes
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different
       "${CMAKE_CURRENT_BINARY_DIR}/cargo-udp/host-test/fido-hid-over-udp" "${HOST_UDP_IMAGE}"
@@ -74,7 +70,7 @@ if(CANOKEY_VIRTUAL_CARD)
       ${CARGO} +${CANOKEY_RUST_TOOLCHAIN} rustc
       --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/Cargo.toml
       --target-dir ${CMAKE_CURRENT_BINARY_DIR}/cargo-pcsc --profile host-test
-      --features pcsc-plugin ${HOST_FEATURE_ARGS} --lib --crate-type cdylib
+      --features pcsc-plugin --lib --crate-type cdylib
       -- -C "linker=${CMAKE_C_COMPILER}" -C default-linker-libraries=yes
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different
       "${CMAKE_CURRENT_BINARY_DIR}/cargo-pcsc/host-test/${CMAKE_SHARED_LIBRARY_PREFIX}canokey_virtual_card${CMAKE_SHARED_LIBRARY_SUFFIX}" "${HOST_PCSC_IMAGE}"
@@ -92,7 +88,7 @@ if(CANOKEY_VIRTUAL_CARD)
         ${CARGO} +${CANOKEY_RUST_TOOLCHAIN} rustc
         --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/Cargo.toml
         --target-dir ${CMAKE_CURRENT_BINARY_DIR}/cargo-regressions --profile host-test
-        --features regression-binary ${HOST_FEATURE_ARGS} --bin host-regressions
+        --features regression-binary --bin host-regressions
         -- -C "linker=${CMAKE_C_COMPILER}" -C default-linker-libraries=yes
       COMMAND "${CMAKE_COMMAND}" -E copy_if_different
         "${CMAKE_CURRENT_BINARY_DIR}/cargo-regressions/host-test/host-regressions" "${HOST_REGRESSION_IMAGE}"
@@ -178,7 +174,7 @@ if(CANOKEY_FUZZING)
   find_package(Threads REQUIRED)
   # libFuzzer coverage instrumentation for the Rust side; the C side gets
   # -fsanitize=fuzzer-no-link from the top-level CANOKEY_FUZZING block.
-  add_rust_card(apdu-fuzzer FALSE apdu-fuzzer ""
+  add_rust_card(apdu-fuzzer apdu-fuzzer ""
     "-Cpasses=sancov-module -Cllvm-args=-sanitizer-coverage-level=4 -Cllvm-args=-sanitizer-coverage-inline-8bit-counters -Cllvm-args=-sanitizer-coverage-pc-table -Cllvm-args=-sanitizer-coverage-trace-compares -Cdebug-assertions=on -Cforce-frame-pointers=yes -Zsanitizer=address")
   if(BUILD_TESTING)
     find_package(Python3 REQUIRED COMPONENTS Interpreter)

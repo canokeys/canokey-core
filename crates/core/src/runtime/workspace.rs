@@ -233,6 +233,16 @@ impl SessionWorkspace {
         }
     }
     #[cfg(feature = "ctap")]
+    pub(crate) fn ctap_framing(&mut self) -> Option<&mut [u8]> {
+        match self {
+            Self::Working(Working {
+                primitive: Primitive::Classic(_),
+                framing,
+            }) => Some(&mut framing.bytes),
+            _ => None,
+        }
+    }
+    #[cfg(feature = "ctap")]
     pub(crate) fn ctap_stream(&mut self) -> Option<crate::applets::ctap::pq::Stream<'_>> {
         if let Self::Working(Working {
             primitive: Primitive::Ctap(crypto),

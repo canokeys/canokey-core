@@ -10,20 +10,8 @@ pub fn public_key_text() -> &'static [u8] {
     &PUBLIC_KEY_TYPE[PUBLIC_KEY_TYPE.len() - 10..]
 }
 
-pub mod cose {
-    pub const ES256: i32 = -7;
-    pub const ES384: i32 = -35;
-    pub const ED448: i32 = -53;
-    pub const EDDSA: i32 = -8;
-    pub const MLDSA65: i32 = canokey_platform_api::mldsa::DSA65.cose;
-    pub const MLDSA44: i32 = canokey_platform_api::mldsa::DSA44.cose;
-    pub const MLDSA87: i32 = canokey_platform_api::mldsa::DSA87.cose;
-    pub const CRV: i8 = -1;
-    pub const X: i8 = -2;
-    pub const Y: i8 = -3;
-    pub const P256: i8 = 1;
-    pub const P384: i8 = 2;
-}
+#[path = "cose.rs"]
+pub mod cose;
 // CTAP 2.1 credential-management response labels; byte keys in canonical order.
 pub mod management {
     pub const USER: u8 = 0x06;
@@ -131,9 +119,13 @@ pub fn ec2(
     curve: i32,
     public: &[u8],
 ) -> Result<(), EncodeError> {
+    use crate::credential::{P256_COORDINATE_BYTES, P384_COORDINATE_BYTES};
+
+    const P256_PUBLIC_BYTES: usize = 2 * P256_COORDINATE_BYTES;
+    const P384_PUBLIC_BYTES: usize = 2 * P384_COORDINATE_BYTES;
     let coordinate = match public.len() {
-        64 => 32,
-        96 => 48,
+        P256_PUBLIC_BYTES => P256_COORDINATE_BYTES,
+        P384_PUBLIC_BYTES => P384_COORDINATE_BYTES,
         _ => return Err(EncodeError),
     };
     let (x, y) = public.split_at(coordinate);
@@ -151,22 +143,19 @@ pub fn ec2(
 #[inline(always)]
 pub fn edwards(
     e: &mut Encoder<&mut [u8]>,
-    algorithm: u8,
+    algorithm: i32,
     public: &[u8],
 ) -> Result<(), EncodeError> {
-    use canokey_platform_api::{alg, curve448};
+    use crate::credential::{ED448_PUBLIC_BYTES, ED25519_PUBLIC_BYTES};
     let (header, width) = match algorithm {
-        alg::ED25519 => (COSE_ED25519, 32),
-        alg::ED448 => (COSE_ED448, curve448::ED448_BYTES),
+        cose::EDDSA => (COSE_EDDSA, ED25519_PUBLIC_BYTES),
+        cose::ED25519 => (COSE_ED25519, ED25519_PUBLIC_BYTES),
+        cose::ED448 => (COSE_ED448, ED448_PUBLIC_BYTES),
         _ => return Err(EncodeError),
     };
     e.encoded(header)
         .bytes(public.get(..width).ok_or(EncodeError)?);
     e.finish()
-}
-#[inline(always)]
-pub fn ed25519(e: &mut Encoder<&mut [u8]>, public: &[u8]) -> Result<(), EncodeError> {
-    edwards(e, canokey_platform_api::alg::ED25519, public)
 }
 #[inline(always)]
 pub fn mldsa_header(algorithm: u8) -> Result<&'static [u8], EncodeError> {
