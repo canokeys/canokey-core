@@ -40,8 +40,8 @@ impl Storage for Store {
             }
             Record::CtapPin | Record::CtapCounter | Record::CtapSm2 => Err(StorageError::Missing),
             Record::CtapMaster => {
-                output.copy_from_slice(&[0x69; PRIVATE_BYTES]);
-                Ok(PRIVATE_BYTES)
+                output.copy_from_slice(&[0x69; 32]);
+                Ok(32)
             }
             _ => panic!("unexpected material-selection read: {record:?}"),
         }
@@ -60,7 +60,7 @@ struct Primitives {
 }
 impl Crypto for Primitives {
     canokey_platform_api::unsupported_crypto!(
-        p256_sign,
+        p384_sign,
         aes256_cbc,
         digest,
         stream,

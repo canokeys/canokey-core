@@ -3,7 +3,7 @@
 //! bytes. Classic primitive, framing and CryptoScratch views alias the sole
 //! session workspace; no product storage layout or command state lives here.
 use crate::provision::PRIVATE_KEY_BYTES;
-use crate::signing::{DIGEST_BYTES, MAX_ES256_SIGNATURE_BYTES, RAW_SIGNATURE_BYTES};
+use crate::signing::{DIGEST_BYTES, ES384_RAW_SIGNATURE_BYTES};
 use canokey_platform_api::{
     Backends, Crypto as _, CryptoScratch, Device as _, DigestOperation as Hash, HashState,
     Memory as _, Platform, StreamOperation as Op, alg,
@@ -20,7 +20,7 @@ pub trait Profile<B: Backends> {
     fn invalid() -> Self::Error;
     fn cancelled() -> Self::Error;
     fn key(
-        output: &mut [u8; DIGEST_BYTES],
+        output: &mut [u8; PRIVATE_KEY_BYTES],
         platform: &mut Platform<'_, B>,
     ) -> Result<(), Self::Error>;
     fn certificate(
@@ -34,7 +34,10 @@ pub trait Profile<B: Backends> {
 // stage() checks prefix + tail + assertion authData against this workspace slice.
 pub const FRAMING_BYTES: usize = 768;
 const MATERIAL_BYTES: usize = DIGEST_BYTES + canokey_platform_api::mldsa::SEED_BYTES;
+const SHA384_BYTES: usize = 48;
 const PUBLIC_HASH_WINDOW_BYTES: usize = 128;
+// The DER encoder requires one byte beyond the 104-byte maximum encoding.
+const ES384_SIGNATURE_CAPACITY: usize = ES384_RAW_SIGNATURE_BYTES + 9;
 // RFC 8949: byte-string lengths below 24 are encoded in the initial byte.
 const CBOR_INLINE_LENGTH_LIMIT: usize = 24;
 #[derive(Clone, Copy)]
@@ -259,7 +262,7 @@ impl Stream<'_> {
         };
         let digest_result = self.attestation_digest::<P, B>(plan, &mut hash, p);
         let _ = p.crypto.digest(Hash::Abort, &mut hash, &[], &mut []);
-        // A retained public key can survive P-256 attestation. Streaming-only
+        // A retained public key can survive P-384 attestation. Streaming-only
         // providers must release their hardware before signing the digest.
         if let Ok(digest) = &digest_result
             && p.crypto.rewind_public(self.crypto)
@@ -281,13 +284,13 @@ impl Stream<'_> {
         plan: Pending,
         hash: &mut HashState,
         p: &mut Platform<'_, B>,
-    ) -> Result<[u8; DIGEST_BYTES], P::Error> {
+    ) -> Result<[u8; SHA384_BYTES], P::Error> {
         p.crypto
-            .digest(Hash::Init, hash, &[], &mut [])
+            .digest(Hash::Sha384Init, hash, &[], &mut [])
             .map_err(|_| P::invalid())?;
         p.crypto
             .digest(
-                Hash::Update,
+                Hash::Sha384Update,
                 hash,
                 &self.framing.bytes[plan.hash_prefix.0..plan.hash_prefix.0 + plan.hash_prefix.1],
                 &mut [],
@@ -313,12 +316,12 @@ impl Stream<'_> {
                 return Err(P::invalid());
             }
             p.crypto
-                .digest(Hash::Update, hash, &window[..n], &mut [])
+                .digest(Hash::Sha384Update, hash, &window[..n], &mut [])
                 .map_err(|_| P::invalid())?;
         }
         p.crypto
             .digest(
-                Hash::Update,
+                Hash::Sha384Update,
                 hash,
                 &self.framing.bytes[plan.hash_suffix.0..plan.hash_suffix.0 + plan.hash_suffix.1],
                 &mut [],
@@ -326,38 +329,41 @@ impl Stream<'_> {
             .map_err(|_| P::invalid())?;
         p.crypto
             .digest(
-                Hash::Update,
+                Hash::Sha384Update,
                 hash,
                 &self.framing.material[..DIGEST_BYTES],
                 &mut [],
             )
             .map_err(|_| P::invalid())?;
-        let mut digest = [0x00; DIGEST_BYTES];
+        let mut digest = [0x00; SHA384_BYTES];
         p.crypto
-            .digest(Hash::Final, hash, &[], &mut digest)
+            .digest(Hash::Sha384Final, hash, &[], &mut digest)
             .map_err(|_| P::invalid())?;
         Ok(digest)
     }
-    // PKE public generation is closed before the P-256 primitive runs.
+    // PKE public generation is closed before the P-384 primitive runs.
     fn attest<P: Profile<B>, B: Backends>(
         &mut self,
         at: usize,
-        digest: &[u8; DIGEST_BYTES],
+        digest: &[u8; SHA384_BYTES],
         p: &mut Platform<'_, B>,
     ) -> Result<(), P::Error> {
         let mut key = [0x00; PRIVATE_KEY_BYTES];
-        let mut signature = [0x00; MAX_ES256_SIGNATURE_BYTES + 1];
+        let mut signature = [0x00; ES384_SIGNATURE_CAPACITY];
         let result = (|| {
             P::key(&mut key, p)?;
             p.crypto
-                .p256_sign(
+                .p384_sign(
                     &key,
                     digest,
-                    (&mut signature[..RAW_SIGNATURE_BYTES]).try_into().unwrap(),
+                    (&mut signature[..ES384_RAW_SIGNATURE_BYTES])
+                        .try_into()
+                        .unwrap(),
                 )
                 .map_err(|_| P::invalid())?;
-            let n = der_signature(&mut signature, RAW_SIGNATURE_BYTES).map_err(|_| P::invalid())?;
-            // A P-256 DER signature is at most 72 bytes, so its CBOR
+            let n = der_signature(&mut signature, ES384_RAW_SIGNATURE_BYTES)
+                .map_err(|_| P::invalid())?;
+            // A P-384 DER signature is at most 104 bytes, so its CBOR
             // byte-string header occupies one or two bytes.
             let count = n + if n < CBOR_INLINE_LENGTH_LIMIT { 1 } else { 2 };
             let end = self.framing.length;

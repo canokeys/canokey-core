@@ -68,7 +68,7 @@ through its platform profile.
   and SM2 are also available. GetInfo advertises both identifiers for each
   supported pair. Registration selects the first supported entry in the
   client's list and uses its identifier in the credential public key and
-  packed self-attestation. ML-DSA registration requires provisioned P-256
+  packed self-attestation. ML-DSA registration requires provisioned P-384
   packed attestation.
   Discoverable credentials, exclusion, credProtect, minPinLength (RP allowlist),
   credBlob (32 bytes), largeBlobKey, hmac-secret/hmac-secret-mc (protocols 1/2),
@@ -104,7 +104,6 @@ public value. Handle scheme `0x06` derives the seed from the first 57 bytes
 of HMAC-SHA-512 over the seed-domain prefix, handle prefix and RP hash, using
 the CTAP master key. Assertions and packed self-attestation sign
 `authenticatorData || clientDataHash` and return 114 raw signature bytes.
-Provisioned certificate attestation continues to use P-256.
 
 Records `0x50` through `0x68` hold 100 discoverable credentials in groups of
 four. Each occupied slot contains the credential ID, RP hash, RP display
@@ -136,8 +135,7 @@ no whole-blob RAM buffer or Flash request cache is used.
 
 ES384 uses COSE algorithm `-35`, EC2 curve `2` and 48-byte affine
 coordinates. Assertions and packed self-attestation use DER ECDSA signatures
-over SHA-384 of `authData || clientDataHash`. Provisioned packed attestation
-uses the device's existing ES256 key and certificate.
+over SHA-384 of `authData || clientDataHash`.
 
 The credential ID keeps its 34-byte layout with a dedicated scheme byte.
 The seed transcript is authenticated with HMAC-SHA-512 and truncated to
@@ -563,11 +561,11 @@ streamed output. SM2 configuration rejects all three ML-DSA IDs.
 
 ML-DSA makeCredential uses the same extension encoder as classic credentials,
 preserves UP/UV/ED flags and one counter increment, and splices the public bytes
-after the COSE header and before extensions. The P-256 attestation hash covers
-that exact authenticatorData; its DER signature is inserted once. Assertion
-framing includes CTAP status, credential descriptor, resident user data and
-largeBlobKey, and accounts for authenticatorData when moving into the shared
-stream workspace.
+after the COSE header and before extensions. The SHA-384 attestation hash covers
+that exact authenticatorData followed by clientDataHash. The DER signature
+is inserted once. Assertion framing includes CTAP status, credential descriptor,
+resident user data and largeBlobKey, and accounts for authenticatorData when
+moving into the shared stream workspace.
 
 Credential management encodes directly from the shared resident input record,
 including maximum user fields, before reusing that input for its ML-DSA seed.
@@ -587,7 +585,7 @@ Metadata-only enumeration omits it.
 
 During registration the native backend can retain ML-DSA-44 and ML-DSA-65
 public bytes in CryptoScratch. After hashing the public stream,
-`initialize_make` calls `rewind_public` before P-256 attestation signing.
+`initialize_make` calls `rewind_public` before P-384 attestation signing.
 A successful rewind guarantees that the primitive has released its hardware.
 The response then reads the retained key from the rewound stream. The 2592-byte
 ML-DSA-87 public key exceeds the shared workspace. Its registration hashes the
@@ -619,15 +617,15 @@ authorization and key agreement.
 
 ## Packed attestation material
 
-Ordinary makeCredential admits missing or empty attestation certificates as
-self-attestation without reading the manufacturing private key. A nonempty
-certificate must fit the 1152-byte limit before loading the exactly 32-byte
-private key. Missing/short keys and storage errors return CTAP 7F without
-fallback or a partial response. Temporary key bytes are wiped on every exit.
-ML-DSA credentials require a nonempty certificate; their stricter material admission
-is independent of ordinary self-attestation. The configuration fixture verifies
-ES256/ES384/Ed25519 self signatures, strict ML-DSA rejection, deferred key-read faults
-and recovery through authorized ADMIN provisioning.
+Provisioned packed attestation uses ES384 (COSE `-35`) for every credential
+algorithm. ADMIN INS `0x01` accepts a 48-byte big-endian P-384 scalar. The
+certificate must fit within 1152 bytes. With a nonempty certificate, a missing
+key, a key of the wrong length or a storage error returns CTAP `0x7F` before
+publishing a response. Temporary key bytes are wiped on every exit.
+
+With an empty or absent certificate, ordinary makeCredential uses
+self-attestation without reading the manufacturing key. ML-DSA registrations
+require a nonempty certificate.
 
 ## Reader logical power and device reset
 

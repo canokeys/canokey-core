@@ -57,14 +57,17 @@ int32_t ck_stream_sign_final(void *scratch, uint8_t alg, size_t total, bool exte
 void ck_stream_decapsulate_init(void *scratch, const uint8_t *input);
 void ck_stream_decapsulate_update(void *scratch, size_t offset, const uint8_t *input, size_t n);
 int32_t ck_stream_decapsulate_final(void *scratch, uint8_t alg, uint8_t *out);
-/* Incremental SHA-256. State is an aligned CK_HASH_STATE_BYTES reservation.
- * Return zero on success; final rejects capacities below 32 before mutation.
- * Final and abort erase state. Abort also releases host PSA resources. */
+/* Incremental SHA-256 and SHA-384. State is an aligned CK_HASH_STATE_BYTES reservation.
+ * Return zero on success. Final requires capacity for the selected digest.
+ * Abort erases the reservation and releases host PSA resources. */
 int32_t ck_digest_init(void *state);
 int32_t ck_digest_update(void *state, const uint8_t *input, size_t length);
 int32_t ck_digest_final(void *state, uint8_t *output, size_t capacity);
 int32_t ck_digest_abort(void *state);
+int32_t ck_sha384_init(void *state);
+int32_t ck_sha384_update(void *state, const uint8_t *input, size_t length);
+int32_t ck_sha384_final(void *state, uint8_t *output, size_t capacity);
 /* Internal primitive adapter shared by key_crypto.c and piv_crypto.c. */
 int32_t ck_sm2_exchange(ecc_key_t *key, const uint8_t *input, size_t length, uint8_t *output);
-int32_t ck_crypto_p256_sign(const uint8_t scalar[32], const uint8_t digest[32], uint8_t out[64]);
+int32_t ck_crypto_p384_sign(const uint8_t scalar[48], const uint8_t digest[48], uint8_t out[96]);
 #endif

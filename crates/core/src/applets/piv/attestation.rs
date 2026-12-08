@@ -32,14 +32,15 @@ const SEGMENT_WORDS: usize = 3;
 const OFFSET: usize = 0;
 const LENGTH: usize = 1;
 const SOURCE: usize = 2;
-const ENCODED_CAPACITY: usize = 256;
-const SHA256_BYTES: usize = 32;
-const P256_SIGNATURE_BYTES: usize = 64;
-// The shared DER encoder requires nine bytes beyond the 64 raw bytes.
-const P256_SIGNATURE_CAPACITY: usize = P256_SIGNATURE_BYTES + 9;
+// The 104-byte P-384 DER signature is retained with the certificate framing.
+const ENCODED_CAPACITY: usize = 288;
+const SHA384_BYTES: usize = 48;
+const P384_SIGNATURE_BYTES: usize = 96;
+// The shared DER encoder requires nine bytes beyond the 96 raw bytes.
+const P384_SIGNATURE_CAPACITY: usize = P384_SIGNATURE_BYTES + 9;
 const HASH_CHUNK_BYTES: usize = 64;
-// DER AlgorithmIdentifier for ecdsa-with-SHA256 (OID 1.2.840.10045.4.3.2).
-const SIGNATURE_ALGORITHM: &[u8] = b"\x30\x0a\x06\x08\x2a\x86\x48\xce\x3d\x04\x03\x02";
+// DER AlgorithmIdentifier for ecdsa-with-SHA384 (OID 1.2.840.10045.4.3.3).
+const SIGNATURE_ALGORITHM: &[u8] = b"\x30\x0a\x06\x08\x2a\x86\x48\xce\x3d\x04\x03\x03";
 // NIST AlgorithmIdentifier OIDs share the 2.16.840.1.101.3.4 prefix. The
 // last two arcs are 3.17..19 for ML-DSA-44/65/87 and 4.1..3 for ML-KEM-512/768/1024.
 const PQ_OID_PREFIX: [u8; 9] = *b"\x60\x86\x48\x01\x65\x03\x04\x00\x00";
@@ -203,7 +204,7 @@ impl Attestation {
         }
         let segments = self.segments.as_chunks_mut::<SEGMENT_WORDS>().0;
         segments.copy_within(index..self.count, index + 1);
-        // The capacity check bounds both values by ENCODED_CAPACITY (256).
+        // The capacity check bounds both values by ENCODED_CAPACITY.
         segments[index] = [self.used as u16, n as u16, SOURCE_ENCODED];
         self.count += 1;
         self.encoded[self.used..self.used + n].copy_from_slice(&b[..n]);
@@ -308,7 +309,7 @@ impl Attestation {
         }
         let mut signer = [0; repo::META];
         repo::read_meta(repo::ATTESTATION_KEY, p, &mut signer)?;
-        if signer[repo::ORIGIN] == 0 || signer[repo::ALGORITHM] != alg::P256 {
+        if signer[repo::ORIGIN] == 0 || signer[repo::ALGORITHM] != alg::P384 {
             return Err(Sw::REFERENCE_NOT_FOUND);
         }
         self.algorithm = m[repo::ALGORITHM] as usize;
@@ -347,9 +348,9 @@ impl Attestation {
             self.bytes(b"\x30\x10\x06\x0a\x2b\x06\x01\x04\x01\x84\x88\x2a\x01\x02\x04\x02")?;
             self.bytes(&m[repo::PIN_POLICY..repo::TOUCH_POLICY + 1])?;
             self.wrap(0, 0, DER_SEQUENCE)?;
-            let mut digest = [0; SHA256_BYTES];
+            let mut digest = [0; SHA384_BYTES];
             self.hash(&mut digest, p)?;
-            let mut sig = [0; P256_SIGNATURE_CAPACITY];
+            let mut sig = [0; P384_SIGNATURE_CAPACITY];
             if repo::pq(m[repo::ALGORITHM]) {
                 self.abort_pq(p);
             }
@@ -428,7 +429,7 @@ impl Attestation {
     #[inline(never)]
     fn hash(
         &mut self,
-        digest: &mut [u8; SHA256_BYTES],
+        digest: &mut [u8; SHA384_BYTES],
         p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Sw> {
         let mut state = HashState {
@@ -436,7 +437,7 @@ impl Attestation {
         };
         let result = (|| {
             p.crypto
-                .digest(DigestOperation::Init, &mut state, &[], &mut [])
+                .digest(DigestOperation::Sha384Init, &mut state, &[], &mut [])
                 .map_err(|_| Sw::UNABLE_TO_PROCESS)?;
             let mut chunk = [0; HASH_CHUNK_BYTES];
             let mut off = 0;
@@ -444,12 +445,17 @@ impl Attestation {
                 let n = (self.total - off).min(HASH_CHUNK_BYTES);
                 self.read(off, &mut chunk[..n], p)?;
                 p.crypto
-                    .digest(DigestOperation::Update, &mut state, &chunk[..n], &mut [])
+                    .digest(
+                        DigestOperation::Sha384Update,
+                        &mut state,
+                        &chunk[..n],
+                        &mut [],
+                    )
                     .map_err(|_| Sw::UNABLE_TO_PROCESS)?;
                 off += n;
             }
             p.crypto
-                .digest(DigestOperation::Final, &mut state, &[], digest)
+                .digest(DigestOperation::Sha384Final, &mut state, &[], digest)
                 .map_err(|_| Sw::UNABLE_TO_PROCESS)
         })();
         let _ = p
@@ -520,17 +526,17 @@ impl Attestation {
 fn sign(
     key: &mut KeyMaterial,
     m: &[u8; repo::META],
-    digest: &[u8; SHA256_BYTES],
-    signature: &mut [u8; P256_SIGNATURE_CAPACITY],
+    digest: &[u8; SHA384_BYTES],
+    signature: &mut [u8; P384_SIGNATURE_CAPACITY],
     p: &mut Platform<'_, impl crate::platform_api::Backends>,
 ) -> Result<usize, Sw> {
     let result = (|| {
         repo::load(repo::ATTESTATION_KEY, m, &mut key.bytes, p)?;
         let n = p
             .crypto
-            .key_operation(KeyOperation::EcSign, alg::P256, key, digest, signature)
+            .key_operation(KeyOperation::EcSign, alg::P384, key, digest, signature)
             .map_err(|_| Sw::UNABLE_TO_PROCESS)?;
-        if n != P256_SIGNATURE_BYTES {
+        if n != P384_SIGNATURE_BYTES {
             return Err(Sw::UNABLE_TO_PROCESS);
         }
         super::protocol::der_signature(signature, n)

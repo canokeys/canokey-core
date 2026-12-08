@@ -510,7 +510,7 @@ def classic_keys(c):
 def container_names(c):
     c.generate(0)
     c.generate(0, 0x95)
-    c.generate(0, 0xF9)
+    c.generate(2, 0xF9)
     name = bytes.fromhex("41002d4e3dd800de")
     assert c.cmd("initial_name_empty", 0xF5, 0, 0x9A) == b""
     c.wire.command("RESET")
@@ -1146,25 +1146,25 @@ def attestation(c):
     c.cmd("unauthorized_f9_certificate_write", 0xDB, 0x3F, 0xFF,
           tlv(0x5C, bytes.fromhex("5fff01")) + tlv(0x53, b""), status=0x6982)
     c.auth()
-    c.cmd("f9_reject_p384_generate", 0x47, 0, 0xF9,
-          tlv(0xAC, tlv(0x80, b"\x14")), status=0x6A80)
-    c.cmd("f9_reject_p384_import", 0xFE, 0x14, 0xF9,
-          tlv(6, bytes(47) + b"\x01"), status=0x6A86)
+    c.cmd("f9_reject_p256_generate", 0x47, 0, 0xF9,
+          tlv(0xAC, tlv(0x80, b"\x11")), status=0x6A80)
+    c.cmd("f9_reject_p256_import", 0xFE, 0x11, 0xF9,
+          tlv(6, bytes(31) + b"\x01"), status=0x6A86)
     c.generate(0, policies=tlv(0xAA, b"\x03") + tlv(0xAB, b"\x03"))
     if c.host_only("attestation with missing issuer key"):
         c.wire.command("REMOVE 41")
         assert not c.cmd("attestation_without_issuer", 0xF9, 0x9A, status=0x6A88)
     c.put(0x5FFF01, tlv(0x53, b""))
-    c.generate(0, 0xF9)
+    c.generate(2, 0xF9)
     assert not c.cmd("attestation_without_certificate", 0xF9, 0x9A, status=0x6A88)
     metadata = fields(c.cmd("f9_generated_metadata", 0xF7, 0, 0xF9))
-    assert metadata[1] == b"\x11" and metadata[3] == b"\x01"
+    assert metadata[1] == b"\x14" and metadata[3] == b"\x01"
     for alg in (2, 0):
         c.generate(alg)
         c.cmd("no_move_into_f9", 0xF6, 0xF9, 0x9A, status=0x6A86)
     c.put(0x5FFF01, tlv(0x53, b""))
-    issuer_key = ec.generate_private_key(ec.SECP256R1())
-    c.import_key(0, issuer_key, 0xF9)
+    issuer_key = ec.generate_private_key(ec.SECP384R1())
+    c.import_key(2, issuer_key, 0xF9)
     assert fields(c.cmd("f9_imported_metadata", 0xF7, 0, 0xF9))[3] == b"\x02"
     c.cmd("issuer_container_name", 0xF5, 1, 0xF9, b"F\0")
     name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Independent attestation CA")])
@@ -1177,7 +1177,7 @@ def attestation(c):
         .serial_number(17)
         .not_valid_before(now)
         .not_valid_after(now + datetime.timedelta(days=365))
-        .sign(issuer_key, hashes.SHA256())
+        .sign(issuer_key, hashes.SHA384())
     )
     c.put(
         0x5FFF01,
@@ -1191,7 +1191,7 @@ def attestation(c):
     if c.host_only("attestation certificate with missing key"):
         c.wire.command("REMOVE 41")
         assert not c.cmd("attestation_certificate_without_key", 0xF9, 0x9A, status=0x6A88)
-    c.import_key(0, issuer_key, 0xF9)
+    c.import_key(2, issuer_key, 0xF9)
     c.cmd("restore_issuer_name", 0xF5, 1, 0xF9, b"F\0")
     serial = c.cmd("attestation_device_serial", 0xF8)
     assert len(serial) == 4
@@ -1223,7 +1223,7 @@ def attestation(c):
             public = c.generate(alg, policies=policies)
         certificate = x509.load_der_x509_certificate(c.cmd(f"attest_alg_{alg}", 0xF9, 0x9A))
         issuer_key.public_key().verify(
-            certificate.signature, certificate.tbs_certificate_bytes, ec.ECDSA(hashes.SHA256())
+            certificate.signature, certificate.tbs_certificate_bytes, ec.ECDSA(hashes.SHA384())
         )
         assert certificate.issuer == issuer.subject
         assert certificate.not_valid_before_utc == issuer.not_valid_before_utc
@@ -1251,7 +1251,7 @@ def attestation(c):
                 serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
             )
     c.cmd("restore_attested_slot_policy", 0xFE, 0x11, 0x9A,
-          tlv(6, issuer_key.private_numbers().private_value.to_bytes(32, "big"))
+          tlv(6, (1).to_bytes(32, "big"))
           + tlv(0xAA, b"\x02") + tlv(0xAB, b"\x01"), le=None)
     c.cmd("no_attestation_for_import", 0xF9, 0x9A, status=0x6A88)
     c.verify()
@@ -1462,7 +1462,7 @@ def reset_and_persistence(c, issuer_key, issuer):
         + tlv(0xFE, b""),
     )
     assert c.cmd("reset_preserved_algorithms", 0xEE, 1, 0) == bytes(config)
-    assert c.public(0, 0xF9).public_numbers() == issuer_key.public_key().public_numbers()
+    assert c.public(2, 0xF9).public_numbers() == issuer_key.public_key().public_numbers()
     assert c.cmd("reset_preserves_issuer_name", 0xF5, 0, 0xF9) == b"F\0"
     generated = c.cmd("generate_with_preserved_algorithm", 0x47, 0, 0x9A,
                       bytes.fromhex("ac03800122"))
@@ -1471,7 +1471,7 @@ def reset_and_persistence(c, issuer_key, issuer):
     metadata = fields(c.cmd("preserved_algorithm_metadata", 0xF7, 0, 0x9A))
     assert metadata[1] == b"\x22" and fields(metadata[4])[0x86] == public
     proof = x509.load_der_x509_certificate(c.cmd("attestation_after_factory_reset", 0xF9, 0x9A))
-    issuer_key.public_key().verify(proof.signature, proof.tbs_certificate_bytes, ec.ECDSA(hashes.SHA256()))
+    issuer_key.public_key().verify(proof.signature, proof.tbs_certificate_bytes, ec.ECDSA(hashes.SHA384()))
     assert proof.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw) == public
     c.cmd("restore_algorithms", 0xEE, 2, 0, original_config, le=None)
 

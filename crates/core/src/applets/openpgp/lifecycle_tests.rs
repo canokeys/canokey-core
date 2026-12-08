@@ -105,7 +105,7 @@ impl Storage for Disk {
 struct Services;
 impl Crypto for Services {
     canokey_platform_api::unsupported_crypto!(
-        p256_sign,
+        p384_sign,
         sha256,
         aes256_cbc,
         digest,

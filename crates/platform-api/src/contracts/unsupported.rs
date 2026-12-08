@@ -14,7 +14,7 @@
 ///
 /// ```ignore
 /// impl Crypto for NoCrypto {
-///     canokey_platform_api::unsupported_crypto!(p256_sign, sha256, stream);
+///     canokey_platform_api::unsupported_crypto!(p384_sign, sha256, stream);
 ///     // mac, random and hmac_sha1 are always required.
 /// }
 /// ```
@@ -28,8 +28,8 @@ macro_rules! unsupported_crypto {
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __unsupported_crypto_method {
-    (p256_sign) => {
-        $crate::__unsupported_crypto_p256_sign!();
+    (p384_sign) => {
+        $crate::__unsupported_crypto_p384_sign!();
     };
     (sha256) => {
         $crate::__unsupported_crypto_sha256!();
@@ -59,13 +59,13 @@ macro_rules! __unsupported_crypto_method {
 #[cfg(feature = "ctap")]
 #[doc(hidden)]
 #[macro_export]
-macro_rules! __unsupported_crypto_p256_sign {
+macro_rules! __unsupported_crypto_p384_sign {
     () => {
-        fn p256_sign(
+        fn p384_sign(
             &mut self,
-            _: &[u8; 32],
-            _: &[u8; 32],
-            _: &mut [u8; 64],
+            _: &[u8; 48],
+            _: &[u8; 48],
+            _: &mut [u8; 96],
         ) -> Result<(), $crate::CryptoError> {
             Err($crate::CryptoError::Failure)
         }
@@ -74,7 +74,7 @@ macro_rules! __unsupported_crypto_p256_sign {
 #[cfg(not(feature = "ctap"))]
 #[doc(hidden)]
 #[macro_export]
-macro_rules! __unsupported_crypto_p256_sign {
+macro_rules! __unsupported_crypto_p384_sign {
     () => {};
 }
 

@@ -325,7 +325,7 @@ mod apdu {
     struct UnusedCrypto;
     impl Crypto for UnusedCrypto {
         canokey_platform_api::unsupported_crypto!(
-            p256_sign,
+            p384_sign,
             sha256,
             aes256_cbc,
             digest,

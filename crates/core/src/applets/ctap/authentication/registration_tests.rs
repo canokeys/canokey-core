@@ -52,7 +52,7 @@ impl Storage for Disk {
                 if self.fault == Fault::Key {
                     Err(StorageError::Unavailable)
                 } else {
-                    Ok(32)
+                    Ok(canokey_ctap::provision::PRIVATE_KEY_BYTES)
                 }
             }
             Record::CtapMaster => {
@@ -127,29 +127,30 @@ impl Crypto for Primitives {
         _: &[u8],
         out: &mut [u8],
     ) -> Result<usize, CryptoError> {
-        assert_eq!(algorithm, alg::P256);
         match op {
             KeyOperation::Public => {
+                assert_eq!(algorithm, alg::P256);
                 out[..64].fill(0x44);
                 Ok(64)
             }
-            KeyOperation::EcSign => {
+            KeyOperation::EcSignSha384 => {
+                assert_eq!(algorithm, alg::P384);
                 self.trace.borrow_mut().push("signed");
-                out[..64].fill(0x11);
+                out[..96].fill(0x11);
                 if self.fault == Fault::Sign {
                     Err(CryptoError::Failure)
                 } else {
-                    Ok(64)
+                    Ok(96)
                 }
             }
             _ => unreachable!(),
         }
     }
-    fn p256_sign(
+    fn p384_sign(
         &mut self,
-        _: &[u8; 32],
-        _: &[u8; 32],
-        out: &mut [u8; 64],
+        _: &[u8; 48],
+        _: &[u8; 48],
+        out: &mut [u8; 96],
     ) -> Result<(), CryptoError> {
         self.trace.borrow_mut().push("signed");
         out.fill(0x11);
@@ -166,7 +167,7 @@ impl Crypto for Primitives {
         _: &[u8],
         out: &mut [u8],
     ) -> Result<(), CryptoError> {
-        if matches!(op, Hash::Final) {
+        if matches!(op, Hash::Sha384Final) {
             if self.fault == Fault::Digest {
                 return Err(CryptoError::Failure);
             }

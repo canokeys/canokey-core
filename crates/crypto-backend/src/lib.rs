@@ -40,6 +40,17 @@ unsafe extern "C" {
         capacity: usize,
     ) -> i32;
     fn ck_digest_abort(state: *mut canokey_platform_api::HashState) -> i32;
+    fn ck_sha384_init(state: *mut canokey_platform_api::HashState) -> i32;
+    fn ck_sha384_update(
+        state: *mut canokey_platform_api::HashState,
+        input: *const u8,
+        n: usize,
+    ) -> i32;
+    fn ck_sha384_final(
+        state: *mut canokey_platform_api::HashState,
+        out: *mut u8,
+        capacity: usize,
+    ) -> i32;
 }
 #[cfg(feature = "platform-stream")]
 mod stream;
@@ -49,7 +60,7 @@ unsafe extern "C" {
 }
 #[cfg(feature = "ctap")]
 unsafe extern "C" {
-    fn ck_crypto_p256_sign(scalar: *const u8, digest: *const u8, out: *mut u8) -> i32;
+    fn ck_crypto_p384_sign(scalar: *const u8, digest: *const u8, out: *mut u8) -> i32;
     fn ck_platform_sha256(input: *const u8, length: usize, out: *mut u8);
     fn ck_platform_aes256(
         encrypt: u8,
@@ -83,13 +94,13 @@ fn rc_unit(n: i32) -> Result<(), CryptoError> {
 impl Crypto for CryptoBackend {
     #[cfg(feature = "ctap")]
     #[inline]
-    fn p256_sign(
+    fn p384_sign(
         &mut self,
-        scalar: &[u8; 32],
-        digest: &[u8; 32],
-        out: &mut [u8; 64],
+        scalar: &[u8; 48],
+        digest: &[u8; 48],
+        out: &mut [u8; 96],
     ) -> Result<(), CryptoError> {
-        rc_unit(unsafe { ck_crypto_p256_sign(scalar.as_ptr(), digest.as_ptr(), out.as_mut_ptr()) })
+        rc_unit(unsafe { ck_crypto_p384_sign(scalar.as_ptr(), digest.as_ptr(), out.as_mut_ptr()) })
     }
 
     #[cfg(feature = "ctap")]
@@ -139,6 +150,13 @@ impl Crypto for CryptoBackend {
                     ck_digest_final(state, out.as_mut_ptr(), out.len())
                 }
                 canokey_platform_api::DigestOperation::Abort => ck_digest_abort(state),
+                canokey_platform_api::DigestOperation::Sha384Init => ck_sha384_init(state),
+                canokey_platform_api::DigestOperation::Sha384Update => {
+                    ck_sha384_update(state, input.as_ptr(), input.len())
+                }
+                canokey_platform_api::DigestOperation::Sha384Final => {
+                    ck_sha384_final(state, out.as_mut_ptr(), out.len())
+                }
             }
         })
     }

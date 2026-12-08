@@ -13,7 +13,7 @@ impl Storage for NoIo {
 }
 impl Crypto for NoIo {
     canokey_platform_api::unsupported_crypto!(
-        p256_sign,
+        p384_sign,
         sha256,
         aes256_cbc,
         digest,
@@ -115,7 +115,7 @@ struct Abort {
 }
 impl Crypto for Abort {
     canokey_platform_api::unsupported_crypto!(
-        p256_sign,
+        p384_sign,
         sha256,
         aes256_cbc,
         digest,

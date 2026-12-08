@@ -5,7 +5,7 @@
 
 pub const DIGEST_BYTES: usize = 32;
 pub const RAW_SIGNATURE_BYTES: usize = 64;
-pub const MAX_ES256_SIGNATURE_BYTES: usize = 72;
+pub(crate) const ES384_RAW_SIGNATURE_BYTES: usize = 96;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Algorithm {
@@ -57,7 +57,7 @@ pub fn prepare<B: Primitive>(
     };
     let signature = backend.sign(prepared)?;
     let expected = if algorithm == Algorithm::Es384 {
-        96
+        ES384_RAW_SIGNATURE_BYTES
     } else if algorithm == Algorithm::Ed448 {
         canokey_platform_api::curve448::SIGNATURE_BYTES
     } else {

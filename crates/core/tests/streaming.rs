@@ -40,7 +40,7 @@ impl Storage for StorageBackend {
 struct CryptoBackend;
 impl Crypto for CryptoBackend {
     canokey_platform_api::unsupported_crypto!(
-        p256_sign,
+        p384_sign,
         sha256,
         aes256_cbc,
         digest,
@@ -599,7 +599,7 @@ fn extended_nfc_source_is_bounded_releases_before_crypto_and_resets_old_chain() 
     struct Probe(Rc<Cell<bool>>, usize);
     impl Crypto for Probe {
         canokey_platform_api::unsupported_crypto!(
-            p256_sign,
+            p384_sign,
             sha256,
             aes256_cbc,
             digest,

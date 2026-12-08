@@ -200,6 +200,5 @@ card with the default user ID `1234567812345678` (GM/T 0009), then signs
 raw 64-byte `r ‖ s` byte string (matching the FIDO MDS `sm2_sm3_raw` signature
 encoding), not DER. Relying parties must verify with the same
 `SM3(ZA ‖ M)` construction and the same default ID; a standard ECDSA/SHA-256
-verifier cannot validate SM2 assertions. Attestation statements are unaffected:
-they are always signed by the device attestation key with ES256 over
-SHA-256, regardless of the credential algorithm.
+verifier cannot validate SM2 assertions. See the
+[packed attestation contract](ctap.md#packed-attestation-material).

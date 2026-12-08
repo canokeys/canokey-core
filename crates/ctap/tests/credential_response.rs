@@ -30,7 +30,7 @@ fn reference(
         if let Some(algorithm) = algorithm {
             e.map(2).str("alg").i32(algorithm).str("sig");
         } else {
-            e.map(3).str("alg").i32(-7).str("sig");
+            e.map(3).str("alg").i32(-35).str("sig");
         }
     }
     e.bytes(&[0x44; 64]);
@@ -262,7 +262,7 @@ fn pq_markers_reconstruct_both_profiles_and_reject_every_short_framing() {
                     }
                     reference.bytes(&auth).u8(0x03);
                     if make {
-                        reference.map(3).str("alg").i32(-7).str("sig");
+                        reference.map(3).str("alg").i32(-35).str("sig");
                     }
                     reference.bytes(&signature);
                     if make {

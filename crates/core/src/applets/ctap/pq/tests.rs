@@ -3,7 +3,7 @@ extern crate std;
 use super::*;
 use crate::platform_api::*;
 use crate::platform_api::{DigestOperation as Hash, StreamOperation as Op};
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha384};
 use std::{
     cell::{Cell, RefCell},
     vec,
@@ -32,7 +32,7 @@ impl Storage for Backend {
     fn load(&mut self, record: Record, out: &mut [u8]) -> Result<usize, StorageError> {
         assert_eq!(record, Record::CtapAttestationKey);
         out.fill(0x19);
-        self.key_result.unwrap_or(Ok(32))
+        self.key_result.unwrap_or(Ok(48))
     }
     fn read_at(&mut self, record: Record, offset: u32, out: &mut [u8]) -> Result<(), StorageError> {
         assert_eq!(record, Record::CtapCertificate);
@@ -96,21 +96,22 @@ impl Crypto for Backend {
         out: &mut [u8],
     ) -> Result<(), CryptoError> {
         match op {
-            Hash::Init => self.hashed.clear(),
-            Hash::Update => self.hashed.extend_from_slice(input),
-            Hash::Final => out.copy_from_slice(&Sha256::digest(&self.hashed)),
+            Hash::Sha384Init => self.hashed.clear(),
+            Hash::Sha384Update => self.hashed.extend_from_slice(input),
+            Hash::Sha384Final => out.copy_from_slice(&Sha384::digest(&self.hashed)),
             Hash::Abort => {}
+            _ => unreachable!(),
         }
         Ok(())
     }
-    fn p256_sign(
+    fn p384_sign(
         &mut self,
-        key: &[u8; 32],
-        digest: &[u8; 32],
-        out: &mut [u8; 64],
+        key: &[u8; 48],
+        digest: &[u8; 48],
+        out: &mut [u8; 96],
     ) -> Result<(), CryptoError> {
-        assert_eq!(key, &[0x19; 32]);
-        assert_eq!(&Sha256::digest(&self.hashed)[..], digest);
+        assert_eq!(key, &[0x19; 48]);
+        assert_eq!(&Sha384::digest(&self.hashed)[..], digest);
         out.fill(1);
         if self.fail_attestation {
             Err(CryptoError::Failure)
@@ -145,7 +146,7 @@ impl Device for Backend {
 }
 impl Memory for Backend {
     fn wipe(&self, bytes: &mut [u8]) {
-        if bytes == [0x19; 32] {
+        if bytes == [0x19; 48] {
             self.wiped_attestation.set(true);
         }
         self.wiped
@@ -240,16 +241,20 @@ fn framing_stays_in_place_and_every_segment_boundary_reads_exactly() {
                     expected.splice(4..4, vec![0xa6; 37]);
                 }
                 if matches!(mode, Mode::Make) {
-                    // DER sequence of two positive, 32-byte integers, wrapped in CBOR.
+                    // DER sequence of two positive, 48-byte integers, wrapped in CBOR.
                     let signature: Vec<u8> = [
-                        vec![0x58, 70, 0x30, 68, 2, 32],
-                        vec![1; 32],
-                        vec![2, 32],
-                        vec![1; 32],
+                        vec![0x58, 102, 0x30, 100, 2, 48],
+                        vec![1; 48],
+                        vec![2, 48],
+                        vec![1; 48],
                     ]
                     .concat();
+                    let certificate_at = 16 + signature.len();
                     expected.splice(12..12, signature);
-                    expected.splice(16 + 72..16 + 72, b"certificate".iter().copied());
+                    expected.splice(
+                        certificate_at..certificate_at,
+                        b"certificate".iter().copied(),
+                    );
                 }
                 let generated_at = if matches!(mode, Mode::Assert) { 49 } else { 8 };
                 let generated_len = if matches!(mode, Mode::Assert) {
@@ -422,7 +427,7 @@ fn failed_attestation_erases_partial_key_and_closes_stream() {
             Err(StorageError::Missing),
             Err(StorageError::Unavailable),
             Err(StorageError::Uncertain),
-            Ok(32),
+            Ok(48),
         ] {
             let mut storage = Backend {
                 key_result: Some(key_result),

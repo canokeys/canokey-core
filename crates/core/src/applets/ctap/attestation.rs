@@ -6,7 +6,7 @@ use canokey_ctap::provision::{self as common, CertificatePolicy, ReadError};
 
 #[inline(never)]
 pub(super) fn key(
-    out: &mut [u8; 32],
+    out: &mut [u8; common::PRIVATE_KEY_BYTES],
     p: &mut Platform<'_, impl crate::platform_api::Backends>,
 ) -> Result<(), StorageError> {
     common::key(&mut super::adapter::Attestation(p.storage), out).map_err(|error| match error {

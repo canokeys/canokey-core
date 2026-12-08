@@ -9,13 +9,10 @@ from pathlib import Path
 import sys
 import tempfile
 import time
-from cryptography import x509
-from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.asymmetric import ec
 from fido2 import cbor
 from fido2.ctap2.base import AuthenticatorData
 from card_test import Card
-from ctap_fixture import mixed_management
+from ctap_fixture import mixed_management, verify_packed_attestation
 
 DWORD = C.c_uint32 if sys.platform == 'darwin' else C.c_ulong
 BYTE = C.c_ubyte
@@ -187,10 +184,6 @@ def run(library):
                     rc, result, _ = d.raw(apdu)
                 assert rc == 0 and result[-2:] == b'\x90\x00' and result[0] == expected, (rc, result.hex())
                 return cbor.decode(result[1:-2]) if len(result) > 3 else None
-            def verify_attestation(result, challenge):
-                cert = x509.load_der_x509_certificate(result[3]['x5c'][0])
-                cert.public_key().verify(result[3]['sig'], result[2] + challenge, ec.ECDSA(hashes.SHA256()))
-
             def select_nfc_fido():
                 card.cmd('select NFC FIDO', 0xa4, 4, data=bytes.fromhex('a0000006472f0001'))
 
@@ -207,7 +200,7 @@ def run(library):
                     assert AuthenticatorData(result[2]).is_user_present()
                 return result
 
-            mixed_management(mixed_ctap, verify_attestation)
+            mixed_management(mixed_ctap, verify_packed_attestation)
             ctap(6, {1: 1, 2: 2, 127: bytes(700)}) # full standalone extended input
             digest = hashlib.sha256(b'IFD boundary').digest()
             rp = 'rust-pcsc.example'
@@ -220,7 +213,7 @@ def run(library):
             key = auth.credential_data.public_key
             assert auth.extensions == {'hmac-secret': True}
             assert auth.is_user_present()
-            x509.load_der_x509_certificate(made[3]['x5c'][0]).public_key().verify(made[3]['sig'], made[2]+digest, ec.ECDSA(hashes.SHA256()))
+            verify_packed_attestation(made, digest)
             interactive = {1: rp, 2: digest}
             request = {1: rp, 2: digest, 5: {'up': False}}
             excluded = make | {5: [{'type': 'public-key', 'id': auth.credential_data.credential_id}]}

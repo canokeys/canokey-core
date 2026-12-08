@@ -5,11 +5,15 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, ed25519, ed448, mldsa
 from cryptography.x509.oid import NameOID, ObjectIdentifier
+from fido2.attestation import PackedAttestation
+from fido2.webauthn import AuthenticatorData
 
 RFC9864_ALGORITHMS = [-9, -51, -19]
 
 AAGUID = bytes.fromhex("244eb29ee0904e4981fe1f20f8d3b8f4")
 AAGUID_OID = ObjectIdentifier("1.3.6.1.4.1.45724.1.1.4")
+ATTESTATION_ALGORITHM = -35
+ATTESTATION_KEY_BYTES = 48
 # Keep the certificate larger than one short response to exercise streaming.
 CERTIFICATE_PADDING_BYTES = 384
 
@@ -28,8 +32,15 @@ def padded_request(command, parameters, length):
     raise AssertionError((command, length, "request cannot fit"))
 
 
+def verify_packed_attestation(result, client_hash):
+    assert result[1] == "packed"
+    statement = result[3]
+    assert statement["alg"] == ATTESTATION_ALGORITHM and len(statement["x5c"]) == 1
+    PackedAttestation().verify(statement, AuthenticatorData(result[2]), client_hash)
+
+
 def provision(card):
-    key = ec.generate_private_key(ec.SECP256R1())
+    key = ec.generate_private_key(ec.SECP384R1())
     name = x509.Name([
         x509.NameAttribute(NameOID.COUNTRY_NAME, "CN"),
         x509.NameAttribute(NameOID.ORGANIZATION_NAME, "CanoKeys"),
@@ -45,17 +56,15 @@ def provision(card):
             .add_extension(x509.UnrecognizedExtension(AAGUID_OID, b"\x04\x10" + AAGUID), False)
             .add_extension(x509.UnrecognizedExtension(ObjectIdentifier("1.3.6.1.4.1.55555.1"),
                                                      bytes(CERTIFICATE_PADDING_BYTES)), False)
-            .sign(key, hashes.SHA256()).public_bytes(serialization.Encoding.DER))
+            .sign(key, hashes.SHA384()).public_bytes(serialization.Encoding.DER))
     assert 528 < len(cert) <= 1152
     card.cmd("admin", 0xa4, 4, data=bytes.fromhex("f000000000"))
     card.cmd("verify admin", 0x20, data=b"123456")
-    card.cmd("attestation key", 1, data=key.private_numbers().private_value.to_bytes(32, "big"))
+    card.cmd("attestation key", 1, data=key.private_numbers().private_value.to_bytes(ATTESTATION_KEY_BYTES, "big"))
     card.cmd("attestation cert", 2, data=cert)
     def verify(result, client_hash):
-        from fido2.attestation import PackedAttestation
-        from fido2.webauthn import AuthenticatorData
-        assert result[3]["alg"] == -7 and result[3]["x5c"] == [cert]
-        PackedAttestation().verify(result[3], AuthenticatorData(result[2]), client_hash)
+        assert result[3]["x5c"] == [cert]
+        verify_packed_attestation(result, client_hash)
     return verify
 
 

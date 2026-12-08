@@ -6,6 +6,8 @@ use crate::{
     runtime::workspace::Workspace,
 };
 #[cfg(feature = "admin")]
+use canokey_ctap::provision::PRIVATE_KEY_BYTES;
+#[cfg(feature = "admin")]
 use canokey_platform_api::{Crypto as _, Memory as _, Storage as _};
 #[cfg(feature = "admin")]
 #[derive(Debug, PartialEq, Eq)]
@@ -23,19 +25,22 @@ pub(super) const AAGUID: [u8; 16] = [
 ];
 #[cfg(feature = "admin")]
 pub(crate) fn install_key(
-    key: &mut [u8; 32],
+    key: &mut [u8; PRIVATE_KEY_BYTES],
     w: &mut Workspace,
     p: &mut Platform<'_, impl crate::platform_api::Backends>,
 ) -> Result<(), Error> {
     w.clear(p.memory);
-    w.key.bytes[..32].copy_from_slice(key);
+    w.key.bytes[..PRIVATE_KEY_BYTES].copy_from_slice(key);
     p.memory.wipe(key);
     let result = (|| {
         p.crypto
-            .key_operation(KeyOperation::Validate, alg::P256, &mut w.key, &[], w.output)
+            .key_operation(KeyOperation::Validate, alg::P384, &mut w.key, &[], w.output)
             .map_err(|_| Error::Invalid)?;
         p.storage
-            .replace(Record::CtapAttestationKey, &w.key.bytes[..32])
+            .replace(
+                Record::CtapAttestationKey,
+                &w.key.bytes[..PRIVATE_KEY_BYTES],
+            )
             .map_err(storage_error)?;
         super::settings::save(&super::settings::Sm2::DEFAULT.encode(), p)
     })();

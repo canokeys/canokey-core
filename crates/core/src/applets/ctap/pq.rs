@@ -25,7 +25,10 @@ impl<B: Backends> shared::Profile<B> for Profile {
         Status::Cancelled
     }
     #[inline(always)]
-    fn key(output: &mut [u8; 32], p: &mut Platform<'_, B>) -> Result<(), Status> {
+    fn key(
+        output: &mut [u8; canokey_ctap::provision::PRIVATE_KEY_BYTES],
+        p: &mut Platform<'_, B>,
+    ) -> Result<(), Status> {
         super::attestation::key(output, p).map_err(|_| Status::Other)
     }
     #[inline(always)]

@@ -57,7 +57,11 @@ pub enum DigestOperation {
     Init = 0,
     Update = 1,
     Final = 2,
+    /// Release and erase either SHA-256 or SHA-384 state.
     Abort = 3,
+    Sha384Init = 4,
+    Sha384Update = 5,
+    Sha384Final = 6,
 }
 
 /// Opaque native primitive state in the sole session workspace; never persisted.
@@ -110,11 +114,11 @@ impl Default for CryptoScratch {
 /// method say so with [`unsupported_crypto!`](crate::unsupported_crypto).
 pub trait Crypto {
     #[cfg(feature = "ctap")]
-    fn p256_sign(
+    fn p384_sign(
         &mut self,
-        scalar: &[u8; 32],
-        digest: &[u8; 32],
-        out: &mut [u8; 64],
+        scalar: &[u8; 48],
+        digest: &[u8; 48],
+        out: &mut [u8; 96],
     ) -> Result<(), CryptoError>;
 
     #[cfg(feature = "ctap")]

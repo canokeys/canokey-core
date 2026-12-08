@@ -58,7 +58,7 @@ impl Storage for Store {
 struct Backend;
 impl Crypto for Backend {
     canokey_platform_api::unsupported_crypto!(
-        p256_sign,
+        p384_sign,
         sha256,
         aes256_cbc,
         digest,
@@ -205,7 +205,7 @@ struct Streaming {
 }
 impl Crypto for Streaming {
     canokey_platform_api::unsupported_crypto!(
-        p256_sign,
+        p384_sign,
         sha256,
         aes256_cbc,
         digest,

@@ -29,7 +29,7 @@ fn fixed_packed_descriptor_and_signature_tokens_have_exact_bounds() {
     for (tokens, bytes) in [
         (MAKE_HEADER, &b"\xa3\x01\x66packed\x02"[..]),
         (SELF_ATTESTATION, &b"\xa2\x63alg"[..]),
-        (ATTESTATION, &b"\xa3\x63alg\x26\x63sig"[..]),
+        (ATTESTATION, &b"\xa3\x63alg\x38\x22\x63sig"[..]),
         (CERTIFICATE, &b"\x63x5c\x81"[..]),
     ] {
         check(bytes, |e| e.encoded(tokens).finish());

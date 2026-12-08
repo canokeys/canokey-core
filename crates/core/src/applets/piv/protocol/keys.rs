@@ -176,7 +176,7 @@ impl Piv {
             return Err(Sw::WRONG_DATA);
         }
         let a = repo::algorithm(v[0], &self.config)?;
-        if id == repo::ATTESTATION_KEY && a != alg::P256 {
+        if id == repo::ATTESTATION_KEY && a != alg::P384 {
             return Err(Sw::WRONG_DATA);
         }
         let mut m = [0; repo::META];

@@ -102,7 +102,7 @@ pub enum Action {
     Response(u32),
     FactoryReset,
     #[cfg(feature = "ctap")]
-    InstallFidoKey([u8; 32]),
+    InstallFidoKey([u8; canokey_ctap::provision::PRIVATE_KEY_BYTES]),
     #[cfg(feature = "ctap")]
     ResetCtap,
     #[cfg(feature = "ndef")]

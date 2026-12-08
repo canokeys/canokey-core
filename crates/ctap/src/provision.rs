@@ -2,7 +2,7 @@
 //! Attestation material admission and explicit certificate staging; no authority or key generation.
 use crate::platform_api::Attestation;
 
-pub const PRIVATE_KEY_BYTES: usize = 32;
+pub const PRIVATE_KEY_BYTES: usize = crate::credential::P384_SCALAR_BYTES;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReadError<E> {

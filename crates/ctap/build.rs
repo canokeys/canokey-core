@@ -37,7 +37,7 @@ fn main() {
         Ok(())
     });
     fragment(&mut out, "ATTESTATION", |e| {
-        e.map(3)?.str("alg")?.i32(cose::ES256)?.str("sig")?;
+        e.map(3)?.str("alg")?.i32(cose::ES384)?.str("sig")?;
         Ok(())
     });
     fragment(&mut out, "CERTIFICATE", |e| {

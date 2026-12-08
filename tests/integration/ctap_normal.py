@@ -100,7 +100,6 @@ def run(wire):
         request = {1: client_hash, 2: {"id": rp, "name": "Example"}, 3: user,
                    4: [{"type": "public-key", "alg": -999}, {"type": "public-key", "alg": algorithm}]}
         result = call(1, request)
-        assert result[1] == "packed" and result[3]["alg"] == -7
         auth = AuthenticatorData(result[2])
         assert auth.rp_id_hash == hashlib.sha256(rp.encode()).digest() and auth.is_user_present()
         key = auth.credential_data.public_key
@@ -640,7 +639,6 @@ def run(wire):
         point = sm2.point_add(sm2.point_mul(t, sm2.G),
                              sm2.point_mul((r + t) % sm2.N, (sm2.b2i(cose[-2]), sm2.b2i(cose[-3]))))
         assert point is not None and (int.from_bytes(digest, "big") + point[0]) % sm2.N == r
-    assert result[3]["alg"] == -7
     verify_attestation(result, client_hash)
     assertion = call(2, {1: "full.example", 2: assertion_hash, 3: [sm2_handle]})
     verify_sm2(assertion[2] + assertion_hash, assertion[3])

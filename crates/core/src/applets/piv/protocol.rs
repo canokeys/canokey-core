@@ -306,11 +306,11 @@ impl Piv {
             }
             INS_IMPORT_KEY => {
                 // IMPORT: P1 is the wire algorithm ID and P2 the destination
-                // slot. F9 is the attestation signer and only accepts P-256.
+                // slot. F9 is the attestation signer and only accepts P-384.
                 self.authorized()?;
                 let id = repo::slot(h.p2)?;
                 let a = repo::algorithm(h.p1, &self.config).map_err(|_| Sw::WRONG_P1P2)?;
-                if id == repo::ATTESTATION_KEY && a != alg::P256 {
+                if id == repo::ATTESTATION_KEY && a != alg::P384 {
                     return Err(Sw::WRONG_P1P2);
                 }
                 self.import = Import::new();

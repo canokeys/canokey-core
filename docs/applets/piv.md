@@ -29,9 +29,9 @@ dispatcher.
 | Factory reset | `FB 00 00`, empty body; requires both PIN and PUK blocked. Preserves F9 key/certificate and algorithm mapping. |
 | ADMIN PIV reset | In ADMIN, `04 00 00`, empty body, verified ADMIN PIN; revokes PIV session grants and resets PIV credentials/ordinary keys/objects. Preserves F9 and algorithm mapping. |
 | Algorithm mapping | `EE 01/02 00` reads/writes the 16-byte configuration; writes require management authorization. |
-| Attestation | `F9 <slot> 00`, empty body; generated keys only, no authentication, P-256 F9 signer and provisioned F9 certificate required. |
+| Attestation | `F9 <slot> 00`, empty body; generated keys only, no authentication, P-384 F9 signer and provisioned F9 certificate required. |
 
-Ordinary asymmetric slots are 9A/9C/9D/9E and 82..95; F9 accepts P-256 and
+Ordinary asymmetric slots are 9A/9C/9D/9E and 82..95; F9 accepts P-384 and
 remains signing-only. PIN policies are never/once/always (1/2/3); defaults are
 always for 9C, never for 9E/F9, once elsewhere. Touch policies are never/always/
 cached (1/2/3), with the C 15-second cache. A request owns its gesture so PASS
@@ -166,8 +166,9 @@ extensions. Serial numbers use minimal positive DER INTEGER encoding, including
 leading-zero removal and sign padding; the unit suite covers these boundaries.
 It covers RSA, all supported EC/Ed/X curves and all ML-DSA and ML-KEM
 sets. KEM subject attestation uses the same command; F9 remains
-a P-256 issuer. The response is an 18-segment plan with at most
-256 encoded bytes; issuer/validity are read from storage, and the PQ public
+a P-384 issuer. Both X.509 signature algorithm fields identify ECDSA with
+SHA-384. The response is an 18-segment plan with at most
+288 encoded bytes; issuer/validity are read from storage, and the PQ public
 key is regenerated for the hashing and response passes, restarting its stream
 after issuer signing can overwrite PKE.
 

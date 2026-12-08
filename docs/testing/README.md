@@ -202,10 +202,6 @@ cmake -S . -B build/openpgp-only -DCANOKEY_PROFILE=custom -DCANOKEY_APPLET_OPENP
 
 ## External clients and hardware
 
-`tests/fixtures/fido2-conformance.json` is metadata for the external FIDO
-conformance tooling for authenticator version 310. For the current
-GetInfo capabilities, see the [CTAP applet contract](../applets/ctap.md#commands-and-capabilities).
-
 The FIDO installer patches the pinned PC/SC client to retain other clients'
 selection on disconnect and reselect FIDO after reconnect. Its fake-connection
 regressions run before any device tests; firmware still requires explicit FIDO

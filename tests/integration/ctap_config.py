@@ -7,7 +7,7 @@ from fido2 import cbor
 from fido2.ctap2.base import AuthenticatorData
 from fido2.ctap2.pin import PinProtocolV1
 from card_test import Card, connection
-from ctap_fixture import provision, mixed_management, verify_credential, RFC9864_ALGORITHMS
+from ctap_fixture import ATTESTATION_KEY_BYTES, provision, mixed_management, verify_credential, RFC9864_ALGORITHMS
 
 
 def run(wire):
@@ -125,13 +125,14 @@ def run(wire):
     admin()
     card.cmd("verify", 0x20, data=b"123456")
     card.cmd("restore", 0x12, data=default)
+    card.cmd("reject a 32-byte attestation key", 1, data=bytes(31) + b"\x01", status=0x6700)
     key_record = KEY_RECORD
     certificate_record = CERTIFICATE_RECORD
     saved_key = wire.command(f"RECORD {key_record}")[:-2]
-    assert len(saved_key) == 32
+    assert len(saved_key) == ATTESTATION_KEY_BYTES
     fido()
     saved_certificate = call(1, request)[3]["x5c"][0]
-    for damaged_key in [None, saved_key[:-1]]:
+    for damaged_key in [None, saved_key[:-1], saved_key[:32]]:
         if damaged_key is None:
             wire.command(f"REMOVE {key_record}")
         else:
@@ -219,7 +220,7 @@ def boot_preserves(wire, damage):
         return records
     verify_attestation = provision(card)
     saved_key = wire.command(f"RECORD {KEY_RECORD}")[:-2]
-    assert len(saved_key) == 32
+    assert len(saved_key) == ATTESTATION_KEY_BYTES
     admin()
     card.cmd("verify", 0x20, data=b"123456")
     card.cmd("custom SM2 before reboot", 0x12, data=custom)
@@ -347,7 +348,7 @@ def registration_publication(wire, algorithm):
     card = Card(wire)
     verify_attestation = provision(card)
     saved_key = wire.command(f"RECORD {KEY_RECORD}")[:-2]
-    assert len(saved_key) == 32
+    assert len(saved_key) == ATTESTATION_KEY_BYTES
     rp = "publication.example"
     client_hash = hashlib.sha256(b"resident publication").digest()
 

@@ -115,34 +115,36 @@ impl Crypto for Fixture {
         output: &mut [u8],
     ) -> Result<(), CryptoError> {
         self.events.borrow_mut().push(match op {
-            Hash::Init => "hash-init",
-            Hash::Update => "hash-update",
-            Hash::Final => "hash-final",
+            Hash::Sha384Init => "hash-init",
+            Hash::Sha384Update => "hash-update",
+            Hash::Sha384Final => "hash-final",
             Hash::Abort => "hash-abort",
+            _ => unreachable!(),
         });
         if self.fault == Some(Fault::Hash(op as u8)) {
             state.bytes.fill(0xc7);
             return Err(CryptoError::Failure);
         }
         match op {
-            Hash::Init => self.transcript.clear(),
-            Hash::Update => self.transcript.extend_from_slice(input),
-            // Core's integration fixture independently checks actual SHA-256.
+            Hash::Sha384Init => self.transcript.clear(),
+            Hash::Sha384Update => self.transcript.extend_from_slice(input),
+            // Core's integration fixture independently checks actual SHA-384.
             // This fixture isolates transcript and primitive-lifetime ordering.
-            Hash::Final => output.fill(0xd1),
+            Hash::Sha384Final => output.fill(0xd1),
             Hash::Abort => state.bytes.fill(0x00),
+            _ => unreachable!(),
         }
         Ok(())
     }
-    fn p256_sign(
+    fn p384_sign(
         &mut self,
-        key: &[u8; 32],
-        digest: &[u8; 32],
-        output: &mut [u8; 64],
+        key: &[u8; 48],
+        digest: &[u8; 48],
+        output: &mut [u8; 96],
     ) -> Result<(), CryptoError> {
         self.events.borrow_mut().push("sign");
-        assert_eq!(key, &[0x19; 32]);
-        assert_eq!(digest, &[0xd1; 32]);
+        assert_eq!(key, &[0x19; 48]);
+        assert_eq!(digest, &[0xd1; 48]);
         output.fill(0x01);
         if self.fault == Some(Fault::Sign) {
             Err(CryptoError::Failure)
@@ -168,7 +170,7 @@ impl Device for Fixture {
 }
 impl Memory for Fixture {
     fn wipe(&self, bytes: &mut [u8]) {
-        self.events.borrow_mut().push(if bytes == [0x19; 32] {
+        self.events.borrow_mut().push(if bytes == [0x19; 48] {
             "wipe-key"
         } else {
             "wipe"
@@ -186,7 +188,7 @@ impl Profile<Family> for Material {
     fn cancelled() -> Error {
         Error::Cancelled
     }
-    fn key(output: &mut [u8; 32], platform: &mut Platform<'_, Family>) -> Result<(), Error> {
+    fn key(output: &mut [u8; 48], platform: &mut Platform<'_, Family>) -> Result<(), Error> {
         platform.storage.events.borrow_mut().push("key");
         output.fill(0x19);
         if platform.storage.fault == Some(Fault::Key) {
@@ -412,7 +414,7 @@ fn retained_make_rewinds_once_and_closes_on_attestation_failure() {
 #[test]
 fn every_hash_failure_aborts_both_primitives_before_erasing_the_session() {
     for params in mldsa::PARAMETER_SETS {
-        for op in [Hash::Init, Hash::Update, Hash::Final] {
+        for op in [Hash::Sha384Init, Hash::Sha384Update, Hash::Sha384Final] {
             let request = plan(params.algorithm, Mode::Make);
             let mut harness = Harness::new(Some(Fault::Hash(op as u8)));
             let mut framing = Framing::new();

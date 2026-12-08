@@ -101,7 +101,10 @@ impl Platform {
 }
 impl canokey_ctap::platform_api::Attestation for Platform {
     type Error = &'static str;
-    fn key(&mut self, _: &mut [u8; HASH_BYTES]) -> Result<usize, Self::Error> {
+    fn key(
+        &mut self,
+        _: &mut [u8; canokey_ctap::provision::PRIVATE_KEY_BYTES],
+    ) -> Result<usize, Self::Error> {
         panic!("plan construction must not read an attestation key");
     }
     fn certificate_length(&mut self) -> Result<usize, Self::Error> {
@@ -227,7 +230,7 @@ fn reference(request: &Request, make: bool, auth: &[u8], signature: &[u8]) -> Ve
         }
         e.u8(0x02).bytes(auth).u8(0x03);
         if make {
-            e.map(3).str("alg").i8(-7).str("sig");
+            e.map(3).str("alg").i32(-35).str("sig");
         }
         e.bytes(signature);
         if make {

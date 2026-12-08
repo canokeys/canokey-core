@@ -343,7 +343,7 @@ impl<B: crate::platform_api::Backends> canokey_ctap::attestation::Backend
         let p = &mut *self.platform;
         let auth_len = self.auth_len;
         let sign_algorithm = if statement.provisioned() {
-            alg::P256
+            alg::P384
         } else {
             request.algorithm
         };
