@@ -67,9 +67,8 @@ through its platform profile.
   Ed25519 (-19) for Ed25519. Ed448 (-53), ML-DSA-65, ML-DSA-44, ML-DSA-87
   and SM2 are also available. GetInfo advertises both identifiers for each
   supported pair. Registration selects the first supported entry in the
-  client's list and uses its identifier in the credential public key and
-  packed self-attestation. ML-DSA registration requires provisioned P-384
-  packed attestation.
+  client's list and uses its identifier in the credential public key.
+  Registration requires provisioned P-384 packed attestation.
   Discoverable credentials, exclusion, credProtect, minPinLength (RP allowlist),
   credBlob (32 bytes), largeBlobKey, hmac-secret/hmac-secret-mc (protocols 1/2),
   and thirdPartyPayment are implemented.
@@ -102,7 +101,7 @@ seed derivation until signing.
 Ed448 uses COSE algorithm -53 and an OKP key with curve 7 and a 57-byte
 public value. Handle scheme `0x06` derives the seed from the first 57 bytes
 of HMAC-SHA-512 over the seed-domain prefix, handle prefix and RP hash, using
-the CTAP master key. Assertions and packed self-attestation sign
+the CTAP master key. Assertions sign
 `authenticatorData || clientDataHash` and return 114 raw signature bytes.
 
 Records `0x50` through `0x68` hold 100 discoverable credentials in groups of
@@ -134,7 +133,7 @@ no whole-blob RAM buffer or Flash request cache is used.
 ## ES384 credentials
 
 ES384 uses COSE algorithm `-35`, EC2 curve `2` and 48-byte affine
-coordinates. Assertions and packed self-attestation use DER ECDSA signatures
+coordinates. Assertions use DER ECDSA signatures
 over SHA-384 of `authData || clientDataHash`.
 
 The credential ID keeps its 34-byte layout with a dedicated scheme byte.
@@ -156,7 +155,7 @@ SM2 signs `SM3(ZA || authData || clientDataHash)` with the standard identity
 ES256 and ES384 signatures use DER. A small key-service digest operation computes ZA
 and SM3 using existing primitives. It keeps the SM3 context in a separate frame
 from ordinary ECC signing. The host test uses the independent Python SM2 group
-and SM3 implementation for self-attestation and assertion verification, including
+and SM3 implementation for assertion verification, including
 resident enumeration, RP/algorithm-tamper rejection and restart persistence.
 
 ## Secret extensions and credential responses
@@ -541,8 +540,7 @@ original ordering, UV/algorithm filtering, RP grouping and cursor advancement.
 Management's metadata counter retains its different behavior for malformed
 records, so it does not use the strict reader. No record-count cache is added.
 Attestation callers share exact key-length and required-certificate checks,
-while retaining their storage-call order, self-attestation rules, status mapping
-and secret cleanup.
+status mapping and secret cleanup.
 
 ## ML-DSA response streaming
 
@@ -617,15 +615,13 @@ authorization and key agreement.
 
 ## Packed attestation material
 
-Provisioned packed attestation uses ES384 (COSE `-35`) for every credential
-algorithm. ADMIN INS `0x01` accepts a 48-byte big-endian P-384 scalar. The
-certificate must fit within 1152 bytes. With a nonempty certificate, a missing
-key, a key of the wrong length or a storage error returns CTAP `0x7F` before
-publishing a response. Temporary key bytes are wiped on every exit.
-
-With an empty or absent certificate, ordinary makeCredential uses
-self-attestation without reading the manufacturing key. ML-DSA registrations
-require a nonempty certificate.
+Every makeCredential uses packed ES384 (COSE `-35`) attestation. ADMIN INS
+`0x01` accepts a 48-byte big-endian P-384 scalar. The authenticator checks for a
+nonempty certificate of at most 1152 bytes before reading the attestation key.
+Invalid lengths, missing material or storage errors return CTAP `0x7F` before
+publishing a registration response. Temporary key material is wiped on failure.
+getAssertion signs with the credential key and can run without manufacturing
+attestation material.
 
 ## Reader logical power and device reset
 
@@ -640,8 +636,8 @@ protected by the transport's power-command admission checks.
 
 CTAP installation initializes only volatile boot state. It does not read,
 rewrite or erase attestation material, SM2 settings, master, PIN/policy, counter,
-largeBlob or resident records. Missing manufacturing material is not authority
-to reset credentials; self-attested credentials survive subsequent boots.
+largeBlob or resident records. Existing credentials survive boots with missing
+manufacturing material.
 
 Commands use shared admission functions for SM2 settings and attestation
 material. Missing SM2 settings use the provisioning default. Malformed/short

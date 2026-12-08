@@ -2,7 +2,7 @@
 #![cfg(feature = "streaming")]
 use canokey_ctap::{
     credential::{ID_BYTES, Id},
-    provision::{self, CertificatePolicy},
+    provision,
     resident::Entry,
     response::encoding::Encoder,
     streaming::{
@@ -139,8 +139,7 @@ impl Construction for Profile {
         }
     }
     fn certificate(platform: &mut Platform) -> Result<usize, Self::Error> {
-        provision::certificate_length(platform, CERTIFICATE_LIMIT, CertificatePolicy::Required)
-            .map_err(|_| "certificate-length")
+        provision::certificate_length(platform, CERTIFICATE_LIMIT).map_err(|_| "certificate-length")
     }
     fn extensions(
         platform: &mut Platform,

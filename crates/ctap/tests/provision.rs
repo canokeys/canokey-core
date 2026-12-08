@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 use canokey_ctap::{
     platform_api::Attestation,
-    provision::{self, CertificatePolicy, PRIVATE_KEY_BYTES, ReadError},
+    provision::{self, PRIVATE_KEY_BYTES, ReadError},
 };
 
 struct Material {
@@ -59,38 +59,31 @@ fn key_admission_preserves_source_error_and_does_not_read_certificate_or_hide_pa
 #[test]
 fn certificate_profiles_preserve_optional_zero_limits_and_no_key_access() {
     for maximum in [1024, 1152] {
-        for optional in [false, true] {
-            for result in [
-                Ok(0),
-                Ok(1),
-                Ok(maximum - 1),
-                Ok(maximum),
-                Ok(maximum + 1),
-                Ok(usize::MAX),
-                Err(0x42),
-            ] {
-                let mut material = Material {
-                    key_result: Err(0x43),
-                    certificate_result: result,
-                    keys: 0,
-                    lengths: 0,
-                };
-                let policy = if optional {
-                    CertificatePolicy::Optional
-                } else {
-                    CertificatePolicy::Required
-                };
-                let expected = match result {
-                    Ok(n) if n <= maximum && (optional || n != 0) => Ok(n),
-                    Ok(_) => Err(ReadError::Length),
-                    Err(error) => Err(ReadError::Source(error)),
-                };
-                assert_eq!(
-                    provision::certificate_length(&mut material, maximum, policy),
-                    expected
-                );
-                assert_eq!((material.keys, material.lengths), (0, 1));
-            }
+        for result in [
+            Ok(0),
+            Ok(1),
+            Ok(maximum - 1),
+            Ok(maximum),
+            Ok(maximum + 1),
+            Ok(usize::MAX),
+            Err(0x42),
+        ] {
+            let mut material = Material {
+                key_result: Err(0x43),
+                certificate_result: result,
+                keys: 0,
+                lengths: 0,
+            };
+            let expected = match result {
+                Ok(n) if n <= maximum && n != 0 => Ok(n),
+                Ok(_) => Err(ReadError::Length),
+                Err(error) => Err(ReadError::Source(error)),
+            };
+            assert_eq!(
+                provision::certificate_length(&mut material, maximum),
+                expected
+            );
+            assert_eq!((material.keys, material.lengths), (0, 1));
         }
     }
 }

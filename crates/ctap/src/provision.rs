@@ -10,12 +10,6 @@ pub enum ReadError<E> {
     Length,
 }
 
-#[derive(Clone, Copy)]
-pub enum CertificatePolicy {
-    Required,
-    Optional,
-}
-
 /// The output remains caller-owned, including on short or failed reads. The
 /// caller must wipe partially supplied key bytes on every failure/close path.
 pub fn key<S: Attestation>(
@@ -28,56 +22,17 @@ pub fn key<S: Attestation>(
     }
 }
 
-/// Required certificates reject zero; optional zero means unprovisioned. Each
-/// product supplies its existing storage limit and retains fallback/error policy.
+/// Require a nonempty certificate within the product storage limit.
 pub fn certificate_length<S: Attestation>(
     source: &mut S,
     maximum: usize,
-    policy: CertificatePolicy,
 ) -> Result<usize, ReadError<S::Error>> {
     let length = source.certificate_length().map_err(ReadError::Source)?;
-    if length > maximum || (length == 0 && matches!(policy, CertificatePolicy::Required)) {
+    if length == 0 || length > maximum {
         Err(ReadError::Length)
     } else {
         Ok(length)
     }
-}
-
-/// Product capabilities classify missing records and malformed material using
-/// their existing error mapping. Key reads admit exactly PRIVATE_KEY_BYTES.
-pub trait SelectionSource {
-    type Error;
-    fn certificate_length(&mut self) -> Result<usize, Self::Error>;
-    fn key(&mut self, output: &mut [u8; PRIVATE_KEY_BYTES]) -> Result<(), Self::Error>;
-    fn missing(error: &Self::Error) -> bool;
-    fn invalid() -> Self::Error;
-}
-
-/// A missing or empty certificate selects self attestation without key access.
-/// A nonempty certificate must fit the bound and have a readable, admitted key;
-/// missing/corrupt keys and source failures cannot fall back to self attestation.
-/// Partial/failed key reads remain in `output`; its owner must erase that loan
-/// on every exit before signing or publishing a response. Strict PQ material
-/// admission continues to require a nonempty certificate through its own entry.
-#[inline(always)]
-pub fn select<S: SelectionSource>(
-    source: &mut S,
-    output: &mut [u8; PRIVATE_KEY_BYTES],
-    maximum: usize,
-) -> Result<usize, S::Error> {
-    let length = match source.certificate_length() {
-        Ok(length) => length,
-        Err(error) if S::missing(&error) => 0,
-        Err(error) => return Err(error),
-    };
-    if length > maximum {
-        return Err(S::invalid());
-    }
-    if length == 0 {
-        return Ok(0);
-    }
-    source.key(output)?;
-    Ok(length)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

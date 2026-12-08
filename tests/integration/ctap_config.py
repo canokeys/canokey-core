@@ -146,19 +146,11 @@ def run(wire):
             wire.command(f"REMOVE {certificate_record}")
         else:
             wire.command(f"RECORD {certificate_record} {certificate.hex()}")
-        # This one-shot read fault must survive self attestation and strict-PQ
-        # certificate rejection: neither path may read the provisioned key.
+        # Reject before reading the provisioned key on either registration path.
         wire.command(f"FAIL_READ {key_record}")
-        for algorithm in [-7, -8, -35, -53]:
-            result = call(1, request | {4: [{"type": "public-key", "alg": algorithm}]})
-            assert result[1] == "packed"
-            assert set(result[3]) == {"alg", "sig"}
-            assert result[3]["alg"] == algorithm
-            credential = AuthenticatorData(result[2]).credential_data
-            verify_credential(credential.public_key, result[2] + request[1], result[3]["sig"])
-        for algorithm in [-49, -48, -50]:
+        for algorithm in [-7, -8, -35, -53, -49, -48, -50]:
             call(1, request | {4: [{"type": "public-key", "alg": algorithm}]}, 0x7f)
-            card.cmd("strict PQ needs a certificate", 0xc0, status=0x6986)
+            card.cmd("no partial registration without a certificate", 0xc0, status=0x6986)
         admin()
         card.cmd("verify before certificate restore", 0x20, data=b"123456")
         card.cmd("restore certificate through ISO chaining", 2, data=saved_certificate)
@@ -186,8 +178,6 @@ CERTIFICATE_RECORD = 0x6c
 BOOT_CASES = (
     "missing-key", "short-key", "empty-cert", "missing-cert", "malformed-cert", "key-io",
     "missing-sm2", "short-sm2", "invalid-sm2", "sm2-io",
-    "unprovisioned-es256", "unprovisioned-ed25519",
-    "unprovisioned-esp256", "unprovisioned-esp384", "unprovisioned-ed25519-explicit",
 )
 
 
@@ -196,11 +186,6 @@ def boot_preserves(wire, damage):
     default = bytes.fromhex("00000009ffffffca")
     custom = bytes.fromhex("800000007fffffff")
     client_hash = hashlib.sha256(b"boot preservation").digest()
-    unprovisioned = damage.startswith("unprovisioned-")
-    algorithm = {
-        "unprovisioned-ed25519": -8, "unprovisioned-esp256": -9,
-        "unprovisioned-esp384": -51, "unprovisioned-ed25519-explicit": -19,
-    }.get(damage, -7)
     def admin():
         card.cmd("admin", 0xa4, 4, data=bytes.fromhex("f000000000"))
     def fido():
@@ -224,21 +209,13 @@ def boot_preserves(wire, damage):
     admin()
     card.cmd("verify", 0x20, data=b"123456")
     card.cmd("custom SM2 before reboot", 0x12, data=custom)
-    if unprovisioned:
-        for record in (KEY_RECORD, CERTIFICATE_RECORD, SM2_RECORD):
-            wire.command(f"REMOVE {record}")
     fido()
     registration = {1: client_hash, 2: {"id": "boot.example"}, 3: {"id": b"boot"},
-                    4: [{"type": "public-key", "alg": algorithm}], 7: {"rk": True}}
+                    4: [{"type": "public-key", "alg": -7}], 7: {"rk": True}}
     made = call(1, registration)
     credential = AuthenticatorData(made[2]).credential_data
-    if unprovisioned:
-        assert set(made[3]) == {"alg", "sig"} and made[3]["alg"] == algorithm
-        verify_credential(credential.public_key, made[2] + client_hash, made[3]["sig"])
-        saved_certificate = None
-    else:
-        verify_attestation(made, client_hash)
-        saved_certificate = made[3]["x5c"][0]
+    verify_attestation(made, client_hash)
+    saved_certificate = made[3]["x5c"][0]
     descriptor = {"id": credential.credential_id, "type": "public-key"}
     assertion = {1: "boot.example", 2: client_hash, 3: [descriptor]}
     protocol = PinProtocolV1()
@@ -298,7 +275,7 @@ def boot_preserves(wire, damage):
             card.cmd("repair settings", 0x12, data=custom)
         fido()
     assert call(4)[4]["clientPin"] is True
-    expected_sm2 = -54 if damage == "missing-sm2" or unprovisioned else 2147483647
+    expected_sm2 = -54 if damage == "missing-sm2" else 2147483647
     assert call(4)[10][-4]["alg"] == expected_sm2
     signed = call(2, assertion)
     verify_credential(credential.public_key, signed[2] + client_hash, signed[3])
@@ -314,23 +291,14 @@ def boot_preserves(wire, damage):
     pin_hash = protocol.encrypt(secret, hashlib.sha256(b"12345678").digest()[:16])
     token = protocol.decrypt(secret, call(6, {1: 1, 2: 5, 3: public, 6: pin_hash})[2])
     assert len(token) == 32 and any(token), "the original PIN must still authorize"
-    if damage in ("missing-key", "short-key", "key-io"):
+    if damage in ("missing-key", "short-key", "key-io", "missing-cert", "empty-cert"):
         call(1, registration | {7: {"rk": False}}, 0x7f)
         card.cmd("no fallback or partial registration", 0xc0, status=0x6986)
-    if damage in ("missing-cert", "empty-cert") or unprovisioned:
-        fresh = call(1, registration | {7: {"rk": False}})
-        assert set(fresh[3]) == {"alg", "sig"}
-        assert fresh[3]["alg"] == algorithm
-        verify_credential(AuthenticatorData(fresh[2]).credential_data.public_key,
-                          fresh[2] + client_hash, fresh[3]["sig"])
     # Repair through the public ADMIN path, which streams the certificate.
     admin()
     card.cmd("verify to restore manufacturing material", 0x20, data=b"123456")
-    if unprovisioned:
-        verify_attestation = provision(card)
-    else:
-        card.cmd("restore key", 1, data=saved_key)
-        card.cmd("restore certificate", 2, data=saved_certificate)
+    card.cmd("restore key", 1, data=saved_key)
+    card.cmd("restore certificate", 2, data=saved_certificate)
     card.cmd("restore SM2", 0x12, data=custom)
     before = snapshot()
     wire.command("RESET")

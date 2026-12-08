@@ -32,10 +32,6 @@ fn main() {
         e.map(3)?.u8(1)?.str("packed")?.u8(2)?;
         Ok(())
     });
-    fragment(&mut out, "SELF_ATTESTATION", |e| {
-        e.map(2)?.str("alg")?;
-        Ok(())
-    });
     fragment(&mut out, "ATTESTATION", |e| {
         e.map(3)?.str("alg")?.i32(cose::ES384)?.str("sig")?;
         Ok(())

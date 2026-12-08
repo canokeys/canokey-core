@@ -176,8 +176,7 @@ The outlined extension stage takes the existing request, workspace and platform
 as separate loans and prepares only public field metadata. Product capabilities
 retain algorithm admission, SM2 policy, key generation, crypto, signing, resident
 commit, segmented public-key assembly and response publication. Classic public
-length/self-attestation helpers exclude PQ variants already dispatched by the
-shared constructor; no algorithm is added or disabled by that distinction.
+key lengths apply to algorithms handled by the classic constructor.
 
 
 `signing::sign` owns the ordinary signing pipeline. The selected algorithm defines the transcript,
@@ -197,15 +196,10 @@ its backend; outer owners erase provisional output and keys. Core prepares its
 PQ stream before publication, using its existing shared workspace and peer-copy
 reservation rather than retaining another response or credential buffer.
 
-`provision::select` owns ordinary attestation material selection over the
-caller's existing temporary key loan. Missing or zero-length certificates select
-self attestation without key access. Nonempty certificates must fit the source's
-bound and have an exactly sized readable key; missing keys, malformed lengths
-and IO failures are errors, without self fallback. Source capabilities preserve
-record validation and map missing certificate metadata explicitly. Callers erase
-partial temporary keys before signing/publication and retain certificate reload
-ownership. Strict PQ registration still requires both materials without fallback.
-
+`provision::certificate_length` requires a nonempty certificate within the
+product limit. `provision::key` admits only an exactly sized P-384 attestation
+key. The product checks the certificate before reading the key and owns erasure
+of partial reads, signing and response publication.
 
 With the explicit `streaming` feature, `streaming` owns the ML-DSA response
 engine. It stages clientDataHash/seed into the existing 768-byte framing view,
@@ -232,14 +226,6 @@ product orchestration work. Portable engine tests run with:
 cargo test -p canokey-ctap --features streaming
 ```
 
-
-`attestation::execute` sequences ordinary material selection, fallback, signing
-and consuming response assembly. Assertions bypass material reads. A nonzero
-admitted certificate selects provisioned P-256; zero follows an explicit
-`SignCredential` or `Return` fallback profile, preserving the existing owner of
-self signing. Selection/signing errors cannot fall back or enter response work.
-The signature remains a length in existing workspace backing or a native return
-value; adapters and signature owners are released on every exit.
 
 `signing::Primitive` and `signing::prepare` share transcript/algorithm/raw-length
 policy before wire conversion. `Backend` adds conversion for existing output

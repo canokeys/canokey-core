@@ -5,14 +5,7 @@ use canokey_ctap::response::{
 };
 
 // Independent CTAP map encoding, retaining the product field/read sequence.
-fn reference(
-    e: &mut Encoder<&mut [u8]>,
-    make: bool,
-    algorithm: Option<i32>,
-    user: bool,
-    count: u8,
-    blob: bool,
-) {
+fn reference(e: &mut Encoder<&mut [u8]>, make: bool, user: bool, count: u8, blob: bool) {
     e.map(3 + u64::from(user) + u64::from(count > 1) + u64::from(blob));
     if make {
         e.u8(0x01).str("packed").u8(0x02);
@@ -27,14 +20,10 @@ fn reference(
     }
     e.bytes(&[0x33; 37]).u8(0x03);
     if make {
-        if let Some(algorithm) = algorithm {
-            e.map(2).str("alg").i32(algorithm).str("sig");
-        } else {
-            e.map(3).str("alg").i32(-35).str("sig");
-        }
+        e.map(3).str("alg").i32(-35).str("sig");
     }
     e.bytes(&[0x44; 64]);
-    if make && algorithm.is_none() {
+    if make {
         e.str("x5c").array(1).bytes(&[0x55; 70]);
     }
     if user {
@@ -55,45 +44,41 @@ fn user(e: &mut Encoder<&mut [u8]>) -> Result<(), u8> {
 #[test]
 fn classic_envelopes_match_independent_maps_at_every_output_capacity() {
     for make in [false, true] {
-        for algorithm in [None, Some(-7), Some(-8), Some(-65537)] {
-            for include_user in [false, true] {
-                for count in [0, 1, 2, 255] {
-                    for blob in [false, true] {
-                        let envelope = Envelope {
-                            make,
-                            id: b"ID",
-                            user: include_user,
-                            count,
-                            blob_key: blob.then_some(&[0x66; 32][..]),
-                        };
-                        let certificate =
-                            (make && algorithm.is_none()).then_some(Body::Bytes(&[0x55; 70]));
-                        let mut expected = [0x00; 384];
-                        let mut e = Encoder::new(&mut expected[..]);
-                        reference(&mut e, make, algorithm, include_user, count, blob);
-                        e.finish().unwrap();
-                        let length = 384 - e.writer().len();
-                        for capacity in 0..=length {
-                            let mut backing = [0xa5; 386];
-                            let mut e = Encoder::new(&mut backing[1..1 + capacity]);
-                            let result = reply::assemble(
-                                &mut e,
-                                &envelope,
-                                Body::Bytes(&[0x33; 37]),
-                                algorithm,
-                                &[0x44; 64],
-                                certificate,
-                                user,
-                            );
-                            if capacity == length {
-                                assert!(result.is_ok());
-                                assert_eq!(&backing[1..1 + capacity], &expected[..length]);
-                            } else {
-                                assert!(result.is_err());
-                            }
-                            assert_eq!(backing[0], 0xa5);
-                            assert!(backing[1 + capacity..].iter().all(|b| *b == 0xa5));
+        for include_user in [false, true] {
+            for count in [0, 1, 2, 255] {
+                for blob in [false, true] {
+                    let envelope = Envelope {
+                        make,
+                        id: b"ID",
+                        user: include_user,
+                        count,
+                        blob_key: blob.then_some(&[0x66; 32][..]),
+                    };
+                    let certificate = make.then_some(Body::Bytes(&[0x55; 70]));
+                    let mut expected = [0x00; 384];
+                    let mut e = Encoder::new(&mut expected[..]);
+                    reference(&mut e, make, include_user, count, blob);
+                    e.finish().unwrap();
+                    let length = 384 - e.writer().len();
+                    for capacity in 0..=length {
+                        let mut backing = [0xa5; 386];
+                        let mut e = Encoder::new(&mut backing[1..1 + capacity]);
+                        let result = reply::assemble(
+                            &mut e,
+                            &envelope,
+                            Body::Bytes(&[0x33; 37]),
+                            &[0x44; 64],
+                            certificate,
+                            user,
+                        );
+                        if capacity == length {
+                            assert!(result.is_ok());
+                            assert_eq!(&backing[1..1 + capacity], &expected[..length]);
+                        } else {
+                            assert!(result.is_err());
                         }
+                        assert_eq!(backing[0], 0xa5);
+                        assert!(backing[1 + capacity..].iter().all(|b| *b == 0xa5));
                     }
                 }
             }
@@ -118,7 +103,6 @@ fn external_auth_and_certificate_insertions_reconstruct_the_exact_reply() {
                 &mut e,
                 &envelope,
                 Body::External(37),
-                None,
                 &[0x44; 64],
                 Some(Body::External(70)),
                 user,
@@ -135,7 +119,7 @@ fn external_auth_and_certificate_insertions_reconstruct_the_exact_reply() {
             reconstructed.extend_from_slice(&backing[cert_at..used]);
             let mut expected = [0x00; 384];
             let mut e = Encoder::new(&mut expected[..]);
-            reference(&mut e, true, None, include_user, count, true);
+            reference(&mut e, true, include_user, count, true);
             e.finish().unwrap();
             let length = 384 - e.writer().len();
             assert_eq!(reconstructed, expected[..length]);
@@ -155,7 +139,7 @@ fn deferred_user_read_keeps_encoding_error_precedence_and_partial_prefix() {
     let mut wire = [0x00; 256];
     let mut e = Encoder::new(&mut wire[..]);
     reply::start(&mut e, &envelope, Body::Bytes(&[0x33; 37])).unwrap();
-    reply::statement(&mut e, false, None, &[0x44; 64], None).unwrap();
+    reply::statement(&mut e, false, &[0x44; 64], None).unwrap();
     let user_key_at = 256 - e.writer().len();
     for capacity in 0..=user_key_at + 8 {
         let mut output = [0xa5; 256];
@@ -165,7 +149,6 @@ fn deferred_user_read_keeps_encoding_error_precedence_and_partial_prefix() {
             &mut e,
             &envelope,
             Body::Bytes(&[0x33; 37]),
-            None,
             &[0x44; 64],
             None,
             |e| {
@@ -200,9 +183,8 @@ fn staged_materialized_user_and_complete_envelopes_match() {
         &mut e,
         &envelope,
         Body::External(37),
-        Some(-8),
         &[0x44; 64],
-        None,
+        Some(Body::External(70)),
         user,
     )
     .unwrap();
@@ -212,7 +194,7 @@ fn staged_materialized_user_and_complete_envelopes_match() {
         let mut e = Encoder::new(&mut output[1..1 + capacity]);
         let result = (|| {
             reply::start(&mut e, &envelope, Body::External(37))?;
-            reply::statement(&mut e, true, Some(-8), &[0x44; 64], None)?;
+            reply::statement(&mut e, true, &[0x44; 64], Some(Body::External(70)))?;
             reply::tail(&mut e, &envelope, user).map_err(|_| EncodeError)
         })();
         if capacity == length {
@@ -298,7 +280,7 @@ fn pq_markers_reconstruct_both_profiles_and_reject_every_short_framing() {
                         )
                         .unwrap();
                     let signature_at = if make {
-                        reply::statement_prefix(&mut e, true, None).unwrap();
+                        reply::statement_prefix(&mut e, true);
                         256 - e.writer().len()
                     } else {
                         256 - reply::signature_header(&mut e, signature.len())
@@ -349,7 +331,7 @@ fn pq_markers_reconstruct_both_profiles_and_reject_every_short_framing() {
                                 Body::External(auth.len()),
                             )?;
                             if make {
-                                reply::statement_prefix(&mut e, true, None)?;
+                                reply::statement_prefix(&mut e, true);
                                 reply::certificate_body(&mut e, Body::External(certificate.len()));
                             } else {
                                 reply::signature_header(&mut e, signature.len());

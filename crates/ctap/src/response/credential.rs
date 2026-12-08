@@ -96,69 +96,25 @@ pub fn start_fields(
     }
     Ok(auth.write(e))
 }
-/// The platform may supply a provisioned packed statement after this key.
-#[inline(always)]
-pub fn statement_key(e: &mut Encoder<&mut [u8]>) -> Result<(), EncodeError> {
-    e.u8(assertion_response::SIGNATURE);
-    Ok(())
-}
 #[inline(always)]
 pub fn statement(
     e: &mut Encoder<&mut [u8]>,
     make: bool,
-    self_algorithm: Option<i32>,
     signature: &[u8],
     certificate: Option<Body<'_>>,
 ) -> Result<Option<usize>, EncodeError> {
-    statement_key(e)?;
-    statement_value(e, make, self_algorithm, signature)?;
-    let remaining = if let Some(certificate) = certificate {
-        Some(certificate_body(e, certificate))
-    } else {
-        None
-    };
-    Ok(remaining)
+    statement_prefix(e, make);
+    e.bytes(signature);
+    Ok(certificate.map(|body| certificate_body(e, body)))
 }
 /// Packed statement prefix without a signature body. The PQ owner inserts its
 /// encoded DER signature (including the byte-string header) at this exact point.
 #[inline(always)]
-pub fn statement_prefix(
-    e: &mut Encoder<&mut [u8]>,
-    make: bool,
-    self_algorithm: Option<i32>,
-) -> Result<(), EncodeError> {
-    statement_key(e)?;
-    statement_value_prefix(e, make, self_algorithm)
-}
-/// Statement value after an already emitted response field key. The borrowed
-/// provisioned owner reloads its certificate only after this prefix fits.
-#[inline(always)]
-pub fn statement_value(
-    e: &mut Encoder<&mut [u8]>,
-    make: bool,
-    self_algorithm: Option<i32>,
-    signature: &[u8],
-) -> Result<(), EncodeError> {
-    statement_value_prefix(e, make, self_algorithm)?;
-    e.bytes(signature);
-    Ok(())
-}
-#[inline(always)]
-fn statement_value_prefix(
-    e: &mut Encoder<&mut [u8]>,
-    make: bool,
-    self_algorithm: Option<i32>,
-) -> Result<(), EncodeError> {
+pub fn statement_prefix(e: &mut Encoder<&mut [u8]>, make: bool) {
+    e.u8(assertion_response::SIGNATURE);
     if make {
-        if let Some(algorithm) = self_algorithm {
-            e.encoded(encoding::SELF_ATTESTATION)
-                .i32(algorithm)
-                .str("sig");
-        } else {
-            e.encoded(encoding::ATTESTATION);
-        }
+        e.encoded(encoding::ATTESTATION);
     }
-    Ok(())
 }
 /// An external PQ signature already has its byte-string header here; its owner
 /// inserts only signature bytes after the returned physical position.
@@ -231,14 +187,12 @@ pub fn assemble<E>(
     e: &mut Encoder<&mut [u8]>,
     envelope: &Envelope<'_>,
     auth: Body<'_>,
-    self_algorithm: Option<i32>,
     signature: &[u8],
     certificate: Option<Body<'_>>,
     user: impl FnOnce(&mut Encoder<&mut [u8]>) -> Result<(), E>,
 ) -> Result<Layout, Error<E>> {
     let auth_remaining = start(e, envelope, auth)?;
-    let certificate_remaining =
-        statement(e, envelope.make, self_algorithm, signature, certificate)?;
+    let certificate_remaining = statement(e, envelope.make, signature, certificate)?;
     tail(e, envelope, |e| {
         // A deferred user read must not run after any earlier encoding failure,
         // including a USER key that did not fit in the output suffix.

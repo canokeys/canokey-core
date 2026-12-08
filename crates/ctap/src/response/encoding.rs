@@ -174,9 +174,3 @@ pub fn mldsa_public_header(e: &mut Encoder<&mut [u8]>, algorithm: u8) -> Result<
         .bytes_len(params.public_bytes as u64);
     e.finish()
 }
-/// Packed self-attestation map followed by the signature key, no signature body.
-#[inline(always)]
-pub fn self_attestation(e: &mut Encoder<&mut [u8]>, algorithm: i32) -> Result<(), EncodeError> {
-    e.encoded(SELF_ATTESTATION).i32(algorithm).str("sig");
-    e.finish()
-}

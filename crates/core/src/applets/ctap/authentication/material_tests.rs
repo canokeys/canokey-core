@@ -3,8 +3,7 @@ extern crate std;
 use super::*;
 use crate::platform_api::*;
 use crate::runtime::workspace::SessionWorkspace;
-use canokey_ctap::attestation::Backend as _;
-use std::{cell::RefCell, vec, vec::Vec};
+use std::{vec, vec::Vec};
 
 const PRIVATE_BYTES: usize = canokey_ctap::provision::PRIVATE_KEY_BYTES;
 const KEY_BYTE: u8 = 0x37;
@@ -97,13 +96,13 @@ impl Crypto for Primitives {
         _: &[u8],
         output: &mut [u8],
     ) -> Result<usize, CryptoError> {
-        assert_eq!(algorithm, alg::P256);
         match operation {
             KeyOperation::Public => {
+                assert_eq!(algorithm, alg::P256);
                 output[..64].fill(0x44);
                 Ok(64)
             }
-            KeyOperation::EcSign => {
+            KeyOperation::EcSignSha384 => {
                 self.signs += 1;
                 panic!("material rejection must precede signing")
             }
@@ -133,128 +132,10 @@ impl Device for DeviceFixture {
     }
     fn led(&mut self, _: bool) {}
 }
-#[derive(Default)]
-struct Wipes(RefCell<Vec<Vec<u8>>>);
+struct Wipes;
 impl Memory for Wipes {
     fn wipe(&self, output: &mut [u8]) {
-        self.0.borrow_mut().push(output.to_vec());
         output.fill(0x00);
-    }
-}
-
-#[test]
-fn classic_material_owner_admits_certificate_before_reading_key_and_erases_temporary_key() {
-    for certificate in [
-        Ok(0),
-        Ok(1),
-        Ok(super::super::provision::CERT_LIMIT),
-        Ok(super::super::provision::CERT_LIMIT + 1),
-        Err(StorageError::Missing),
-        Err(StorageError::Unavailable),
-        Err(StorageError::Uncertain),
-    ] {
-        for key in [
-            Ok(0),
-            Ok(PRIVATE_BYTES - 1),
-            Ok(PRIVATE_BYTES),
-            Ok(PRIVATE_BYTES + 1),
-            Err(StorageError::Missing),
-            Err(StorageError::Unavailable),
-            Err(StorageError::Uncertain),
-        ] {
-            let mut store = Store::new(certificate, key);
-            let mut crypto = Primitives::default();
-            let memory = Wipes::default();
-            let mut device = DeviceFixture;
-            let mut backing = SessionWorkspace::new();
-            let mut workspace = backing.classic();
-            workspace.key.bytes.fill(WORKSPACE_BYTE);
-            workspace.input.fill(WORKSPACE_BYTE);
-            workspace.output.fill(WORKSPACE_BYTE);
-            let hmac = super::super::hmac_secret::Prepared::new();
-            let request = Signing {
-                id: &[0x00; credential::ID_BYTES],
-                rp: &[0x31; 32],
-                client_hash: &[0x42; 32],
-                algorithm: alg::P256,
-                sm2: super::super::settings::Sm2::DEFAULT,
-                make: true,
-                up: true,
-                uv: false,
-                user_slot: None,
-                count: 0,
-                details: false,
-                protection: None,
-                min_pin_length: None,
-                hmac_secret: false,
-                hmac: &hmac,
-                cred_blob: None,
-                get_cred_blob: false,
-                third_party_payment: false,
-            };
-            let mut response = None;
-            let result = ClassicResponse {
-                request: &request,
-                workspace: &mut workspace,
-                platform: &mut Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
-                    storage: &mut store,
-                    crypto: &mut crypto,
-                    device: &mut device,
-                    memory: &memory,
-                },
-                response: &mut response,
-                auth_len: 0,
-            }
-            .select();
-            let reads_key = matches!(certificate, Ok(length) if length != 0 && length <= super::super::provision::CERT_LIMIT);
-            let expected = match certificate {
-                Ok(0) | Err(StorageError::Missing) => Ok(0),
-                Ok(length) if reads_key && key == Ok(PRIVATE_BYTES) => Ok(length),
-                _ => Err(Status::Other),
-            };
-            assert_eq!(result, expected);
-            assert_eq!(
-                store.events,
-                if reads_key {
-                    vec!["certificate", "key"]
-                } else {
-                    vec!["certificate"]
-                }
-            );
-            assert_eq!(store.counter_writes, 0);
-            assert_eq!(crypto.signs, 0);
-            assert!(response.is_none());
-            assert!(
-                workspace
-                    .input
-                    .iter()
-                    .chain(workspace.output.iter())
-                    .all(|byte| *byte == WORKSPACE_BYTE)
-            );
-            let provisioned = expected.is_ok_and(|length| length != 0);
-            if provisioned {
-                assert_eq!(
-                    &workspace.key.bytes[..PRIVATE_BYTES],
-                    &[KEY_BYTE; PRIVATE_BYTES]
-                );
-                assert!(
-                    workspace.key.bytes[PRIVATE_BYTES..]
-                        .iter()
-                        .all(|byte| *byte == 0x00)
-                );
-            } else {
-                // The selector owns its temporary key. Outer credential cleanup
-                // owns the existing credential key on a material error.
-                assert!(
-                    workspace
-                        .key
-                        .bytes
-                        .iter()
-                        .all(|byte| *byte == WORKSPACE_BYTE)
-                );
-            }
-            assert!(memory.0.borrow().iter().any(|bytes| bytes == &[if reads_key { KEY_BYTE } else { 0x00 }; PRIVATE_BYTES]));
-        }
     }
 }
 
@@ -295,6 +176,12 @@ fn make_parameters() -> Parameters {
 #[test]
 fn actual_credential_failure_never_signs_or_publishes_and_erases_all_caller_workspace() {
     for (certificate, key, events) in [
+        (Ok(0), Ok(PRIVATE_BYTES), vec!["certificate"]),
+        (
+            Err(StorageError::Missing),
+            Ok(PRIVATE_BYTES),
+            vec!["certificate"],
+        ),
         (
             Ok(1),
             Err(StorageError::Missing),
@@ -331,7 +218,7 @@ fn actual_credential_failure_never_signs_or_publishes_and_erases_all_caller_work
         let mut store = Store::new(certificate, key);
         let mut crypto = Primitives::default();
         let mut device = DeviceFixture;
-        let memory = Wipes::default();
+        let memory = Wipes;
         let mut backing = SessionWorkspace::new();
         let workspace = backing.classic();
         workspace.key.bytes.fill(WORKSPACE_BYTE);

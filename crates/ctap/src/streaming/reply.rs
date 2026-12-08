@@ -74,8 +74,8 @@ pub struct Buffers<'a> {
 }
 /// Static projections keep workspace and platform loans separate across the
 /// outlined certificate/extension/user stages. Implementations retain no loans
-/// and provide required (nonempty, bounded) certificate admission, never the
-/// ordinary self-attestation fallback. Errors leave publication to the owner.
+/// and admit only nonempty, bounded certificates. Errors leave publication to
+/// the owner.
 pub trait Construction {
     type Request: ?Sized;
     type Workspace: ?Sized;
@@ -221,7 +221,7 @@ pub fn make<C: Construction>(
     output[cose_at..public_at].copy_from_slice(&cose[..cose_prefix_len]);
     output[public_at..public_at + extension_len].copy_from_slice(&input[auth_prefix..auth_end]);
     let mut tail = Encoder::new(&mut output[public_at + extension_len..]);
-    reply::statement_prefix(&mut tail, true, None).map_err(|_| C::invalid())?;
+    reply::statement_prefix(&mut tail, true);
     tail.finish().map_err(|_| C::invalid())?;
     // Stream::attest inserts the encoded DER signature here, exactly once.
     let signature_at = capacity - tail.writer().len();
