@@ -70,8 +70,7 @@ pub fn start(
         auth,
     )
 }
-/// Header metadata is available before a streamed largeBlobKey is derived.
-/// It contains no key bytes or additional response backing.
+/// Response map metadata, including whether a largeBlobKey will be encoded.
 #[derive(Clone, Copy)]
 pub struct Fields {
     pub make: bool,

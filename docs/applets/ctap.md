@@ -10,11 +10,12 @@ status words. Certificate staging owns begin, append, commit and abort together.
 
 Changing from an older record layout requires fresh provisioning.
 The 100 logical slots share 25 physical files, `50`..`68`, four consecutive slots
-per file. Each begins with `CTG1`, four big-endian u16 lengths (zero means absent),
-then present payloads in slot order. Payloads remain at most 327 bytes; the group
-maximum is 1320 bytes. Invalid headers, lengths, truncation and trailing bytes
-fail closed. Reads validate the envelope and requested member; mutations also
-validate copied members before publication.
+per file. Each starts with `CTG2` followed by four big-endian u16 lengths.
+Zero length means absent. Present members follow in slot order. The five
+variable fields fit in a 327-byte member. Policy bit `0x08` adds a 32-byte
+largeBlobKey after those fields, bringing the maximum member and group sizes to
+359 and 1448 bytes. Reads validate the envelope and requested member. Mutations
+also validate copied members before publication.
 
 Mutations stream into the session stage using disjoint existing workspace
 borrows and a single atomic publish. Last-member deletion removes the file.
@@ -89,9 +90,29 @@ Record `4e` holds a 32-byte random master; `4f` holds the four-byte big-endian
 signature counter. A 34-byte credential ID contains the credential scheme,
 policy flags, a 16-byte nonce and a 16-byte authentication tag. The scheme
 distinguishes both COSE identifiers in each pair, including when credential
-management exports the public key. HMAC domains separate handle tags,
-private keys and largeBlob keys; all bind the RP hash. Nonresident credentials
-use no per-credential Flash. Counters commit before signatures are published.
+management exports the public key. Nonresident credentials use no per-credential
+Flash. Counters commit before signatures are published.
+
+The internal KDF follows NIST SP 800-108r1-upd1 §4.1 in Counter Mode. The
+HMAC input is `BE32(1) || Label || 0x00 || Context || BE32(L)`, where
+`L` is the output length in bits. Each derivation takes the leftmost `L`
+bits of one HMAC block. The block number is encoded in the input and
+has no persistent state.
+
+| Label | Output | PRF and context |
+|---|---|---|
+| `0x00` | 32-byte handle MAC key | HMAC-SHA-256 with empty context |
+| `0x01` | Signing seed or scalar candidate | HMAC-SHA-256 for 32 bytes and HMAC-SHA-512 for 48 or 57 bytes. Context is the ID prefix through the nonce, RP hash and eight SM2 setting bytes for SM2 only |
+| `0x03` | 32-byte CredRandomWithoutUV | HMAC-SHA-256 over the full ID and RP hash context |
+| `0x04` | 32-byte CredRandomWithUV | HMAC-SHA-256 over the full ID and RP hash context |
+
+The handle tag is the first 16 bytes of HMAC-SHA-256 under the dedicated
+handle MAC key over the signing context. The two CredRandom values key
+the protocol HMAC of client salts. When requested at registration,
+largeBlobKey is generated from the RNG and published with the resident
+member. GetAssertion and GetNextAssertion return it when the initial
+GetAssertion requests the extension. Credential management reads the same value.
+User-information updates preserve it.
 
 For allowList and excludeList selection, every handle must authenticate its tag.
 P-256, P-384 and SM2 also require a valid private scalar. Ed25519, Ed448 and
@@ -99,9 +120,8 @@ ML-DSA accept every seed of their respective widths, so selection can defer
 seed derivation until signing.
 
 Ed448 uses COSE algorithm -53 and an OKP key with curve 7 and a 57-byte
-public value. Handle scheme `0x06` derives the seed from the first 57 bytes
-of HMAC-SHA-512 over the seed-domain prefix, handle prefix and RP hash, using
-the CTAP master key. Assertions sign
+public value. Handle scheme `0x06` derives a 57-byte signing seed with
+the Counter Mode KDF and HMAC-SHA-512. Assertions sign
 `authenticatorData || clientDataHash` and return 114 raw signature bytes.
 
 Records `0x50` through `0x68` hold 100 discoverable credentials in groups of
@@ -137,10 +157,9 @@ coordinates. Assertions use DER ECDSA signatures
 over SHA-384 of `authData || clientDataHash`.
 
 The credential ID keeps its 34-byte layout with a dedicated scheme byte.
-The seed transcript is authenticated with HMAC-SHA-512 and truncated to
-48 bytes. Credential creation retries with a new nonce if the scalar falls
-outside the secp384r1 group. Existing credential schemes retain their format
-and derivation.
+The Counter Mode KDF uses HMAC-SHA-512 for the 48-byte scalar candidate.
+Credential creation retries with a new nonce if the scalar is outside the
+secp384r1 group.
 
 ## SM2 credential profile
 
@@ -169,15 +188,12 @@ INVALID_PARAMETER (02), while other CBOR types return UNEXPECTED_TYPE (11).
 Assertions with hmac-secret support `up: false`, with the UP flag clear.
 Invalid salt authentication never decrypts the salt.
 
-CredRandom derives from the credential master with separate domains for UV and
-non-UV operations, selected by the assertion's UV result independently of UP.
-Both flags and the prepared salts carry into getNextAssertion.
-The domains are distinct from signing keys and largeBlobKey. Output uses
-the shared `canokey_ctap::extensions::hmac_secret::output` engine: prepare the
-IV, write each HMAC-SHA-256 result directly into the existing ciphertext body,
-then AES-256-CBC encrypt that body in place. Protocol 1 uses the zero IV;
+The UV result selects the CredRandom label independently of UP. Both flags
+and the prepared salts carry into getNextAssertion. The shared output engine
+prepares the IV, writes each HMAC-SHA-256 result directly into the ciphertext
+body and encrypts that body in place with AES-256-CBC. Protocol 1 uses the zero IV;
 protocol 2 obtains a fresh IV before salt HMAC. Invalid salt/output lengths
-invoke no primitives. The caller wipes the credential key on every exit and
+invoke no primitives. The caller wipes CredRandom on every exit and
 all output on failure; native HMAC scratch cleanup remains in the crypto adapter.
 The shared tests cover both protocols, one/two salts, every output capacity and
 partial RNG/HMAC/CBC failures; product vectors independently verify ciphertext.
@@ -706,11 +722,11 @@ authorization and continuations. An error does not prove that the write did not
 commit: reauthorize and enumerate before deciding whether to repeat the update.
 An identical encoded record is acknowledged without a persistent write.
 
-CTG1 record bytes and the 100-slot capacity are unchanged. Credential-management
+Credential-management
 equal-length updates use one atomic `Storage::replace_at` transaction; size
 changes, insertion and multi-member deletion stage a complete group. Registration
 always stages a complete replacement, including equal-length members, before
-response preparation. Both paths borrow the same existing 981-byte peer
+response preparation. Both paths borrow a 1077-byte peer
 reservation in unused RSA key backing, then erase it. Core releases the staging
 cache lease before returning; unrelated reads and counter replacement preserve
 the unpublished stage because they use separate published/temporary paths.
@@ -783,8 +799,8 @@ handle in constant time, clear the computed tag, then derive and validate the
 signing seed. Unknown schemes, bad tags, root-read failures, MAC failures and
 invalid P-256/SM2 scalars leave the existing key backing erased. The single loaded
 master root remains borrowed until tag/seed processing ends and is erased on all
-exits; no extra key or request backing is allocated. Creation retains its nonce
-retry and the same tag/seed transcripts, including the provisioned SM2 settings.
+exits; the temporary handle MAC key is also erased. Creation retries with a fresh
+nonce when a scalar candidate is out of range.
 Owned credential lists have already passed complete schema validation. Both
 owned and borrowed list selection stop opening credentials after the first usable
 match; borrowed readers still decode and validate the remaining descriptors.

@@ -24,12 +24,13 @@ impl<B: crate::platform_api::Backends> selection::Backend for Operation<'_, '_, 
         let p = &mut *self.platform;
         let w = &mut self.workspace.classic_with(p.memory);
         let session = &mut *self.session;
+        let mut scratch = canokey_ctap::workspace::Reservation::new(w.input, p.memory);
         let selected = selection::listed(
             params.ids().iter().map(|id| Ok::<_, Status>(Some(id))),
             Walk::First,
             |id| {
                 let user_slot = if id[1] & resident::RESIDENT != 0 {
-                    let Some((index, _)) = resident::find(id, rp, w.input, p)? else {
+                    let Some((index, _)) = resident::find(id, rp, scratch.bytes(), p)? else {
                         return Ok(None);
                     };
                     Some(index)
@@ -52,7 +53,9 @@ impl<B: crate::platform_api::Backends> selection::Backend for Operation<'_, '_, 
         if !params.make && !params.list_present {
             let mut next = crate::platform_api::Record::CTAP_CREDENTIALS;
             let mut scan = resident::Scan::new();
-            while let Some((index, id)) = scan.discover(&mut next, rp, self.uv, w.input, p)? {
+            while let Some((index, id)) =
+                scan.discover(&mut next, rp, self.uv, scratch.bytes(), p)?
+            {
                 self.count += 1;
                 if self.selected.is_none() {
                     self.selected = Some(id);
@@ -111,6 +114,7 @@ impl<B: crate::platform_api::Backends> selection::Backend for Operation<'_, '_, 
             session.assertion.uv = uv;
             session.assertion.up = params.up;
             session.assertion.get_cred_blob = params.get_cred_blob;
+            session.assertion.get_large_blob_key = params.large_blob_key;
             session.assertion.third_party_payment = params.third_party_payment;
             return session.sign_assertion(
                 &self.selected.ok_or(Status::NoCredentials)?,
@@ -122,6 +126,8 @@ impl<B: crate::platform_api::Backends> selection::Backend for Operation<'_, '_, 
             );
         }
         let scheme = params.scheme.ok_or(Status::UnsupportedAlgorithm)?;
+        let mut blob_key = [0x00; resident::LARGE_BLOB_KEY_BYTES];
+        let mut reservation = canokey_ctap::workspace::Reservation::new(&mut blob_key, p.memory);
         let mut registration = Registration {
             session,
             params,
@@ -131,6 +137,9 @@ impl<B: crate::platform_api::Backends> selection::Backend for Operation<'_, '_, 
             uv,
             min_pin_length: self.min_pin_length,
             scheme,
+            blob_key: params
+                .large_blob_key
+                .then(|| reservation.bytes().try_into().unwrap()),
         };
         let (length, pending) =
             canokey_ctap::registration::prepare(params.resident, &mut registration)?;
@@ -152,6 +161,7 @@ struct Registration<'a, 'p, B: crate::platform_api::Backends> {
     uv: bool,
     min_pin_length: Option<u8>,
     scheme: credential::Scheme,
+    blob_key: Option<&'a mut [u8; resident::LARGE_BLOB_KEY_BYTES]>,
 }
 impl<B: crate::platform_api::Backends> canokey_ctap::registration::Backend
     for Registration<'_, '_, B>
@@ -206,10 +216,14 @@ impl<B: crate::platform_api::Backends> canokey_ctap::registration::Backend
         const {
             assert!(crate::platform_api::key_layout::SIZE - COPY_OFFSET >= resident::COPY_BYTES);
         }
+        if let Some(key) = self.blob_key.as_deref_mut() {
+            p.crypto.random(key).map_err(|_| Status::Other)?;
+        }
         let record = resident::prepare(
             params,
             id,
             rp,
+            self.blob_key.as_deref(),
             w.output,
             (&mut w.key.bytes[COPY_OFFSET..COPY_OFFSET + resident::COPY_BYTES])
                 .try_into()
@@ -253,6 +267,8 @@ impl<B: crate::platform_api::Backends> canokey_ctap::registration::Backend
                 algorithm,
                 sm2: session.sm2,
                 make: true,
+                make_blob_key: self.blob_key.as_deref(),
+                get_large_blob_key: false,
                 up: params.up,
                 uv,
                 user_slot: None,

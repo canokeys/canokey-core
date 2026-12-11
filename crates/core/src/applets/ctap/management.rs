@@ -21,8 +21,6 @@ const PUBLIC_KEY_OFFSET: usize = crate::platform_api::key_layout::P;
 use super::wire::management as cm;
 const CREDENTIAL_MANAGEMENT_PERMISSION: u8 = super::wire::pin_protocol::PERMISSION_CREDENTIALS;
 const VISITED_BYTES: usize = rp::bitmap_bytes(Record::CTAP_CREDENTIALS);
-const LARGE_BLOB_KEY_OFFSET: usize = 320;
-const LARGE_BLOB_KEY_END: usize = LARGE_BLOB_KEY_OFFSET + 32;
 
 pub(super) struct Cursor {
     mode: u8,
@@ -398,30 +396,12 @@ impl<B: crate::platform_api::Backends> canokey_ctap::management::Backend
                         .copy_from_slice(&w.output[..n]);
                     n
                 };
-                let has_blob_key = id[1] & resident::LARGE_BLOB_KEY != 0;
-                // The reserved key workspace range is exactly one blob key.
-                if has_blob_key {
-                    credential::large_blob_key(
-                        id,
-                        &self.session.management.rp,
-                        (&mut w.key.bytes[LARGE_BLOB_KEY_OFFSET..LARGE_BLOB_KEY_END])
-                            .try_into()
-                            .unwrap(),
-                        p,
-                    )?;
-                }
                 if pq_public {
-                    let blob_key = has_blob_key.then(|| {
-                        (&w.key.bytes[LARGE_BLOB_KEY_OFFSET..LARGE_BLOB_KEY_END])
-                            .try_into()
-                            .unwrap()
-                    });
                     let (plan, length) = canokey_ctap::streaming::reply::public(
                         &entry,
                         algorithm,
                         id,
                         first.then_some(total),
-                        blob_key,
                         w.output,
                     )
                     .map_err(|_| Status::Other)?;
@@ -435,7 +415,12 @@ impl<B: crate::platform_api::Backends> canokey_ctap::management::Backend
                 w.output[0] = 0;
                 let mut e = Encoder::new(&mut w.output[1..]);
                 let result = (|| {
-                    super::encoding::management_header(&mut e, &entry, first, has_blob_key)?;
+                    super::encoding::management_header(
+                        &mut e,
+                        &entry,
+                        first,
+                        entry.blob_key.is_some(),
+                    )?;
                     if public_len != 0 {
                         e.u8(8);
                         super::encoding::public_key(
@@ -450,8 +435,7 @@ impl<B: crate::platform_api::Backends> canokey_ctap::management::Backend
                         &mut e,
                         id,
                         first.then_some(total),
-                        has_blob_key
-                            .then_some(&w.key.bytes[LARGE_BLOB_KEY_OFFSET..LARGE_BLOB_KEY_END]),
+                        entry.blob_key.map(|key| &key[..]),
                     )?;
                     if public_len == 0 {
                         e.u8(cm::VENDOR_ALGORITHM).i32(cose_algorithm);
@@ -509,7 +493,7 @@ impl<B: crate::platform_api::Backends> canokey_ctap::management::Backend
                 let display = user.display.unwrap_or(entry.display).as_bytes();
                 let at = credential::ID_BYTES + 32;
                 w.output[..at].copy_from_slice(&w.input[..at]);
-                let n = resident::encode_fields(
+                let n = resident::encode_tail(
                     &mut w.output[at..],
                     &[
                         entry.rp.as_bytes(),
@@ -518,18 +502,21 @@ impl<B: crate::platform_api::Backends> canokey_ctap::management::Backend
                         resident::text_prefix(&display[..display.len().min(64)]),
                         entry.blob,
                     ],
+                    entry.blob_key,
                 );
                 // An uncertain publication must not acknowledge stale user data.
                 // Like deletion, failure revokes the command's continuation/token.
                 // Both branches borrow the same fixed-width group copy scratch.
-                resident::replace(
+                let result = resident::replace(
                     index,
                     &w.output[..at + n],
                     (&mut w.key.bytes[..resident::COPY_BYTES])
                         .try_into()
                         .unwrap(),
                     p,
-                )?;
+                );
+                p.memory.wipe(&mut w.output[..at + n]);
+                result?;
             }
             w.output[0] = 0;
             Ok(Some(1))

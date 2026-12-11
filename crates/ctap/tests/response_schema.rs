@@ -114,6 +114,7 @@ fn management_envelope_keeps_optional_field_order_and_credential_policy() {
             name: "Alice",
             display: "A",
             blob: b"",
+            blob_key: None,
         };
         for total in [None, Some(0), Some(23), Some(24), Some(100)] {
             for blob_key in [None, Some(&[0x42; 32][..])] {

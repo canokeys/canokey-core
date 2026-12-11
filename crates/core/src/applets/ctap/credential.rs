@@ -7,29 +7,10 @@ use super::{
 use crate::platform_api::{KeyMaterial, Platform, Record, StorageError, alg};
 use canokey_platform_api::{Crypto as _, Memory as _, Storage as _};
 
-use canokey_ctap::credential::{self as shared, ExtensionDomain, HandleDomain};
+use canokey_ctap::credential::{self as shared, KdfLabel};
 pub(super) use canokey_ctap::credential::{
     CRED_PROTECT_MASK, ID_BYTES, Id, Scheme, THIRD_PARTY_PAYMENT,
 };
-
-// The native primitive accepts contiguous input. Lend the original bounded
-// transcript buffer; no root/key or transcript borrow survives a MAC call.
-struct CredentialMac<'a, 'p, B: crate::platform_api::Backends> {
-    message: &'a mut [u8],
-    platform: &'a mut Platform<'p, B>,
-}
-impl<B: crate::platform_api::Backends> shared::Mac for CredentialMac<'_, '_, B> {
-    type Error = Status;
-    fn hmac_sha256(
-        &mut self,
-        root: &[u8; shared::KEY_BYTES],
-        transcript: &shared::Transcript<'_>,
-        out: &mut [u8; shared::KEY_BYTES],
-    ) -> Result<(), Status> {
-        let length = transcript.copy_to(self.message).ok_or(Status::Other)?;
-        mac(root, &self.message[..length], out, self.platform)
-    }
-}
 
 fn master(
     create: bool,
@@ -74,30 +55,33 @@ fn scheme(id: &Id) -> Result<Scheme, Status> {
     Scheme::decode(id[shared::ALGORITHM_OFFSET]).ok_or(Status::NoCredentials)
 }
 
-fn derive(
+fn sm2_settings(id: &Id, sm2: &super::settings::Sm2) -> Option<[u8; shared::SM2_SETTINGS_BYTES]> {
+    (id[shared::ALGORITHM_OFFSET] == Scheme::Sm2 as u8).then(|| sm2.encode())
+}
+
+#[inline(never)]
+fn handle_tag(
     id: &Id,
-    rp: &[u8; 32],
-    master: &[u8; 32],
+    rp: &[u8; shared::RP_HASH_BYTES],
+    master: &[u8; shared::KEY_BYTES],
     sm2: super::settings::Sm2,
-    domain: HandleDomain,
     out: &mut [u8; shared::KEY_BYTES],
     p: &mut Platform<'_, impl crate::platform_api::Backends>,
 ) -> Result<(), Status> {
-    let mut message = [0x00; shared::HANDLE_TRANSCRIPT_MAX_BYTES];
-    let settings = sm2.encode();
-    let settings = (id[shared::ALGORITHM_OFFSET] == Scheme::Sm2 as u8).then_some(&settings);
-    shared::derive_handle(
-        master,
-        id,
-        rp,
-        domain,
-        settings,
-        out,
-        &mut CredentialMac {
-            message: &mut message,
-            platform: p,
-        },
-    )
+    let mut message = [0x00; shared::KDF_INPUT_BYTES];
+    let input = shared::counter_input(
+        KdfLabel::HandleMacKey,
+        shared::KEY_BYTES,
+        |_| 0,
+        &mut message,
+    );
+    let mut key = [0x00; shared::KEY_BYTES];
+    let mut reservation = canokey_ctap::workspace::Reservation::new(&mut key, p.memory);
+    let key = <&mut [u8; shared::KEY_BYTES]>::try_from(reservation.bytes()).unwrap();
+    mac(master, input, key, p)?;
+    let settings = sm2_settings(id, &sm2);
+    let length = shared::handle_context(id, rp, settings.as_ref(), &mut message);
+    mac(key, &message[..length], out, p)
 }
 
 fn seed_length(scheme: Scheme) -> usize {
@@ -118,25 +102,20 @@ fn derive_seed(
     out: &mut [u8],
     p: &mut Platform<'_, impl crate::platform_api::Backends>,
 ) -> Result<(), Status> {
-    if out.len() == shared::KEY_BYTES {
-        return derive(
-            id,
-            rp,
-            master,
-            sm2,
-            HandleDomain::Seed,
-            out.try_into().unwrap(),
-            p,
-        );
+    let mut message = [0x00; shared::KDF_INPUT_BYTES];
+    let settings = sm2_settings(id, &sm2);
+    let input = shared::counter_input(
+        KdfLabel::SigningSeed,
+        out.len(),
+        |context| shared::handle_context(id, rp, settings.as_ref(), context),
+        &mut message,
+    );
+    if let Ok(key) = <&mut [u8; shared::KEY_BYTES]>::try_from(&mut *out) {
+        return mac(master, input, key, p);
     }
     const HMAC_SHA512: u8 = 0x03;
-    let mut message = [0; shared::HANDLE_TRANSCRIPT_MAX_BYTES];
-    let transcript = shared::handle_transcript(id, rp, HandleDomain::Seed, None);
-    let length = transcript.copy_to(&mut message).ok_or(Status::Other)?;
     let mut digest = [0; 64];
-    let result = p
-        .crypto
-        .mac(HMAC_SHA512, master, &message[..length], &mut digest);
+    let result = p.crypto.mac(HMAC_SHA512, master, input, &mut digest);
     if result.is_ok() {
         out.copy_from_slice(&digest[..out.len()]);
     }
@@ -189,15 +168,7 @@ impl<B: crate::platform_api::Backends> shared::Creation for CreateCredential<'_,
     fn prepare(&mut self, id: &Id) -> Result<[u8; shared::KEY_BYTES], Status> {
         let mut tag = [0x00; shared::KEY_BYTES];
         let result = (|| {
-            derive(
-                id,
-                self.rp,
-                self.master,
-                self.sm2,
-                HandleDomain::Tag,
-                &mut tag,
-                self.platform,
-            )?;
+            handle_tag(id, self.rp, self.master, self.sm2, &mut tag, self.platform)?;
             derive_seed(
                 id,
                 self.rp,
@@ -235,15 +206,8 @@ impl<B: crate::platform_api::Backends> shared::Opening for OpenCredential<'_, '_
     type Credential = u8;
     fn tag(&mut self, id: &Id) -> Result<[u8; shared::KEY_BYTES], Status> {
         let mut tag = [0x00; shared::KEY_BYTES];
-        if let Err(error) = derive(
-            id,
-            self.rp,
-            self.master,
-            self.sm2,
-            HandleDomain::Tag,
-            &mut tag,
-            self.platform,
-        ) {
+        if let Err(error) = handle_tag(id, self.rp, self.master, self.sm2, &mut tag, self.platform)
+        {
             self.platform.memory.wipe(&mut tag);
             return Err(error);
         }
@@ -354,39 +318,33 @@ pub(super) fn counter(
     Ok(bytes)
 }
 
-/// Extension domains are separate from handle tags (0) and signing keys (1).
-/// Domain 2 is largeBlobKey; 3/4 are hmac-secret without/with UV.
-pub(super) fn extension_key(
-    domain: ExtensionDomain,
+pub(super) fn cred_random(
+    uv: bool,
     id: &Id,
-    rp: &[u8; 32],
-    out: &mut [u8; 32],
+    rp: &[u8; shared::RP_HASH_BYTES],
+    out: &mut [u8; shared::KEY_BYTES],
     p: &mut Platform<'_, impl crate::platform_api::Backends>,
 ) -> Result<(), Status> {
     let mut master = master(false, p)?;
-    let mut message = [0x00; shared::EXTENSION_TRANSCRIPT_BYTES];
-    let result = shared::derive_extension(
-        &master,
-        id,
-        rp,
-        domain,
-        out,
-        &mut CredentialMac {
-            message: &mut message,
-            platform: p,
+    let mut message = [0x00; shared::KDF_INPUT_BYTES];
+    let label = if uv {
+        KdfLabel::HmacSecretWithUv
+    } else {
+        KdfLabel::HmacSecretWithoutUv
+    };
+    let input = shared::counter_input(
+        label,
+        shared::KEY_BYTES,
+        |context| {
+            context[..ID_BYTES].copy_from_slice(id);
+            context[ID_BYTES..].copy_from_slice(rp);
+            ID_BYTES + shared::RP_HASH_BYTES
         },
+        &mut message,
     );
+    let result = mac(&master, input, out, p);
     p.memory.wipe(&mut master);
     result
-}
-
-pub(super) fn large_blob_key(
-    id: &Id,
-    rp: &[u8; 32],
-    out: &mut [u8; 32],
-    p: &mut Platform<'_, impl crate::platform_api::Backends>,
-) -> Result<(), Status> {
-    extension_key(ExtensionDomain::LargeBlobKey, id, rp, out, p)
 }
 
 pub(super) fn scheme_for_cose(algorithm: i32, sm2_algorithm: i32) -> Option<Scheme> {

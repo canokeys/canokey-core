@@ -135,7 +135,7 @@ fn member(tag: u8, maximal: bool) -> Vec<u8> {
     } else {
         &b""[..]
     };
-    let n = resident::encode_fields(
+    let n = resident::encode_tail(
         &mut bytes[resident::FIXED_BYTES..],
         &[
             if maximal { &text[..32] } else { b"r" },
@@ -144,6 +144,7 @@ fn member(tag: u8, maximal: bool) -> Vec<u8> {
             text,
             if maximal { &text[..32] } else { b"" },
         ],
+        None,
     );
     bytes.truncate(resident::FIXED_BYTES + n);
     Entry::decode(&bytes).unwrap();

@@ -7,13 +7,21 @@ The host fixture supplies fresh touches and in-memory durable records.
 """
 import argparse
 import hashlib
+import hmac
 import json
 import piv_sm2 as sm2
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec, ed448
 from fido2 import cbor
 from fido2.ctap2.base import AuthenticatorData
 from fido2.ctap2.pin import PinProtocolV1, PinProtocolV2
 from card_test import Card, connection
 from ctap_fixture import provision, verify_credential, padded_request, AAGUID, RFC9864_ALGORITHMS
+
+
+def counter_kdf(master, label, context, size, digest="sha256"):
+    fixed = b"\x00\x00\x00\x01" + bytes([label, 0]) + context + (size * 8).to_bytes(4, "big")
+    return hmac.digest(master, fixed, digest)[:size]
 
 
 def run(wire):
@@ -136,6 +144,23 @@ def run(wire):
     # derived key, replace malformed storage, or publish a partial response.
     master = wire.command("RECORD 78")
     assert len(master) == 34 and master[-2:] == b"\x90\x00"
+    tag_key = counter_kdf(master[:-2], 0, b"", 32)
+    rp_hash = hashlib.sha256(rp.encode()).digest()
+    for handle, public_key in credentials:
+        credential_id = handle["id"]
+        context = credential_id[:18] + rp_hash
+        assert credential_id[18:] == hmac.digest(tag_key, context, "sha256")[:16]
+        if public_key[3] in (-7, -35):
+            curve, size, digest = ((ec.SECP256R1(), 32, "sha256") if public_key[3] == -7
+                                   else (ec.SECP384R1(), 48, "sha512"))
+            seed = counter_kdf(master[:-2], 1, context, size, digest)
+            point = ec.derive_private_key(int.from_bytes(seed, "big"), curve).public_key().public_numbers()
+            assert int.from_bytes(public_key[-2], "big") == point.x
+            assert int.from_bytes(public_key[-3], "big") == point.y
+        if public_key[3] == -53:
+            seed = counter_kdf(master[:-2], 1, context, 57, "sha512")
+            point = ed448.Ed448PrivateKey.from_private_bytes(seed).public_key()
+            assert public_key[-2] == point.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
     assertion = {1: rp, 2: assertion_hash, 3: [descriptor]}
     registration = {1: client_hash, 2: {"id": rp}, 3: user,
                     4: [{"type": "public-key", "alg": -7}]}
@@ -194,7 +219,7 @@ def run(wire):
     call(1, replacement)
     call(2, {1: rp, 2: assertion_hash, 3: [old]}, 0x2e)
     group = wire.command("RECORD 80")[:-2]
-    assert group[:4] == b"CTG1" and int.from_bytes(group[4:6], "big") < 120
+    assert group[:4] == b"CTG2" and int.from_bytes(group[4:6], "big") < 120
     assert wire.command("SIZE 82") == bytes.fromhex("ffffffff")
 
     request = {1: client_hash, 2: {"id": "blob.example"}, 3: user,
@@ -211,13 +236,13 @@ def run(wire):
         call(command, params | {extensions: {"largeBlobKey": False}}, 0x2c)
         for value in (0, -1, b"", "true", [], {}):
             call(command, params | {extensions: {"largeBlobKey": value}}, 0x11)
-    for extra in ({}, {4: {"largeBlobKey": True}}):
-        response = call(2, assertion | extra)
-        assert response[7] == blob_key
-        blob_auth.credential_data.public_key.verify(response[2] + assertion_hash, response[3])
+    assert 7 not in call(2, assertion)
+    response = call(2, assertion | {4: {"largeBlobKey": True}})
+    assert response[7] == blob_key
+    blob_auth.credential_data.public_key.verify(response[2] + assertion_hash, response[3])
     wire.command("RESET")
     select()
-    blob_assertion = call(2, {1: "blob.example", 2: assertion_hash, 4: {"credBlob": True}})
+    blob_assertion = call(2, {1: "blob.example", 2: assertion_hash, 4: {"credBlob": True, "largeBlobKey": True}})
     assert blob_assertion[7] == blob_key
     assert AuthenticatorData(blob_assertion[2]).extensions == {"credBlob": b"stored blob"}
     blob_auth.credential_data.public_key.verify(blob_assertion[2] + assertion_hash, blob_assertion[3])
@@ -365,7 +390,10 @@ def run(wire):
         assert verified_flags.is_user_verified() and not verified_flags.is_user_present()
         verified_output = protocol.decrypt(secret, verified_flags.extensions["hmac-secret"])
         assert unverified_output == hmac_results[version]
-        assert verified_output != unverified_output
+        for label, output in [(3, unverified_output), (4, verified_output)]:
+            cred_random = counter_kdf(master[:-2], label, descriptor["id"] + rp_hash, 32)
+            assert output == b"".join(hmac.digest(cred_random, salts[i:i + 32], "sha256")
+                                      for i in (0, 32))
         if version == 1:
             verified_baseline = verified_output
         else:
@@ -604,7 +632,7 @@ def run(wire):
     token = permission(2)
     encrypted = protocol.encrypt(secret, salts)
     result = call(2, {1: "full.example", 2: assertion_hash,
-                     4: {"credBlob": True, "thirdPartyPayment": True,
+                     4: {"credBlob": True, "largeBlobKey": True, "thirdPartyPayment": True,
                          "hmac-secret": {1: public, 2: encrypted, 3: protocol.authenticate(secret, encrypted), 4: 2}},
                      6: protocol.authenticate(token, assertion_hash), 7: 2})
     following = call(8)

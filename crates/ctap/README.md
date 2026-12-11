@@ -43,17 +43,17 @@ product applications. Firmware uses `no_std` without the `schema` feature.
   latch, and the eight-byte SM2 settings codec. Capabilities address only their
   own material; product ADMIN authority and installation policy stay outside.
 - `credential`: canonical 34-byte authenticated handle layout, scheme
-  discriminators, policy bits and typed HMAC domains. Borrowed transcripts bind
-  the ID prefix plus RP and optional SM2 settings for tag/seed derivation, or
-  the full ID plus RP for extension keys. Software MACs stream the parts;
-  native MACs lend their existing contiguous input buffer. Root provisioning
-  and product algorithm support stay with adapters. `Creation`/`Opening`
+  discriminators, policy bits, and single-block SP 800-108 Counter Mode input
+  encoding. Handle tags and seeds bind the ID prefix, RP hash and applicable
+  SM2 settings. CredRandom binds the full ID and RP hash under separate UV
+  labels. Adapters own root provisioning and the MAC backend. `Creation` and
+  `Opening`
   share fresh-nonce retries and authenticated opening. Opening computes and
   compares the tag in constant time before deriving and validating a signing
   seed; an invalid tag never derives a seed. P-256/SM2 scalar rejection applies
   to creation and opening. Adapters own root/key lifetime and failure erasure.
-- `resident`: borrowed CTG1 member decoding, bounded field encoding, UTF-8
-  truncation and RP display. `resident::group` validates CTG1 headers and plans
+- `resident`: borrowed CTG2 member decoding, bounded field encoding, UTF-8
+  truncation and RP display. `resident::group` validates CTG2 headers and plans
   member offsets/replacement lengths without IO. `group::update` shares no-op,
   same-length patch, variable replacement and deletion across synchronous
   backend capabilities. Constants express buffered peer reads before a staging

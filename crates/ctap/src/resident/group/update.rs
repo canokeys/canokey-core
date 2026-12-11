@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Synchronous CTG1 replacement with explicit file-cache ownership strategies.
+//! Synchronous CTG2 replacement with explicit file-cache ownership strategies.
 use super::{HEADER_BYTES, Header, MEMBERS, Replacement, member_length};
 use crate::resident::Entry;
 

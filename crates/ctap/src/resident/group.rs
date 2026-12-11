@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
-//! CTG1 layout, replacement accounting and synchronous update mechanisms.
+//! CTG2 layout, replacement accounting and synchronous update mechanisms.
 pub mod update;
 use super::{InvalidRecord, MAX_BYTES, MIN_BYTES};
 
 pub const MEMBERS: usize = 4;
-pub const FORMAT: &[u8; 4] = b"CTG1";
+pub const FORMAT: &[u8; 4] = b"CTG2";
 const LENGTH_BYTES: usize = core::mem::size_of::<u16>();
-// CTG1 v1: four magic bytes, then four big-endian u16 member byte lengths.
+// CTG2: four magic bytes, then four big-endian u16 member byte lengths.
 // Zero marks an absent member; present payloads follow in logical slot order.
 pub const HEADER_BYTES: usize = FORMAT.len() + MEMBERS * LENGTH_BYTES;
 pub const MAX_GROUP_BYTES: usize = HEADER_BYTES + MEMBERS * MAX_BYTES;

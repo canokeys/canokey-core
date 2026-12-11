@@ -68,12 +68,12 @@ fn sparse_group_replacements_preserve_neighbor_lengths_and_offsets() {
 
 #[test]
 fn group_magic_layout_and_replacement_bounds_are_fixed() {
-    assert_eq!(group::empty(), *b"CTG1\0\0\0\0\0\0\0\0");
-    assert_eq!(group::MAX_GROUP_BYTES, 1320);
+    assert_eq!(group::empty(), *b"CTG2\0\0\0\0\0\0\0\0");
+    assert_eq!(group::MAX_GROUP_BYTES, 1448);
     let mut header = group::empty();
     Replacement::set_length(&mut header, 0, MAX_BYTES);
-    // CTG1 v1 first u16 length is 327 = 0x0147, encoded big-endian.
-    assert_eq!(&header[4..6], &[0x01, 0x47]);
+    // CTG2 first u16 length is 359 = 0x0167, encoded big-endian.
+    assert_eq!(&header[4..6], &[0x01, 0x67]);
     for index in 0..4 {
         for byte in 0x00..=0xff {
             if byte == group::FORMAT[index] {

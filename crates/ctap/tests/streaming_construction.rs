@@ -27,7 +27,9 @@ const USER_AT: usize = ID_BYTES;
 const NAME_AT: usize = USER_AT + USER_BYTES;
 const DISPLAY_AT: usize = NAME_AT + USER_BYTES;
 const RP_AT: usize = DISPLAY_AT + USER_BYTES;
-const RECORD_END: usize = RP_AT + HASH_BYTES;
+const RP_END: usize = RP_AT + HASH_BYTES;
+const RECORD_END: usize = RP_END + HASH_BYTES;
+const BLOB_KEY: [u8; HASH_BYTES] = [0x77; HASH_BYTES];
 const AAGUID_AT: usize = AUTH_BYTES;
 const ID_LENGTH_AT: usize = AAGUID_AT + 16;
 const ID_AT: usize = ID_LENGTH_AT + 2;
@@ -128,7 +130,8 @@ impl Construction for Profile {
             algorithm: request.algorithm,
             count: request.count,
             details: request.details,
-            blob_key: request.blob,
+            make_blob_key: request.blob.then_some(&BLOB_KEY),
+            get_large_blob_key: request.blob,
         }
     }
     fn buffers(workspace: &mut Workspace) -> Buffers<'_> {
@@ -168,29 +171,17 @@ impl Construction for Profile {
         key.fill(0x4e);
         key[USER_AT..NAME_AT].fill(0x42);
         key[DISPLAY_AT..RP_AT].fill(0x44);
+        key[RP_END..RECORD_END].copy_from_slice(&BLOB_KEY);
         Ok(Some(Entry {
             id: (&key[..ID_BYTES]).try_into().unwrap(),
-            rp_hash: (&key[RP_AT..RECORD_END]).try_into().unwrap(),
+            rp_hash: (&key[RP_AT..RP_END]).try_into().unwrap(),
             rp: "",
             user: &key[USER_AT..NAME_AT],
             name: std::str::from_utf8(&key[NAME_AT..DISPLAY_AT]).unwrap(),
             display: std::str::from_utf8(&key[DISPLAY_AT..RP_AT]).unwrap(),
             blob: &[],
+            blob_key: Some((&key[RP_END..RECORD_END]).try_into().unwrap()),
         }))
-    }
-    fn blob_key(
-        _: &Request,
-        output: &mut [u8; HASH_BYTES],
-        platform: &mut Platform,
-    ) -> Result<(), Self::Error> {
-        platform.event("blob")?;
-        output.fill(0x77);
-        Ok(())
-    }
-    fn wipe(platform: &Platform, bytes: &mut [u8]) {
-        platform.event("wipe").unwrap();
-        assert_eq!(bytes, [0x77; HASH_BYTES]);
-        bytes.fill(0x00);
     }
     fn attested(output: &mut [u8], id: &Id) {
         // Independent WebAuthn attested credential data: AAGUID16, ID length
@@ -270,7 +261,7 @@ fn assertion_plans_preserve_seed_before_record_reuse_and_full_wire() {
                         request.user = user;
                         request.details = details;
                         request.count = count;
-                        request.blob = blob;
+                        request.blob = user && blob;
                         let expected = reference(&request, false, &[0x33; AUTH_BYTES], &signature);
                         let physical = expected.len() - AUTH_BYTES - signature.len();
                         for capacity in 1..=physical + 1 {
@@ -301,14 +292,7 @@ fn assertion_plans_preserve_seed_before_record_reuse_and_full_wire() {
                                 continue;
                             }
                             let (plan, length) = result.unwrap();
-                            assert_eq!(
-                                *platform.events.borrow(),
-                                if blob {
-                                    vec!["user", "blob", "wipe"]
-                                } else {
-                                    vec!["user"]
-                                }
-                            );
+                            assert_eq!(*platform.events.borrow(), vec!["user"]);
                             assert_eq!(length, expected.len());
                             assert!(matches!(plan.mode, Mode::Assert));
                             assert_eq!(plan.output, physical);
@@ -414,14 +398,7 @@ fn registration_plans_match_full_wire_and_segmented_hash_transcript() {
                     &workspace.input[HASH_BYTES..MATERIAL_BYTES],
                     &[0x55; SEED_BYTES]
                 );
-                assert_eq!(
-                    *platform.events.borrow(),
-                    if blob {
-                        vec!["certificate", "extensions", "blob", "wipe"]
-                    } else {
-                        vec!["certificate", "extensions"]
-                    }
-                );
+                assert_eq!(*platform.events.borrow(), vec!["certificate", "extensions"]);
                 // Only capacities admitting the fixed authData/COSE copies are
                 // internal builder inputs. Check each subsequent tail boundary.
                 let fixed_end = plan.public_at + if extension { EXTENSION.len() } else { 0 };
@@ -463,7 +440,7 @@ fn errors_stop_before_later_io_seed_replacement_or_plan_publication() {
             assert_eq!(workspace.input, [0x33; INPUT_BYTES]);
             assert_eq!(workspace.output, [0xa5; OUTPUT_BYTES]);
         }
-        for fail in ["certificate", "extensions", "blob"] {
+        for fail in ["certificate", "extensions"] {
             let mut workspace = Workspace::new();
             let mut platform = Platform::new();
             platform.fail = Some(fail);
@@ -488,14 +465,6 @@ fn errors_stop_before_later_io_seed_replacement_or_plan_publication() {
             &workspace.input[AUTH_BYTES + HASH_BYTES..AUTH_BYTES + MATERIAL_BYTES],
             &[0x55; SEED_BYTES]
         );
-        let mut workspace = Workspace::new();
-        let mut platform = Platform::new();
-        platform.fail = Some("blob");
-        assert!(
-            reply::assertion::<Profile>(&mut platform, &request, &mut workspace, AUTH_BYTES)
-                .is_err()
-        );
-        assert_eq!(*platform.events.borrow(), vec!["user", "blob"]);
     }
     let mut request = Request::new(alg::P256);
     request.blob = true;

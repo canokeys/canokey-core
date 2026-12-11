@@ -7,6 +7,10 @@ use std::{cell::RefCell, vec::Vec};
 const ROOT: [u8; shared::KEY_BYTES] = [0x69; shared::KEY_BYTES];
 const RP: [u8; shared::RP_HASH_BYTES] = [0x31; shared::RP_HASH_BYTES];
 const TAG: u8 = 0x7a;
+const TAG_KEY: [u8; shared::KEY_BYTES] = [0x41; shared::KEY_BYTES];
+const TAG_KEY_CALL: u8 = 0x00;
+const TAG_CALL: u8 = 0x02;
+const SEED_CALL: u8 = 0x01;
 const SEED: u8 = 0x22;
 const KEY_SENTINEL: u8 = 0xcc;
 
@@ -48,25 +52,36 @@ impl Crypto for Backend {
         input: &[u8],
         output: &mut [u8; 64],
     ) -> Result<(), CryptoError> {
-        // Native MAC ABI selector 0x02 is HMAC-SHA-256. Transcript order is
-        // domain || 18-byte handle prefix || RP hash || optional SM2 settings.
         assert_eq!(algorithm, 0x02);
-        assert_eq!(root, ROOT);
-        assert_eq!(&input[1..1 + shared::TAG_OFFSET], self.expected_prefix);
-        let rp_offset = 1 + shared::TAG_OFFSET;
-        assert_eq!(&input[rp_offset..rp_offset + RP.len()], RP);
-        assert_eq!(&input[rp_offset + RP.len()..], self.expected_settings);
-        self.domains.push(input[0]);
+        let context = [&self.expected_prefix, &RP[..], &self.expected_settings].concat();
+        let call = if root == TAG_KEY {
+            assert_eq!(input, context);
+            TAG_CALL
+        } else {
+            assert_eq!(root, ROOT);
+            if input.len() == 10 {
+                assert_eq!(input, [0, 0, 0, 1, 0, 0, 0, 0, 1, 0]);
+                TAG_KEY_CALL
+            } else {
+                assert_eq!(
+                    input,
+                    [&[0, 0, 0, 1, 1, 0][..], &context[..], &[0, 0, 1, 0]].concat()
+                );
+                SEED_CALL
+            }
+        };
+        self.domains.push(call);
         output.fill(0xd7);
-        if self.fail_domain == Some(input[0]) {
+        if self.fail_domain == Some(call) {
             return Err(CryptoError::Failure);
         }
-        match input[0] {
-            0x00 => output[..shared::KEY_BYTES].fill(TAG),
-            0x01 => output[..shared::KEY_BYTES]
-                .copy_from_slice(&self.seed.unwrap_or([SEED; shared::KEY_BYTES])),
-            _ => panic!("unexpected credential domain"),
-        }
+        let value = match call {
+            TAG_KEY_CALL => TAG_KEY,
+            TAG_CALL => [TAG; shared::KEY_BYTES],
+            SEED_CALL => self.seed.unwrap_or([SEED; shared::KEY_BYTES]),
+            _ => unreachable!(),
+        };
+        output[..shared::KEY_BYTES].copy_from_slice(&value);
         Ok(())
     }
     fn random(&mut self, _: &mut [u8]) -> Result<(), CryptoError> {
@@ -149,7 +164,7 @@ fn actual_open_authenticates_before_seed_for_every_admitted_scheme_and_primitive
         Scheme::MlDsa44,
     ] {
         for valid_tag in [false, true] {
-            for failure in [None, Some(0x00), Some(0x01)] {
+            for failure in [None, Some(TAG_KEY_CALL), Some(TAG_CALL), Some(SEED_CALL)] {
                 let mut id = handle(scheme);
                 if !valid_tag {
                     id[shared::TAG_OFFSET] ^= 0x01;
@@ -160,11 +175,11 @@ fn actual_open_authenticates_before_seed_for_every_admitted_scheme_and_primitive
                 let mut key = KeyMaterial::new();
                 key.bytes.fill(KEY_SENTINEL);
                 let actual = run(&id, &mut crypto, &mut Backend::default(), &memory, &mut key);
-                let expected = if failure == Some(0x00) {
+                let expected = if matches!(failure, Some(TAG_KEY_CALL | TAG_CALL)) {
                     Err(Status::Other)
                 } else if !valid_tag {
                     Err(Status::NoCredentials)
-                } else if failure == Some(0x01) {
+                } else if failure == Some(SEED_CALL) {
                     Err(Status::Other)
                 } else {
                     Ok(native_algorithm(scheme))
@@ -172,14 +187,19 @@ fn actual_open_authenticates_before_seed_for_every_admitted_scheme_and_primitive
                 assert_eq!(actual, expected);
                 assert_eq!(
                     crypto.domains,
-                    if valid_tag && failure != Some(0x00) {
-                        std::vec![0x00, 0x01]
+                    if failure == Some(TAG_KEY_CALL) {
+                        std::vec![TAG_KEY_CALL]
+                    } else if failure == Some(TAG_CALL) || !valid_tag {
+                        std::vec![TAG_KEY_CALL, TAG_CALL]
                     } else {
-                        std::vec![0x00]
+                        std::vec![TAG_KEY_CALL, TAG_CALL, SEED_CALL]
                     }
                 );
                 let wiped = memory.wiped.borrow();
                 assert!(wiped.iter().any(|bytes| bytes == &ROOT));
+                if failure != Some(TAG_KEY_CALL) {
+                    assert!(wiped.iter().any(|bytes| bytes == &TAG_KEY));
+                }
                 assert_eq!(
                     wiped.iter().filter(|bytes| bytes.len() == 64).count(),
                     crypto.domains.len()
@@ -227,7 +247,7 @@ fn authenticated_invalid_scalar_is_rejected_without_nonce_retry_and_non_scalar_s
                     Ok(native_algorithm(scheme))
                 }
             );
-            assert_eq!(crypto.domains, [0x00, 0x01]);
+            assert_eq!(crypto.domains, [TAG_KEY_CALL, TAG_CALL, SEED_CALL]);
             if scalar {
                 assert!(key.bytes.iter().all(|byte| *byte == 0x00));
             } else {
@@ -318,7 +338,11 @@ fn list_selection_authenticates_every_tag_and_checks_only_scalar_seeds() {
                     Err(Status::NoCredentials)
                 }
             );
-            let expected: &[u8] = if valid_tag && scalar { &[0, 1] } else { &[0] };
+            let expected: &[u8] = if valid_tag && scalar {
+                &[TAG_KEY_CALL, TAG_CALL, SEED_CALL]
+            } else {
+                &[TAG_KEY_CALL, TAG_CALL]
+            };
             assert_eq!(crypto.domains, expected);
         }
     }

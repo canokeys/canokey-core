@@ -1,139 +1,70 @@
 // SPDX-License-Identifier: Apache-2.0
-use canokey_ctap::resident::{self, Entry, FIELD_COUNT, FIXED_BYTES, ID_BYTES, MAX_BYTES};
-
-// Preserve the frozen differential projections byte-for-byte.
-#[rustfmt::skip]
-#[path = "fixtures/resident_core_cd92e240.rs"]
-mod core_reference;
-#[rustfmt::skip]
-#[path = "fixtures/resident_vlei_63470c9.rs"]
-mod vlei_reference;
-
-fn member(fields: &[&[u8]; FIELD_COUNT]) -> Vec<u8> {
-    let mut bytes = vec![0x00; MAX_BYTES];
-    bytes[1] = resident::RESIDENT;
-    let written = resident::encode_fields(&mut bytes[FIXED_BYTES..], fields);
-    bytes.truncate(FIXED_BYTES + written);
-    bytes
-}
-
-fn compare(bytes: &[u8]) {
-    let current = Entry::decode(bytes);
-    let core = core_reference::Entry::decode(bytes);
-    assert_eq!(current.is_ok(), core.is_ok(), "Core admission: {bytes:?}");
-    assert_eq!(
-        current.is_ok(),
-        vlei_reference::validate(bytes).is_ok(),
-        "vLEI admission: {bytes:?}"
-    );
-    if let (Ok(actual), Ok(expected)) = (current, core) {
-        assert_eq!(actual.id, expected.id);
-        assert_eq!(actual.rp_hash, expected.rp_hash);
-        assert_eq!(actual.rp, expected.rp);
-        assert_eq!(actual.user, expected.user);
-        assert_eq!(actual.name, expected.name);
-        assert_eq!(actual.display, expected.display);
-        assert_eq!(actual.blob, expected.blob);
-        // Decoding lends the original backing; it must not create a second record.
-        assert_eq!(actual.id.as_ptr(), bytes.as_ptr());
-        assert_eq!(actual.rp_hash.as_ptr(), bytes[ID_BYTES..].as_ptr());
-    }
-}
+use canokey_ctap::{
+    credential::POLICY_OFFSET,
+    resident::{
+        self, Entry, FIXED_BYTES, LARGE_BLOB_KEY, LARGE_BLOB_KEY_BYTES, MAX_BYTES, RESIDENT,
+    },
+};
 
 #[test]
-fn resident_codec_matches_both_fixed_product_decoders() {
-    let maximal = member(&[
+fn ctg2_member_uses_exactly_the_tail_declared_by_its_policy() {
+    let mut backing = [0xa5; MAX_BYTES + 1];
+    let fields: [&[u8]; resident::FIELD_COUNT] = [
         &[b'r'; 32],
         &[0xff; 64],
         &[b'n'; 64],
         &[b'd'; 64],
         &[0xfe; 32],
-    ]);
-    let records = [
-        member(&[b"r", b"\xff", "é".as_bytes(), "🔑".as_bytes(), b"\xfe"]),
-        member(&[b"r", b"u", b"", b"", b""]),
-        maximal,
     ];
-    let mut cases = 0;
-    for bytes in &records {
-        compare(bytes);
-        cases += 1;
-        for length in 0..=bytes.len() {
-            compare(&bytes[..length]);
-            cases += 1;
+    let key = [0x36; LARGE_BLOB_KEY_BYTES];
+    for blob_key in [None, Some(&key)] {
+        backing[POLICY_OFFSET] = RESIDENT
+            | if blob_key.is_some() {
+                LARGE_BLOB_KEY
+            } else {
+                0
+            };
+        let end =
+            FIXED_BYTES + resident::encode_tail(&mut backing[FIXED_BYTES..], &fields, blob_key);
+        assert_eq!(end, if blob_key.is_some() { 359 } else { 327 });
+        let entry = Entry::decode(&backing[..end]).unwrap();
+        assert_eq!(entry.rp.as_bytes(), fields[0]);
+        assert_eq!(entry.user, fields[1]);
+        assert_eq!(entry.name.as_bytes(), fields[2]);
+        assert_eq!(entry.display.as_bytes(), fields[3]);
+        assert_eq!(entry.blob, fields[4]);
+        assert_eq!(entry.blob_key, blob_key);
+        if let Some(stored) = entry.blob_key {
+            assert_eq!(
+                stored.as_ptr(),
+                backing[end - LARGE_BLOB_KEY_BYTES..].as_ptr()
+            );
         }
-        let mut trailing = bytes.clone();
-        trailing.push(0x00);
-        compare(&trailing);
-        cases += 1;
-        for offset in 0..bytes.len() {
-            let mut changed = bytes.clone();
-            for byte in 0x00..=0xff {
-                changed[offset] = byte;
-                compare(&changed);
-                cases += 1;
-            }
+        assert_eq!(backing[end], 0xa5);
+        for length in 0..end {
+            assert!(Entry::decode(&backing[..length]).is_err());
         }
+        assert!(Entry::decode(&backing[..end + 1]).is_err());
+        backing[POLICY_OFFSET] ^= LARGE_BLOB_KEY;
+        assert!(Entry::decode(&backing[..end]).is_err());
     }
-    println!("resident decoder differential cases: {cases}");
 }
 
 #[test]
-fn resident_field_encoder_preserves_output_and_unused_backing() {
-    for field in 0..FIELD_COUNT {
-        for length in 0..=resident::FIELD_LIMITS[field] {
-            let value = vec![b'x'; length];
-            let mut fields: [&[u8]; FIELD_COUNT] = [b"r", b"u", b"", b"", b""];
-            fields[field] = &value;
-            let mut actual = [0xa5; MAX_BYTES];
-            let mut expected = actual;
-            let written = resident::encode_fields(&mut actual, &fields);
-            let reference = core_reference::encode_fields(&mut expected, &fields);
-            assert_eq!(written, reference);
-            assert_eq!(actual, expected);
-        }
-    }
-    assert_eq!(MAX_BYTES, 327);
-    assert_eq!(resident::MIN_BYTES, 71);
-}
+fn rp_display_preserves_prefix_and_decodable_suffix() {
+    let mut backing = [0xa5; resident::RP_DISPLAY_BYTES];
+    assert_eq!(
+        resident::display_rp(b"example.org", &mut backing),
+        b"example.org"
+    );
+    assert_eq!(backing, [0xa5; resident::RP_DISPLAY_BYTES]);
+    assert_eq!(resident::text_prefix(&"ab界".as_bytes()[..4]), b"ab");
 
-#[test]
-fn resident_text_and_rp_display_match_both_products_at_utf8_boundaries() {
-    let mut cases = 0;
-    for text in [
-        "example.com",
-        "界",
-        "é🔑",
-        "x://é🔑界",
-        "verylongprotocolscheme://host.invalid",
-    ] {
-        for repeats in 0..=40 {
-            let repeated = text.repeat(repeats);
-            let bytes = repeated.as_bytes();
-            for length in 0..=bytes.len() {
-                let prefix = &bytes[..length];
-                assert_eq!(
-                    resident::text_prefix(prefix),
-                    core_reference::text_prefix(prefix)
-                );
-                assert_eq!(
-                    resident::text_prefix(prefix),
-                    vlei_reference::text_prefix(prefix)
-                );
-            }
-            // RP IDs admitted by either product are valid UTF-8. Compare full
-            // scratch, not only the returned display, including unused bytes.
-            let mut actual = [0xa5; 32];
-            let mut core = actual;
-            let mut vlei = actual;
-            let display = resident::display_rp(bytes, &mut actual).to_vec();
-            assert_eq!(display, core_reference::display_rp(bytes, &mut core));
-            assert_eq!(display, vlei_reference::display_rp(bytes, &mut vlei));
-            assert_eq!(actual, core);
-            assert_eq!(actual, vlei);
-            assert!(core::str::from_utf8(&display).is_ok());
-            cases += 1;
-        }
-    }
-    println!("resident RP display differential cases: {cases}");
+    let rp = "https:".to_owned() + &"界".repeat(20) + ".example";
+    let display = resident::display_rp(rp.as_bytes(), &mut backing);
+    let text = core::str::from_utf8(display).unwrap();
+    let suffix = text.strip_prefix("https:…").unwrap();
+    assert!(rp.ends_with(suffix));
+    assert!(suffix.ends_with(".example"));
+    assert!(display.len() <= resident::RP_DISPLAY_BYTES);
 }

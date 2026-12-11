@@ -34,17 +34,7 @@ impl Prepared {
     ) -> Result<usize, Status> {
         let mut random = [0x00; 32];
         let result = (|| {
-            credential::extension_key(
-                if uv {
-                    canokey_ctap::credential::ExtensionDomain::HmacSecretWithUv
-                } else {
-                    canokey_ctap::credential::ExtensionDomain::HmacSecretWithoutUv
-                },
-                id,
-                rp,
-                &mut random,
-                p,
-            )?;
+            credential::cred_random(uv, id, rp, &mut random, p)?;
             self.0
                 .output(&random, out, &mut pin::PinCrypto(p))
                 .map_err(pin::cipher_error)

@@ -143,7 +143,7 @@ def mixed_management(call, verify_attestation, curve=9, algorithm=-54, cycle=lam
         for position, i in enumerate(reversed(range(len(expected)))):
             descriptor, key, blob_key = expected[i]
             cycle()
-            answer = call(2, {1: rp, 2: challenge} | allow) if position == 0 else call(8)
+            answer = call(2, {1: rp, 2: challenge, 4: {"largeBlobKey": True}} | allow) if position == 0 else call(8)
             assert answer[1] == descriptor and answer[4] == {"id": bytes([i])}
             assert answer.get(5) == (len(expected) if position == 0 else None)
             assert answer.get(7) == blob_key

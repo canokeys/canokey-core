@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-use canokey_ctap::workspace::Reservation;
+use canokey_ctap::{resident, workspace::Reservation};
 use canokey_platform_api::Memory;
 use core::cell::Cell;
 struct Wipe(Cell<usize>);
@@ -11,11 +11,11 @@ impl Memory for Wipe {
 }
 #[test]
 fn scratch_loans_erase_the_whole_region_on_success_or_error() {
-    // 981 bytes is the three-peer resident scratch contract, not a new backing.
-    for length in [0, 1, 327, 981] {
+    const PEER_BYTES: usize = (resident::group::MEMBERS - 1) * resident::MAX_BYTES;
+    for length in [0, 1, resident::MAX_BYTES, PEER_BYTES] {
         for fail in [false, true] {
             let memory = Wipe(Cell::new(0));
-            let mut backing = [0xa5; 983];
+            let mut backing = [0xa5; PEER_BYTES + 2];
             let result = (|| {
                 let mut loan = Reservation::new(&mut backing[1..1 + length], &memory);
                 assert!(loan.bytes().iter().all(|byte| *byte == 0xa5));

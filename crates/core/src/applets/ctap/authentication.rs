@@ -125,15 +125,17 @@ impl Session {
         {
             return Err(Status::NotAllowed);
         }
+        let mut scratch = canokey_ctap::workspace::Reservation::new(w.input, p.memory);
         let (index, id) = resident::Scan::new()
             .discover(
                 &mut self.assertion.next,
                 &self.assertion.rp,
                 self.assertion.uv,
-                w.input,
+                scratch.bytes(),
                 p,
             )?
             .ok_or(Status::NoCredentials)?;
+        drop(scratch);
         self.assertion.remaining -= 1;
         self.sign_assertion(&id, Some(index), 0, true, w, p)
     }
@@ -158,6 +160,8 @@ impl Session {
                 algorithm,
                 sm2: self.sm2,
                 make: false,
+                make_blob_key: None,
+                get_large_blob_key: self.assertion.get_large_blob_key,
                 up: self.assertion.up,
                 uv: self.assertion.uv,
                 user_slot,
@@ -254,6 +258,8 @@ struct Signing<'a> {
     algorithm: u8,
     sm2: super::settings::Sm2,
     make: bool,
+    make_blob_key: Option<&'a [u8; resident::LARGE_BLOB_KEY_BYTES]>,
+    get_large_blob_key: bool,
     up: bool,
     uv: bool,
     user_slot: Option<u8>,
@@ -322,12 +328,13 @@ fn respond(
     let mut signature = [0x00; MAX_CLASSIC_SIGNATURE_BYTES];
     signature[..n].copy_from_slice(&w.output[..n]);
     p.memory.wipe(&mut w.key.bytes);
-    let has_blob_key = request.id[1] & resident::LARGE_BLOB_KEY != 0x00;
-    let mut blob_key = [0x00; canokey_ctap::signing::DIGEST_BYTES];
-    let user = load_user(request.user_slot, &mut w.key.bytes, p)?;
-    if has_blob_key {
-        credential::large_blob_key(request.id, request.rp, &mut blob_key, p)?;
-    }
+    let mut scratch = canokey_ctap::workspace::Reservation::new(&mut w.key.bytes, p.memory);
+    let user = load_user(request.user_slot, scratch.bytes(), p)?;
+    let blob_key = if request.get_large_blob_key {
+        user.as_ref().and_then(|entry| entry.blob_key)
+    } else {
+        request.make_blob_key
+    };
     w.output[0] = 0x00;
     let mut e = Encoder::new(&mut w.output[1..]);
     let envelope = Envelope {
@@ -335,7 +342,7 @@ fn respond(
         id: request.id,
         user: user.is_some(),
         count: request.count,
-        blob_key: has_blob_key.then_some(&blob_key[..]),
+        blob_key: blob_key.map(|key| &key[..]),
     };
     let mut prefix = 0;
     let mut certificate = None;
@@ -360,7 +367,6 @@ fn respond(
         })
         .map_err(|_| canokey_protocol::cbor::EncodeError)
     })();
-    p.memory.wipe(&mut blob_key);
     encoded.map_err(|_| Status::Other)?;
     // Each term is bounded by its workspace or the validated CERT_LIMIT.
     let total = (crate::runtime::workspace::OUTPUT_BYTES - e.writer().len())
@@ -637,7 +643,11 @@ fn append_extensions(
     let mut blob = [0; 32];
     let mut blob_len = 0;
     if request.get_cred_blob {
-        if let Some(entry) = load_user(request.user_slot, w.output, p)? {
+        let mut scratch = canokey_ctap::workspace::Reservation::new(
+            &mut w.output[..resident::MAX_BYTES],
+            p.memory,
+        );
+        if let Some(entry) = load_user(request.user_slot, scratch.bytes(), p)? {
             blob_len = entry.blob.len();
             blob[..blob_len].copy_from_slice(entry.blob);
         }
@@ -687,7 +697,8 @@ impl<'r, 'p, 'w, B: crate::platform_api::Backends> canokey_ctap::streaming::repl
             algorithm: request.algorithm,
             count: request.count,
             details: request.uv && request.details,
-            blob_key: request.id[1] & resident::LARGE_BLOB_KEY != 0,
+            make_blob_key: request.make_blob_key,
+            get_large_blob_key: request.get_large_blob_key,
         }
     }
     #[inline(always)]
@@ -722,18 +733,6 @@ impl<'r, 'p, 'w, B: crate::platform_api::Backends> canokey_ctap::streaming::repl
         load_user(request.user_slot, key, platform)
     }
     #[inline(always)]
-    fn blob_key(
-        request: &Signing<'r>,
-        output: &mut [u8; canokey_ctap::credential::KEY_BYTES],
-        platform: &mut Platform<'p, B>,
-    ) -> Result<(), Status> {
-        credential::large_blob_key(request.id, request.rp, output, platform)
-    }
-    #[inline(always)]
-    fn wipe(platform: &Platform<'p, B>, bytes: &mut [u8]) {
-        platform.memory.wipe(bytes);
-    }
-    #[inline(always)]
     fn attested(output: &mut [u8], id: &credential::Id) {
         attested_header(output, id);
     }
@@ -746,9 +745,11 @@ fn respond_mldsa_assertion(
     response: &mut Option<super::Response>,
     auth_len: usize,
 ) -> Result<usize, Status> {
-    let (plan, length) = canokey_ctap::streaming::reply::assertion::<PqConstruction<'_, '_, '_, _>>(
+    let result = canokey_ctap::streaming::reply::assertion::<PqConstruction<'_, '_, '_, _>>(
         p, request, w, auth_len,
-    )?;
+    );
+    p.memory.wipe(&mut w.key.bytes);
+    let (plan, length) = result?;
     *response = Some(super::Response::Pending(plan));
     Ok(length)
 }

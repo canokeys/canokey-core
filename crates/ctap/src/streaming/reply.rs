@@ -24,18 +24,22 @@ pub fn public(
     algorithm: u8,
     id: &credential::Id,
     total: Option<u8>,
-    blob_key: Option<&[u8; credential::KEY_BYTES]>,
     output: &mut [u8],
 ) -> Result<(Pending, usize), EncodeError> {
     let capacity = output.len();
     let (status, body) = output.split_first_mut().ok_or(EncodeError)?;
     *status = 0x00;
     let mut encoder = Encoder::new(body);
-    encoding::management_header(&mut encoder, entry, total.is_some(), blob_key.is_some())?;
+    encoding::management_header(
+        &mut encoder,
+        entry,
+        total.is_some(),
+        entry.blob_key.is_some(),
+    )?;
     encoder.u8(encoding::management::PUBLIC_KEY).finish()?;
     encoding::mldsa_public_header(&mut encoder, algorithm)?;
     let public_at = capacity - encoder.writer().len();
-    encoding::management_tail(&mut encoder, id, total, blob_key.map(|key| &key[..]))?;
+    encoding::management_tail(&mut encoder, id, total, entry.blob_key.map(|key| &key[..]))?;
     let length = capacity - encoder.writer().len();
     Ok((
         Pending {
@@ -62,7 +66,8 @@ pub struct CredentialFields<'a> {
     pub algorithm: u8,
     pub count: u8,
     pub details: bool,
-    pub blob_key: bool,
+    pub make_blob_key: Option<&'a [u8; resident::LARGE_BLOB_KEY_BYTES]>,
+    pub get_large_blob_key: bool,
 }
 /// Existing admitted internal views: input includes room for authData and the
 /// hash/seed staging pair; output admits fixed authData/COSE copies before the
@@ -96,12 +101,6 @@ pub trait Construction {
         key: &'a mut [u8],
         platform: &mut Self::Platform,
     ) -> Result<Option<resident::Entry<'a>>, Self::Error>;
-    fn blob_key(
-        request: &Self::Request,
-        output: &mut [u8; credential::KEY_BYTES],
-        platform: &mut Self::Platform,
-    ) -> Result<(), Self::Error>;
-    fn wipe(platform: &Self::Platform, bytes: &mut [u8]);
     fn attested(output: &mut [u8], id: &credential::Id);
 }
 
@@ -119,12 +118,16 @@ pub fn assertion<C: Construction>(
         canokey_platform_api::mldsa::parameters(fields.algorithm).ok_or_else(C::invalid)?;
     let Buffers { key, input, output } = C::buffers(workspace);
     let capacity = output.len();
-    let has_blob_key = fields.blob_key;
     input[auth_len..auth_len + DIGEST_BYTES].copy_from_slice(fields.client_hash);
     input[auth_len + DIGEST_BYTES..auth_len + MATERIAL_BYTES].copy_from_slice(&key[..SEED_BYTES]);
     // The resident record replaces the key backing. Stage the seed first so
     // user encoding cannot change the material subsequently consumed by Stream.
     let user = C::user(request, key, platform)?;
+    let blob_key = if fields.get_large_blob_key {
+        user.as_ref().and_then(|entry| entry.blob_key)
+    } else {
+        None
+    };
     output[0] = 0x00;
     let mut e = Encoder::new(&mut output[1..]);
     reply::start_fields(
@@ -133,7 +136,7 @@ pub fn assertion<C: Construction>(
             make: false,
             user: user.is_some(),
             count: fields.count,
-            blob_key: has_blob_key,
+            blob_key: blob_key.is_some(),
         },
         fields.id,
         Body::External(auth_len),
@@ -147,11 +150,8 @@ pub fn assertion<C: Construction>(
         encoding::user(e, user.as_ref().unwrap(), fields.details)
     })
     .map_err(|_| C::invalid())?;
-    if has_blob_key {
-        let mut key = [0x00; credential::KEY_BYTES];
-        C::blob_key(request, &mut key, platform)?;
-        reply::blob_key(&mut tail, false, &key);
-        C::wipe(platform, &mut key);
+    if let Some(key) = blob_key {
+        reply::blob_key(&mut tail, false, key);
     }
     tail.finish().map_err(|_| C::invalid())?;
     let output = capacity - tail.writer().len();
@@ -197,7 +197,7 @@ pub fn make<C: Construction>(
     encoding::mldsa_public_header(&mut ce, fields.algorithm).map_err(|_| C::invalid())?;
     let cose_prefix_len = COSE_PREFIX_BYTES - ce.writer().len();
     let auth_prefix_len = auth_data::CREDENTIAL_OFFSET + credential::ID_BYTES + cose_prefix_len;
-    let has_blob_key = fields.blob_key;
+    let blob_key = fields.make_blob_key;
     output[0] = 0x00;
     let mut e = Encoder::new(&mut output[1..]);
     reply::start_fields(
@@ -206,7 +206,7 @@ pub fn make<C: Construction>(
             make: true,
             user: false,
             count: 0,
-            blob_key: has_blob_key,
+            blob_key: blob_key.is_some(),
         },
         fields.id,
         Body::External(auth_prefix_len + params.public_bytes + extension_len),
@@ -228,11 +228,8 @@ pub fn make<C: Construction>(
     reply::certificate_body(&mut tail, Body::External(cert_len));
     tail.finish().map_err(|_| C::invalid())?;
     let cert_at = capacity - tail.writer().len();
-    if has_blob_key {
-        let mut key = [0x00; credential::KEY_BYTES];
-        C::blob_key(request, &mut key, platform)?;
-        reply::blob_key(&mut tail, true, &key);
-        C::wipe(platform, &mut key);
+    if let Some(key) = blob_key {
+        reply::blob_key(&mut tail, true, key);
     }
     tail.finish().map_err(|_| C::invalid())?;
     let output = capacity - tail.writer().len();

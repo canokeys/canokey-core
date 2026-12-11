@@ -314,7 +314,7 @@ def suite(wire):
         # The classic response crosses256 with the resident user, credBlob and
         # largeBlobKey. The request uses its real stored credential, never a record injection.
         large = checks.ctap_with_presence(f"assert-{algorithm}-extensions", 2,
-                            {1: rp, 2: challenge, 3: [descriptor], 4: {"credBlob": True}}, source=True)
+                            {1: rp, 2: challenge, 3: [descriptor], 4: {"credBlob": True, "largeBlobKey": True}}, source=True)
         assert len(cbor.encode(large)) + 1 > BUFFER_CHUNK
         verify_credential(auth.credential_data.public_key, large[2] + challenge, large[3])
         assert AuthenticatorData(large[2]).extensions == {"credBlob": b"b" * 32}
@@ -324,7 +324,7 @@ def suite(wire):
     checks.fresh_nfc_presence()
     for index in range(len(credentials)):
         result = checks.ctap(f"discover-{index}", 2 if index == 0 else 8,
-                             {1: rp, 2: challenge, 4: {"credBlob": True}} if index == 0 else None,
+                             {1: rp, 2: challenge, 4: {"credBlob": True, "largeBlobKey": True}} if index == 0 else None,
                              source=True)
         verify_credential(by_id[result[1]["id"]], result[2] + challenge, result[3])
         assert result.get(5) == (len(credentials) if index == 0 else None)
@@ -401,7 +401,7 @@ def suite(wire):
         auth_param = protocol.authenticate(boundary_token, challenge)
         result = checks.ctap(f"ordinary-response-{target}", 2,
                              {1: boundary_rp, 2: challenge, 3: [descriptor],
-                              6: auth_param, 7: 1}, source=target > BUFFER_CHUNK)
+                              4: {"largeBlobKey": True}, 6: auth_param, 7: 1}, source=target > BUFFER_CHUNK)
         assert len(cbor.encode(result)) + 1 == target
         verify_credential(auth.credential_data.public_key, result[2] + challenge, result[3])
 

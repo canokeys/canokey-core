@@ -80,9 +80,14 @@ fn public_plan_matches_complete_wire_at_every_capacity() {
                     name: if detailed { &name } else { "" },
                     display: if detailed { &display } else { "" },
                     blob: &[],
+                    blob_key: None,
                 };
                 for total in [None, Some(0), Some(23), Some(24), Some(255)] {
                     for blob in [None, Some(&[0x77; 32])] {
+                        let entry = Entry {
+                            blob_key: blob,
+                            ..entry
+                        };
                         let expected = reference(&entry, parameters.cose, &public, total, blob);
                         let physical = expected.len() - public.len();
                         if detailed {
@@ -95,7 +100,6 @@ fn public_plan_matches_complete_wire_at_every_capacity() {
                                 algorithm,
                                 &id,
                                 total,
-                                blob,
                                 &mut backing[1..1 + capacity],
                             );
                             assert_eq!(backing[0], 0xa5);
@@ -140,12 +144,13 @@ fn unsupported_algorithms_cannot_publish_a_public_plan() {
         name: "",
         display: "",
         blob: &[],
+        blob_key: None,
     };
     for algorithm in 0..=u8::MAX {
         if mldsa::parameters(algorithm).is_some() {
             continue;
         }
         let mut output = [0xa5; 768];
-        assert!(reply::public(&entry, algorithm, &id, None, None, &mut output).is_err());
+        assert!(reply::public(&entry, algorithm, &id, None, &mut output).is_err());
     }
 }

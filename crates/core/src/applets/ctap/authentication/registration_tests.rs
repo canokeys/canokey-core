@@ -285,7 +285,7 @@ fn populated_group() -> Vec<u8> {
         value[codec::ID_BYTES..codec::FIXED_BYTES].fill(0x31);
         let text = [0x72; 64];
         let user = [slot as u8; 64];
-        let n = codec::encode_fields(
+        let n = codec::encode_tail(
             &mut value[codec::FIXED_BYTES..],
             &[
                 &text[..32],
@@ -294,6 +294,7 @@ fn populated_group() -> Vec<u8> {
                 &text,
                 &text[..32],
             ],
+            None,
         );
         value.truncate(codec::FIXED_BYTES + n);
         codec::Entry::decode(&value).unwrap();

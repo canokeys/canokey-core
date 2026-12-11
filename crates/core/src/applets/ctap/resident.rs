@@ -9,14 +9,14 @@ use super::{
 use crate::platform_api::{Platform, Record, StorageError};
 use canokey_platform_api::Storage as _;
 
-pub(super) use canokey_ctap::resident::{
-    FIXED_BYTES, MAX_BYTES, RESIDENT, RP_DISPLAY_BYTES, RP_HASH_BYTES,
-};
-pub(super) const LARGE_BLOB_KEY: u8 = 0x08;
 #[cfg(test)]
 use canokey_ctap::resident::group::FORMAT as GROUP_FORMAT;
 use canokey_ctap::resident::group::{self, member_length};
 use canokey_ctap::resident::group::{HEADER_BYTES as GROUP_HEADER, MEMBERS as GROUP_MEMBERS};
+pub(super) use canokey_ctap::resident::{
+    FIXED_BYTES, LARGE_BLOB_KEY, LARGE_BLOB_KEY_BYTES, MAX_BYTES, RESIDENT, RP_DISPLAY_BYTES,
+    RP_HASH_BYTES,
+};
 const _: () = assert!(Record::CTAP_GROUP_MEMBERS as usize == GROUP_MEMBERS);
 pub(super) const COPY_BYTES: usize = (GROUP_MEMBERS - 1) * MAX_BYTES;
 
@@ -164,7 +164,7 @@ impl<B: crate::platform_api::Backends> group::update::Backend for ResidentUpdate
 
 use canokey_ctap::resident::scan;
 
-pub(super) use canokey_ctap::resident::{Entry, display_rp, encode_fields, text_prefix};
+pub(super) use canokey_ctap::resident::{Entry, display_rp, encode_tail, text_prefix};
 
 pub(super) fn decode(bytes: &[u8]) -> Result<Entry<'_>, Status> {
     Entry::decode(bytes).map_err(|_| Status::Other)
@@ -277,10 +277,14 @@ pub(super) fn prepare(
     params: &Parameters,
     id: &Id,
     rp_hash: &[u8; RP_HASH_BYTES],
+    blob_key: Option<&[u8; LARGE_BLOB_KEY_BYTES]>,
     out: &mut [u8],
     copy: &mut [u8; COPY_BYTES],
     p: &mut Platform<'_, impl crate::platform_api::Backends>,
 ) -> Result<Record, Status> {
+    let mut reservation =
+        canokey_ctap::workspace::Reservation::new(&mut out[..MAX_BYTES], p.memory);
+    let out = reservation.bytes();
     let mut scan = Scan::new();
     let slot = scan::replacement(Record::CTAP_CREDENTIALS, |index| {
         Ok::<_, Status>(scan.read(index, out, p)?.map(|(_, entry)| {
@@ -292,7 +296,7 @@ pub(super) fn prepare(
     out[ID_BYTES..FIXED_BYTES].copy_from_slice(rp_hash);
     let at = FIXED_BYTES;
     let mut display = [0; RP_DISPLAY_BYTES];
-    let n = encode_fields(
+    let n = encode_tail(
         &mut out[at..],
         &[
             display_rp(&params.rp[..params.rp_len], &mut display),
@@ -304,6 +308,7 @@ pub(super) fn prepare(
                 .filter(|&n| n <= params.cred_blob.len())
                 .unwrap_or(0)],
         ],
+        blob_key,
     );
     let value = &out[..at + n];
     update(slot, value, copy, false, p)
@@ -333,6 +338,7 @@ pub(super) fn count(
     const { assert!(GROUP_HEADER + COPY_BYTES <= crate::platform_api::key_layout::SIZE) };
     let mut reservation = canokey_ctap::workspace::Reservation::new(buffer, p.memory);
     let buffer = reservation.bytes();
+    let mut spill = canokey_ctap::workspace::Reservation::new(&mut out[..MAX_BYTES], p.memory);
     let mut sizes = [0; Record::CTAP_GROUPS as usize];
     p.storage
         .record_sizes(Record::CTAP_GROUP_BASE, &mut sizes)
@@ -365,7 +371,7 @@ pub(super) fn count(
             let entry = if let Some(entry) = bytes.get(offset..end) {
                 entry
             } else {
-                let entry = &mut out[..length];
+                let entry = &mut spill.bytes()[..length];
                 let (loaded, missing) = entry.split_at_mut(prefix - offset);
                 loaded.copy_from_slice(&bytes[offset..]);
                 p.storage
@@ -390,6 +396,7 @@ pub(super) struct Assertion {
     pub uv: bool,
     pub up: bool,
     pub get_cred_blob: bool,
+    pub get_large_blob_key: bool,
     pub third_party_payment: bool,
     pub hmac: super::hmac_secret::Prepared,
     pub continuation: canokey_ctap::session::IdleWindow<()>,
@@ -404,6 +411,7 @@ impl Assertion {
             uv: false,
             up: false,
             get_cred_blob: false,
+            get_large_blob_key: false,
             third_party_payment: false,
             hmac: super::hmac_secret::Prepared::new(),
             continuation: canokey_ctap::session::IdleWindow::new(()),
@@ -639,7 +647,7 @@ pub(super) mod tests {
         replace(2, &value, &mut copy, &mut p).unwrap();
         assert_eq!(p.storage.mutations, 0);
         assert!(copy.iter().all(|&b| b == 0));
-        // Change one nonce byte without moving the CTG1 member boundaries.
+        // Change one nonce byte without moving the CTG2 member boundaries.
         value[3] = 0x7a;
         replace(2, &value, &mut copy, &mut p).unwrap();
         assert_eq!(p.storage.mutations, 1);
@@ -682,9 +690,9 @@ pub(super) mod tests {
                 let mut storage = Records::default();
                 for index in 0..4 {
                     let mut bytes = [0; MAX_BYTES];
-                    bytes[1] = RESIDENT;
+                    bytes[1] = RESIDENT | LARGE_BLOB_KEY;
                     bytes[2] = index;
-                    encode_fields(
+                    encode_tail(
                         &mut bytes[HEADER..],
                         &[
                             &[b'r'; 32],
@@ -693,6 +701,7 @@ pub(super) mod tests {
                             &[b'd'; 64],
                             &[0xfe; 32],
                         ],
+                        Some(&[index; LARGE_BLOB_KEY_BYTES]),
                     );
                     storage.records.push((index, bytes.to_vec()));
                 }
@@ -907,7 +916,8 @@ pub(super) mod tests {
     #[test]
     fn capacity_scan_reads_large_groups_in_two_reads_and_validates_last_member() {
         let mut member = record();
-        let n = encode_fields(
+        member[1] |= LARGE_BLOB_KEY;
+        let n = encode_tail(
             &mut member[HEADER..],
             &[
                 &[b'r'; 32],
@@ -916,6 +926,7 @@ pub(super) mod tests {
                 &[b'd'; 64],
                 &[0xfe; 32],
             ],
+            Some(&[0xab; LARGE_BLOB_KEY_BYTES]),
         );
         assert_eq!(HEADER + n, MAX_BYTES);
         let mut storage = Records {
@@ -1014,7 +1025,7 @@ pub(super) mod tests {
         assert_eq!(entry.blob, b"\xfe");
 
         let mut out = [0xa5; MAX_BYTES];
-        let n = encode_fields(
+        let n = encode_tail(
             &mut out,
             &[
                 entry.rp.as_bytes(),
@@ -1023,6 +1034,7 @@ pub(super) mod tests {
                 entry.display.as_bytes(),
                 entry.blob,
             ],
+            None,
         );
         assert_eq!(&out[..n], FIELDS);
         assert!(out[n..].iter().all(|&byte| byte == 0xa5));
@@ -1057,8 +1069,8 @@ pub(super) mod tests {
     #[test]
     fn record_fields_fit_at_all_capacity_limits() {
         let mut bytes = [0; MAX_BYTES];
-        bytes[1] = RESIDENT;
-        let n = encode_fields(
+        bytes[1] = RESIDENT | LARGE_BLOB_KEY;
+        let n = encode_tail(
             &mut bytes[HEADER..],
             &[
                 &[b'r'; 32],
@@ -1067,6 +1079,7 @@ pub(super) mod tests {
                 &[b'd'; 64],
                 &[0xfe; 32],
             ],
+            Some(&[0xab; LARGE_BLOB_KEY_BYTES]),
         );
         assert_eq!(HEADER + n, MAX_BYTES);
         let entry = decode(&bytes).unwrap();
@@ -1075,12 +1088,17 @@ pub(super) mod tests {
         assert_eq!(entry.name, "n".repeat(64));
         assert_eq!(entry.display, "d".repeat(64));
         assert_eq!(entry.blob, &[0xfe; 32]);
+        assert_eq!(entry.blob_key, Some(&[0xab; LARGE_BLOB_KEY_BYTES]));
+        assert!(decode(&bytes[..MAX_BYTES - 1]).is_err());
+        bytes[1] = RESIDENT;
+        assert!(decode(&bytes).is_err());
 
         // Empty optional fields remain valid, including after a Unicode prefix
         // is cut at a persistence limit in the middle of a code point.
-        let n = encode_fields(
+        let n = encode_tail(
             &mut bytes[HEADER..],
             &[b"r", b"u", text_prefix(&"é".as_bytes()[..1]), b"", b""],
+            None,
         );
         let entry = decode(&bytes[..HEADER + n]).unwrap();
         assert_eq!((entry.name, entry.display, entry.blob), ("", "", &b""[..]));
