@@ -42,8 +42,11 @@ retain their gitlinks and pinned revisions when relocating them.
 ## Compatibility and resources
 
 - Preserve AIDs, commands, algorithms, wire encodings, defaults, retry ordering,
-  record formats and authentication policy during structural changes. Document
-  intentional protocol changes near the corresponding applet and add coverage.
+  and authentication policy during structural changes. Document intentional
+  protocol changes near the corresponding applet and add coverage.
+- Keep record formats stable during structural changes unless the change
+  intentionally updates the format. Apply the target platform's policy for
+  reading or migrating data written by earlier firmware versions.
 - Session ownership is shared across HID, CCID, WebUSB and NFC. Use one shared
   transient workspace, never independent per-applet worst-case buffers.
 - No dynamic allocation in firmware. Use the CIU port's documented call-path stack
