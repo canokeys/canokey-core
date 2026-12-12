@@ -211,6 +211,39 @@ impl Card {
 }
 
 #[test]
+fn reset_retry_counter_distinguishes_unset_and_blocked_code() {
+    use super::{
+        pin,
+        wire::{ins, reference, tag},
+    };
+    let mut c = Card::new();
+    let pw1 = c.disk.records[&Record::PgpPw1.id()].clone();
+    let reset = ins::RESET_RETRY_COUNTER;
+    let pw1_ref = reference::PW1_SIGNATURE;
+    let reset_code_tag = u8::try_from(tag::RESET_CODE).unwrap();
+    let unauthorized = Err(Sw::SECURITY_STATUS_NOT_SATISFIED);
+    let blocked = Err(Sw::AUTHENTICATION_BLOCKED);
+
+    assert_eq!(c.command(reset, pw1_ref, b"654321"), unauthorized);
+    c.verify();
+    assert_eq!(
+        c.command(ins::PUT_DATA, reset_code_tag, b"abcdefgh"),
+        Ok((0, Sw::SUCCESS))
+    );
+    for _ in 1..pin::DEFAULT_RETRIES {
+        assert_eq!(c.command(reset, pw1_ref, b"wrong RC654321"), unauthorized);
+    }
+    assert_eq!(c.command(reset, pw1_ref, b"wrong RC654321"), blocked);
+    assert_eq!(c.command(reset, pw1_ref, b"abcdefgh654321"), blocked);
+    assert_eq!(
+        c.command(ins::PUT_DATA, reset_code_tag, &[]),
+        Ok((0, Sw::SUCCESS))
+    );
+    assert_eq!(c.command(reset, pw1_ref, b"654321"), unauthorized);
+    assert_eq!(c.disk.records[&Record::PgpPw1.id()], pw1);
+}
+
+#[test]
 fn fixed_state_and_key_discriminators_reject_old_records() {
     use super::repository as repo;
     let mut c = Card::new();

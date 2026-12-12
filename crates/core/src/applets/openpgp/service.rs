@@ -238,6 +238,9 @@ impl Session {
             0
         } else {
             let n = super::pin::info(Record::PgpRc, p)?.length_bytes;
+            if n == 0 {
+                return Err(Error::Unauthorized);
+            }
             let (old, _) =
                 crate::mechanisms::pin::split_change(value, n, None).ok_or(Error::Length)?;
             super::pin::verify(Record::PgpRc, old, p)?;

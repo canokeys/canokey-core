@@ -20,7 +20,7 @@ use crate::transport::usb::tests::ck_hid_busy;
 use crate::transport::usb::tests::{can_preempt, ck_ccid_idle};
 use crate::transport::usb_locked;
 use canokey_core::runtime::owners::OWNER_WEBUSB;
-use canokey_core::runtime::webusb::{RESPONSE_LIMIT, Request, Transport};
+use canokey_core::runtime::webusb::{RESPONSE_LIMIT, Request, STATUS_PROCESSING, Transport};
 use canokey_protocol::usb::Setup;
 // Shared by EP0 IRQ and the main loop under the USB mask. Core runs with the
 // mask released and without a borrow of this structure.
@@ -268,40 +268,30 @@ pub unsafe fn poll<P: Provider>() {
                 crate::transport::usb::web_admission(false, false);
             }
         });
-        let mut bytes = [0; 16];
-        let packet = usb_locked(|| {
-            if WEBUSB.waiting || WEBUSB.cleanup || !WEBUSB.session {
-                return None;
+        usb_locked(|| {
+            if WEBUSB.waiting || WEBUSB.cleanup || WEBUSB.clear_input || !WEBUSB.session {
+                return;
             }
             let n = usize::from(WEBUSB.packet_length);
             if n == 0 {
-                return None;
+                return;
             }
+            // Consume the mailbox and update EP0 before a new SETUP can replace
+            // this transfer. At most one 16-byte packet is copied under the mask.
             WEBUSB.packet_length = 0;
-            bytes[..n].copy_from_slice(&(&*core::ptr::addr_of!(WEBUSB.packet))[..n]);
-            let offset =
-                (&mut *core::ptr::addr_of_mut!(WEBUSB.transport)).receive(n, ck_platform_now());
-            Some((n, offset))
-        });
-        if let Some((n, offset)) = packet {
-            if let Some(offset) = offset {
+            let state = &mut *core::ptr::addr_of_mut!(WEBUSB.transport);
+            if let Some(offset) = state.receive(n, ck_platform_now()) {
                 core::ptr::copy_nonoverlapping(
-                    bytes.as_ptr(),
+                    core::ptr::addr_of!(WEBUSB.packet).cast(),
                     crate::transport::ccid::ck_ccid_response_buffer().add(offset),
                     n,
                 );
+                crate::transport::usb::web_admission(true, state.status() == STATUS_PROCESSING);
             } else {
                 abort_control();
+                crate::transport::usb::web_admission(false, false);
             }
-            bytes.fill(0);
-            let valid = offset.is_some();
-            usb_locked(|| {
-                crate::transport::usb::web_admission(
-                    valid,
-                    (&*core::ptr::addr_of!(WEBUSB.transport)).status() == 1,
-                )
-            });
-        }
+        });
         let command = usb_locked(|| {
             if WEBUSB.cleanup || WEBUSB.clear_input || WEBUSB.waiting {
                 None

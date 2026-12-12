@@ -141,6 +141,11 @@ fn keyboard_controller_leases_retries_preemption_and_reset() {
         io.fail = true;
         poll(&mut io);
         assert_eq!((io.consumed, io.submissions, io.cancelled), (1, 0, 1));
+        io.web_busy = true;
+        let before = io.samples;
+        poll(&mut io);
+        assert_eq!((io.consumed, io.submissions, io.samples), (1, 0, before));
+        io.web_busy = false;
         poll(&mut io);
         assert_eq!((io.consumed, io.submissions), (1, 1));
         assert_eq!((io.snapshot[0], io.snapshot[1], io.snapshot[3]), (1, 2, 4));
@@ -150,6 +155,9 @@ fn keyboard_controller_leases_retries_preemption_and_reset() {
         io.complete();
         io.web_busy = true;
         let before = io.samples;
+        io.fail = true;
+        poll(&mut io);
+        assert_eq!((io.consumed, io.submissions, io.samples), (1, 1, before));
         poll(&mut io);
         assert_eq!((io.consumed, io.submissions, io.samples), (1, 2, before));
         assert_eq!((io.snapshot[0], io.snapshot[1], io.snapshot[3]), (1, 0, 0));

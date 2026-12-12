@@ -18,8 +18,11 @@ impl Keyboard {
     pub const fn new() -> Self {
         Self { release_id: 0 }
     }
+    pub fn release_pending(&self) -> bool {
+        self.release_id != 0
+    }
     pub fn ready(&self, endpoint_idle: bool) -> bool {
-        endpoint_idle && self.release_id == 0
+        endpoint_idle && !self.release_pending()
     }
     /// The caller retains the report unchanged until endpoint completion.
     /// Call accepted only after a successful submission; a failed submission

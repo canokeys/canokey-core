@@ -130,14 +130,17 @@ unsafe fn poll(io: &mut impl Io) {
             return;
         }
         if web_busy {
-            // Finish a previously submitted key release without entering Core.
-            // WebUSB may own the session while the keyboard IN completes.
-            if io.idle() {
-                let length = (&*core::ptr::addr_of!(KEYBOARD))
-                    .prepare(None, &mut *core::ptr::addr_of_mut!(REPORT))
-                    .unwrap_or(0);
-                // A release report fits in REPORT.
-                PENDING = u8::try_from(length).unwrap();
+            // Finish releasing a key the host has already received. A queued
+            // press waits for WebUSB to yield, retaining the consumed character.
+            let keyboard = &*core::ptr::addr_of!(KEYBOARD);
+            if keyboard.release_pending() && io.idle() {
+                if PENDING == 0 {
+                    let length = keyboard
+                        .prepare(None, &mut *core::ptr::addr_of_mut!(REPORT))
+                        .unwrap_or(0);
+                    // A release report fits in REPORT.
+                    PENDING = u8::try_from(length).unwrap();
+                }
                 flush_pending(io, epoch);
             }
             return;

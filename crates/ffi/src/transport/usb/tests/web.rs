@@ -188,6 +188,17 @@ pub(super) fn scenario() {
         }
         policy().ccid_idle = true;
         policy().hid_busy = false;
+        // An incomplete OUT transfer stalls EP0 without dispatching an APDU.
+        let select_bytes = u16::try_from(SELECT.len()).unwrap();
+        let resets = policy().resets;
+        setup(VENDOR_INTERFACE_OUT, 0, 0, interface, select_bytes + 1);
+        assert_eq!(ck_usb_out(0, SELECT.as_ptr(), select_bytes), 0);
+        crate::transport::webusb::poll::<crate::callback_provider::CallbackProvider>();
+        assert!(controller().halted[0] && controller().halted[1]);
+        assert_eq!(policy().exchanges, 0);
+        crate::transport::webusb::poll::<crate::callback_provider::CallbackProvider>();
+        assert_eq!(policy().resets, resets);
+        assert!(!block_competitor());
         setup(
             VENDOR_INTERFACE_OUT,
             0,
