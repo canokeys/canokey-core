@@ -11,8 +11,8 @@ use std::{
 // Synthetic accounting allowance for image metadata/configuration; deliberately
 // conservative, independent of serialized length and not a LittleFS page cost.
 const IMAGE_OVERHEAD_BYTES: usize = 4096;
-// Version 2 closes the reserved CTAP hole; version 1 images use other record IDs.
-const MAGIC: &[u8; 8] = b"CKRHOST2";
+// Version 3 adds the temporary factory reset record to the fixed host table.
+const MAGIC: &[u8; 8] = b"CKRHOST3";
 const COUNT: usize = Record::COUNT;
 const CAPACITY: usize = 128 * 1024;
 // A shared OATH file may consume the available image budget. Do not impose a

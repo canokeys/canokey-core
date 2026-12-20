@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! NFC facade: IRQ-local bus/WTX state is disjoint from main-loop Link/Core.
-//! NFC and USB are mutually exclusive operating modes and share CCID's response
-//! allocation for APDU RX/TX. No borrow of IRQ state crosses a Core call.
+//! Dual-interface devices reuse the CCID buffer while USB is inactive.
+//! No borrow of IRQ state crosses a Core call.
 #[cfg(test)]
 pub(crate) mod tests;
 use crate::entry::Provider;
@@ -15,14 +15,26 @@ use crate::sys::ck_nfc_io_schedule;
 use crate::sys::ck_nfc_io_select;
 use crate::sys::ck_nfc_io_unlock;
 use crate::sys::ck_nfc_io_write;
-#[cfg(not(test))]
+#[cfg(feature = "usb-ccid")]
+use crate::transport::ccid::ck_ccid_response_buffer as response_buffer;
+#[cfg(all(not(test), feature = "usb-device"))]
 use crate::transport::usb::deinit;
+
+// NFC-only devices have no CCID allocation to borrow. Requests and replies
+// use the same short APDU storage, owned solely by the foreground poller.
+#[cfg(not(feature = "usb-ccid"))]
+fn response_buffer() -> *mut u8 {
+    const SIZE: usize = apdu::SHORT_FRAME_BYTES;
+    const _: () = assert!(SIZE >= apdu::SHORT_REPLY_BYTES);
+    static mut FRAME: [u8; SIZE] = [0; SIZE];
+    core::ptr::addr_of_mut!(FRAME).cast()
+}
 use canokey_core::runtime::nfc::request::{Backend as ReceiveBackend, Rejection, Request};
 use canokey_core::runtime::{
     nfc::{Event, Link, Response, ResponseBudget},
     nfc_io::Chip,
 };
-#[cfg(feature = "ctap")]
+#[cfg(feature = "nfc-presence")]
 use canokey_platform_api::contracts::NFC_UP_LIMIT_MS;
 use canokey_protocol::response::StatusWord as Sw;
 use canokey_protocol::{
@@ -31,7 +43,7 @@ use canokey_protocol::{
 };
 const FSC: usize = wire::MAX_FRAME_BYTES;
 type Io = canokey_core::runtime::nfc_io::Io<'static, FSC>;
-#[cfg(test)]
+#[cfg(all(test, feature = "usb-device"))]
 use tests::deinit;
 // CTAP status returned inside the NFC APDU for an oversized FIDO request.
 #[cfg(not(test))]
@@ -97,8 +109,9 @@ struct NfcState {
     // The boot latch is read by both contexts. Writes take place before
     // IRQ enable or under the NFC I/O lock.
     active: bool,
-    // Main-loop-only FIDO UP, owned by the power cycle across link resets.
-    #[cfg(feature = "ctap")]
+    // Main-loop-only UP from NFC power-on, owned by the power cycle across
+    // link resets. CTAP and the contactless factory reset consume it.
+    #[cfg(feature = "nfc-presence")]
     up_available: bool,
     // The main loop owns the accepted generation and all APDU link state.
     pending: bool,
@@ -119,7 +132,7 @@ struct NfcState {
 static mut NFC_FRAME: [u8; FSC] = [0x00; FSC];
 static mut NFC: NfcState = NfcState {
     active: false,
-    #[cfg(feature = "ctap")]
+    #[cfg(feature = "nfc-presence")]
     up_available: false,
     pending: false,
     more: false,
@@ -320,15 +333,17 @@ pub unsafe fn is_nfc() -> u8 {
     // SAFETY: The mode latch is set at boot before enabling controller IRQs.
     unsafe { NFC.active as u8 }
 }
+/// Transport progress for presence waits; the USB or device runtime polls it.
+#[cfg(any(test, feature = "usb-device", feature = "device-runtime"))]
 pub unsafe extern "C" fn ck_nfc_progress() -> u8 {
     // SAFETY: The NFC I/O lock protects the IRQ-owned execution flags until the snapshot is read.
     unsafe { with_io(|io, _, _| io.live() as u8) }
 }
-/// Consume FIDO UP established by NFC power-on.
+/// Consume the user presence established by NFC power-on.
 ///
 /// # Safety
 /// Call only on the serialized main loop, with the NFC clock callback installed.
-#[cfg(feature = "ctap")]
+#[cfg(feature = "nfc-presence")]
 pub unsafe fn take_up() -> bool {
     // SAFETY: Only the main loop owns the flag. The tick is milliseconds since boot.
     unsafe {
@@ -355,9 +370,9 @@ pub unsafe fn nfc_handler() {
 unsafe extern "C" fn timer() {
     // SAFETY: The NFC chip callbacks are installed; shared chip state is accessed under the NFC I/O lock.
     unsafe {
-        with_io(|io, chip, now| {
+        with_io(|io, chip, _| {
             if NFC.active {
-                io.tick(now, chip);
+                io.wtx_timeout(chip);
                 if io.live() {
                     ck_nfc_io_schedule(Some(timer), wire::WTX_INTERVAL_MS);
                 }
@@ -377,6 +392,7 @@ unsafe fn reset_link<P: Provider>() {
         (&mut *core::ptr::addr_of_mut!(NFC.request))
             .reset(&mut Stager::<P>(core::marker::PhantomData));
         ck_core_reset::<P>();
+        P::nfc_response_complete();
     }
 }
 /// Boot-only mode latch, before any transport or applet is started.
@@ -387,19 +403,20 @@ pub unsafe fn ck_nfc_set_mode(active: u8) {
     // SAFETY: The mode latch is set at boot before enabling controller IRQs.
     unsafe {
         NFC.active = active != 0;
-        #[cfg(feature = "ctap")]
+        #[cfg(feature = "nfc-presence")]
         {
             NFC.up_available = NFC.active;
         }
     }
 }
-/// Main-loop startup only. Quiesce USB before leasing its byte allocation.
+/// Main-loop startup only. Stop USB, if present, before taking the APDU buffer.
 ///
 /// # Safety
 /// Use the installed Provider on the serialized main loop during NFC startup.
 pub unsafe fn init<P: Provider>() {
     // SAFETY: The NFC main loop owns the APDU buffer and link; chip access is serialized by the NFC I/O lock.
     unsafe {
+        #[cfg(feature = "usb-device")]
         deinit();
         let mask = ck_nfc_io_lock();
         ck_nfc_io_schedule(None, 0);
@@ -437,8 +454,8 @@ unsafe fn send(packet: &Packet) {
 unsafe fn execute<P: Provider>(continuation: Option<&[u8]>) {
     // SAFETY: The NFC main loop owns the APDU buffer and link; chip access is serialized by the NFC I/O lock.
     unsafe {
-        let started = with_io(|io, _, now| {
-            if io.generation() != NFC.generation || !io.begin_execution(now) {
+        let started = with_io(|io, _, _| {
+            if io.generation() != NFC.generation || !io.begin_execution() {
                 return false;
             }
             ck_nfc_io_schedule(Some(timer), wire::WTX_INTERVAL_MS);
@@ -447,7 +464,7 @@ unsafe fn execute<P: Provider>(continuation: Option<&[u8]>) {
         if !started {
             return;
         }
-        let buffer = crate::transport::ccid::ck_ccid_response_buffer();
+        let buffer = response_buffer();
         use canokey_core::runtime::owners::OWNER_NFC;
         let n = if let Some(input) = continuation {
             ck_core_exchange::<P>(
@@ -517,7 +534,7 @@ unsafe fn send_response(retry: Option<Response>) {
                 };
                 (response, NFC.sent)
             };
-            let buffer = crate::transport::ccid::ck_ccid_response_buffer();
+            let buffer = response_buffer();
             let inf = core::slice::from_raw_parts(buffer.add(offset), usize::from(response.length));
             if !io.send_response(response, inf, chip) {
                 io.fault();
@@ -538,7 +555,7 @@ unsafe fn receive<P: Provider>() -> Option<Result<Event, canokey_core::runtime::
                 io.take_frame()
             }
         })?;
-        let buffer = crate::transport::ccid::ck_ccid_response_buffer();
+        let buffer = response_buffer();
         let event = (&mut *core::ptr::addr_of_mut!(NFC.link)).receive_with(
             frame.bytes(),
             |offset, bytes| {
@@ -569,7 +586,7 @@ pub unsafe fn poll<P: Provider>() {
         let dirty = (&*core::ptr::addr_of!(NFC.link)).dirty() || NFC.pending;
         let (generation, tx_done) = with_io(|io, chip, now| {
             // Keep UP expired even after the millisecond clock wraps.
-            #[cfg(feature = "ctap")]
+            #[cfg(feature = "nfc-presence")]
             if NFC.up_available && now >= NFC_UP_LIMIT_MS {
                 NFC.up_available = false;
             }
@@ -590,6 +607,9 @@ pub unsafe fn poll<P: Provider>() {
         }
         if tx_done && let Some(n) = (&mut *core::ptr::addr_of_mut!(NFC.link)).sent() {
             NFC.sent += n;
+            if !NFC.more && NFC.sent == NFC.length {
+                P::nfc_response_complete();
+            }
         }
         if NFC.pending {
             match with_io(|io, _, _| io.complete_execution()) {

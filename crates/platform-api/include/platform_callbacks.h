@@ -8,7 +8,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "platform_abi.h"
-/* Root-level two-digit lower-case hexadecimal filenames, IDs 0x00..0x6E.
+/* Root-level two-digit lower-case hexadecimal filenames, IDs 0x00..0x6F.
  * Record assignments are defined in crates/platform-api/src/record.rs.
  * File 0 = versioned slots, file 1 = versioned PIN,
  * file 2 = OATH metadata, file 3 = OATH records.

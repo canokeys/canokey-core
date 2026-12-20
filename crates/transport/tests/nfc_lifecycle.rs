@@ -2,25 +2,22 @@
 use canokey_transport::nfc::Execution;
 
 #[test]
-fn waiting_echo_wraparound_and_field_cancellation() {
+fn waiting_echo_and_field_cancellation() {
     let mut e = Execution::new();
     assert!(!e.live());
-    e.begin(u32::MAX - 99);
-    assert!(!e.due(49));
-    assert!(e.due(50));
-    e.sent(50);
-    assert!(!e.due(1000));
+    e.begin();
+    assert!(e.can_reply());
+    e.sent();
     assert!(!e.can_reply());
     assert_eq!(e.finish(), None);
     assert!(!e.echo(2));
     assert!(e.echo(1));
     assert!(e.can_reply());
-    assert!(e.due(200));
     e.cancel();
     assert!(!e.live());
     assert!(!e.echo(1));
     assert_eq!(e.finish(), Some(false));
-    e.begin(300);
+    e.begin();
     assert_eq!(e.finish(), Some(true));
     assert!(!e.live());
 }

@@ -366,12 +366,11 @@ pub fn reset(
     crypto: &mut (impl BackendCrypto + ?Sized),
     memory: &(impl Memory + ?Sized),
 ) -> Result<(), Error> {
-    storage
-        .replace(Record::OathRecords, &empty_file())
-        .map_err(space)?;
+    let mut store = Store::new(storage, memory);
+    store.initialize()?;
     let mut mac = Mac::new(crypto, memory);
     let metadata = auth::Metadata::new(&mut mac)?;
-    auth::Repository::replace(&mut Store::new(storage, memory), &metadata)
+    auth::Repository::replace(&mut store, &metadata)
 }
 
 #[cfg(test)]

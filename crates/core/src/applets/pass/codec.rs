@@ -100,6 +100,18 @@ impl Layout {
     }
 }
 
+/// A wiped slot is Off except for its format version.
+pub(super) fn clear(
+    bytes: &mut [u8; FILE_SIZE],
+    memory: &(impl crate::platform_api::Memory + ?Sized),
+) {
+    const _: () = assert!(kind::OFF == 0);
+    memory.wipe(bytes);
+    for slot in bytes.chunks_exact_mut(SLOT_SIZE) {
+        slot[VERSION] = FORMAT_VERSION;
+    }
+}
+
 pub fn validate(bytes: &[u8; FILE_SIZE], length: usize) -> Result<(), Error> {
     if length != FILE_SIZE {
         return Err(Error::Record);

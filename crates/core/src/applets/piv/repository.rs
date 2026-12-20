@@ -319,6 +319,7 @@ pub fn save(
 }
 /// A label change resizes the record, so it republishes the existing key with
 /// the new footer through staging; interruption keeps the old key and label.
+#[inline(never)]
 pub fn save_name(
     id: usize,
     m: &[u8; META],

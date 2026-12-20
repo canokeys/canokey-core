@@ -1,13 +1,14 @@
 # Rust NFC and NDEF integration
 
-The CIU NFC product profiles include NFC, NDEF and all USB interfaces. The
-device latches either NFC or USB at boot.
+Canary and Canary 2 select USB or NFC at startup. Canary 2 keeps that choice
+until reset. Canary monitors the mode pin and resets on a mode change.
+CanoKey Air always starts in NFC mode.
 
 `runtime::nfc` owns ISO-DEP block numbers, bounded command delivery, chaining,
-duplicate suppression and at most two packet retransmissions. The facade leases
-the existing CCID byte allocation after quiescing USB. It enters the shared Core
-as owner 4; there is no NFC-private applet or crypto workspace. Request storage
-uses the shared 261-byte buffer plus a 27-byte tail for inline envelopes; selected
+duplicate suppression and at most two packet retransmissions. Dual-interface
+products stop USB before reusing the CCID buffer. Air has its own 261-byte
+APDU buffer. Both enter the shared Core as owner 4 and use a 27-byte tail
+for inline envelopes. Selected
 standalone FIDO bodies above 279 bytes use transient PKE staging, up to 1296 bytes.
 Each FIDO extended command's Le controls continuous response aggregation. Core
 GET RESPONSE owns the actual response cursor. The facade removes intermediate
@@ -70,8 +71,11 @@ An I-block, including PCB and hardware-generated CRC, fits within the
 smaller of reader FSD and product TX capacity. Watermarks, chaining and
 retries preserve the generation.
 
-The IRQ runtime schedules WTX at 150 ms and recovers dirty links after
-200 ms. A power-on, new activation, HALT or forced recovery revokes the old
+The IRQ runtime schedules WTX every 120 ms while Core executes. FWI 9
+allows about 154.7 ms, including dispatch, IRQ latency and FIFO service.
+The one-shot timer alone determines expiry. Rechecking the millisecond
+tick can skip a whole interval when Flash writes mask interrupts.
+Dirty links recover after 200 ms. A power-on, new activation, HALT or forced recovery revokes the old
 turn. Loss during execution cancels the command when observed, with Core
 cleanup after its call returns. An outstanding WTX echo retains the turn
 even if Core has finished. An idle clean link retains authorization.
@@ -94,8 +98,13 @@ for the main loop.
 
 ## ATS provisioning
 
-`runtime::nfc_provision` owns EEPROM configuration, ATS, ATQA/SAK and identity CRC.
-It compares before programming, waits for each write and verifies readback.
+Canary 2 and Canary use `runtime::nfc_provision` for EEPROM configuration, ATS,
+ATQA/SAK and identity CRC. On CanoKey Air, CKBL provisions the same fields
+in download mode. The application skips EEPROM access and still prepares the
+I²C bus, sets the interrupt masks and enables the GPIO interrupt.
+
+On boards that provision the chip at application startup, the runtime
+compares before programming, waits for each write and verifies readback.
 It always releases chip select. The boot entrypoint runs before GPIO IRQs
 are enabled. FM11NT082C v1.2 Figure 3-2 and Table 4-1 place TL/T0 at
 `0x03B0/0x03B1` and TA1/TB1/TC1 at `0x03B4..0x03B6`. Provisioning leaves
@@ -103,9 +112,6 @@ are enabled. FM11NT082C v1.2 Figure 3-2 and Table 4-1 place TL/T0 at
 
 CanoKey NFCC advertises FSC=256 bytes in ATS `05 78 00 94 00`.
 TB1 specifies FWI=9 and SFGI=4 (about 4.8 ms after ATS).
-On an already provisioned device the first boot of a firmware with a
-different FSCI or SFGI writes and verifies the corresponding ATS fields
-when they differ.
 The FM11NT loads EEPROM on power-up. A new ATS can therefore be relied
 upon after the frontend loses power, restarts, and answers a fresh RATS.
 A CIU-only reset while the frontend remains powered does not guarantee
@@ -124,8 +130,11 @@ NDEF read/write commands enforce the CC access bytes.
 
 The NFC firmware skips the touch sensor. CTAP2 credential commands
 share the [NFC power-on UP grant](../applets/ctap.md#nfc-credential-user-presence).
-Other ordinary presence waits check transport liveness. ADMIN factory reset
-returns `0x6985` in NFC mode. Five-touch ADMIN reset requires a contact interface.
+Other ordinary presence waits check transport liveness. On products with a touch pad,
+ADMIN factory reset returns `0x6985` in NFC mode and its five-touch gesture
+requires the contact interface. Products without touch consume the same
+NFC power-on grant for factory reset instead; see
+[ADMIN product capabilities](../applets/admin-pass.md#product-capabilities).
 
 Validation entrypoints:
 
@@ -137,9 +146,7 @@ Validation entrypoints:
 - Rust `--test nfc`: wire, lifecycle, IRQ register and provisioning failure tests.
 - Rust `--test ndef`: file policy and actual Core/registry frame routing.
 - Combined host `core-behavior`: ADMIN NDEF authorization and read-only/reset APDUs.
-- Build both full-feature big-endian targets from the CIU checkout to verify Flash capacity.
-  Run `cmake --preset canary && cmake --build --preset build-canary` and
-  `cmake --preset falcon && cmake --build --preset build-falcon`.
+- Build the `canary`, `falcon` and `card` presets in the CIU checkout to verify Flash capacity.
 
 The CIU port tracks firmware capacity, the boot gate and hardware validation
 in `docs/current-status.md`.
@@ -147,16 +154,20 @@ in `docs/current-status.md`.
 The native-endian configuration-page layout is preserved by `runtime::config`.
 NFC enable/disable (`14`, P1=0 read or P1=1 authenticated write, P2=0/1), ADMIN
 configuration (`40`) and six-byte configuration readback (`42`, Le>=6) share that
-policy. OpenPGP/PIV use independent NFC/contact bits; WebAuthn guards APDU and
+policy. Contactless-only products omit the NFC switch; see
+[ADMIN product capabilities](../applets/admin-pass.md#product-capabilities). OpenPGP/PIV use independent NFC/contact bits; WebAuthn guards APDU and
 CTAPHID CBOR; NDEF selection and PASS output honor their flags. Factory reset
-restores ADMIN flags while retaining the NFC bit and unrelated identity/keymap/
-TLV fields. The page buffer is aligned, local to configuration calls and never
+rebuilds the page from defaults, including NFC and keyboard layout, retaining
+only the serial and its validity from the user fields. The page buffer is aligned, local to configuration calls and never
 live across crypto. No additional static configuration page is allocated.
 
 Erased pages use legacy defaults without programming Flash during a read.
 Malformed non-erased pages and read errors deny restricted features; this
-intentionally avoids enabling default permissions after a torn write. ADMIN
-remains selectable so an authenticated update can repair metadata. Every update
-preserves a valid page's unrelated bytes and re-reads the loader-owned word
-before the aligned full-page write. Write failure is uncertain; subsequent reads
+intentionally avoids enabling default permissions after a torn write. During a session, ADMIN
+can repair metadata after authentication. At boot, Core can recover a torn or erased page from the validated
+[ADMIN reset record](../applets/admin-pass.md#command-admission). The device
+checks for that record before first-use formatting. Invalid records or a
+damaged page without a reset record prevent service. Ordinary settings
+updates preserve a valid page's unrelated bytes. Configuration writes read
+the loader-owned word again before the aligned full-page write. Write failure is uncertain; subsequent reads
 reload and validate actual storage rather than relying on a success cache.

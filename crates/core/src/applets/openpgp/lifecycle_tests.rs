@@ -334,9 +334,10 @@ fn lifecycle_cache_reloads_uncertain_commits_and_revokes_grants() {
     let active = Ok((16, Sw::SUCCESS));
     let terminated = Err(Sw::SELECTED_FILE_TERMINATED);
     let mut c = Card::new();
+    c.aid(active);
     let reads = c.disk.reads;
     c.aid(active);
-    assert_eq!(c.disk.reads, reads, "install primes the lifecycle cache");
+    assert_eq!(c.disk.reads, reads, "repeat selection reuses the cache");
     c.verify();
     assert_eq!(c.command(0xe6, 0, &[]), Ok((0, Sw::SUCCESS)));
     let reads = c.disk.reads;

@@ -4,21 +4,23 @@ use super::Error;
 use crate::{
     Platform,
     applets::{admin::pin, pass::service::Pass},
-    runtime::workspace::SessionWorkspace,
+    runtime::{config, workspace::SessionWorkspace},
 };
 #[cfg(feature = "openpgp")]
 use canokey_platform_api::Memory as _;
+use canokey_platform_api::Storage as _;
 #[cfg(feature = "ctap")]
 pub fn ctap(
     ctap: &mut crate::applets::ctap::Applet,
     workspace: &mut SessionWorkspace,
     p: &mut Platform<'_, impl crate::platform_api::Backends>,
 ) -> Result<(), Error> {
-    ctap.reset_persistent(workspace, p).map_err(|_| Error::Ctap)
+    ctap.reset_persistent(workspace, p)
+        .map_err(|_| Error::Reset)
 }
 #[cfg(feature = "ndef")]
 pub fn ndef(p: &mut Platform<'_, impl crate::platform_api::Backends>) -> Result<(), Error> {
-    crate::applets::ndef::reset_persistent(p).map_err(|_| Error::Ndef)
+    crate::applets::ndef::reset_persistent(p).map_err(|_| Error::Reset)
 }
 #[cfg(feature = "openpgp")]
 pub fn openpgp(
@@ -31,13 +33,8 @@ pub fn openpgp(
     crate::applets::openpgp::repository::reset(p).map_err(Error::OpenPgp)
 }
 #[cfg(feature = "piv")]
-pub fn piv(
-    workspace: &mut SessionWorkspace,
-    p: &mut Platform<'_, impl crate::platform_api::Backends>,
-) -> Result<(), Error> {
-    let mut piv = crate::applets::piv::Piv::new();
-    piv.reset(workspace, p);
-    piv.reset_persistent(p).map_err(|_| Error::Piv)
+pub fn piv(p: &mut Platform<'_, impl crate::platform_api::Backends>) -> Result<(), Error> {
+    crate::applets::piv::Piv::admin_reset(p).map_err(|_| Error::Reset)
 }
 #[cfg(feature = "oath")]
 pub fn oath(
@@ -52,29 +49,45 @@ pub fn oath(
     }
     crate::applets::oath::repository::reset(p.storage, p.crypto, p.memory).map_err(Error::Oath)
 }
+/// Only a validated reset record can enter this flow.
+/// No applet may serve requests until the final removal succeeds.
 pub fn run(
-    mut pass: Option<&mut Pass>,
+    identity: config::ResetIdentity,
+    pass: Option<&mut Pass>,
     #[cfg(feature = "ctap")] ctap: &mut crate::applets::ctap::Applet,
-    #[cfg_attr(not(crypto_applet), allow(unused_variables))] workspace: &mut SessionWorkspace,
+    #[cfg_attr(
+        not(any(feature = "ctap", feature = "openpgp", feature = "piv")),
+        allow(unused_variables)
+    )]
+    workspace: &mut SessionWorkspace,
     p: &mut Platform<'_, impl crate::platform_api::Backends>,
 ) -> Result<(), Error> {
-    // Session revocation precedes this flow. Reuse individual reset entrypoints
-    // so their workspace cleanup also remains part of a full reset.
-    #[cfg(feature = "ndef")]
-    ndef(p)?;
+    // Reclaim resident groups, largeBlob and ordinary PIV keys and objects
+    // before replacing defaults. Standalone resets keep their algorithm IDs.
     #[cfg(feature = "ctap")]
-    self::ctap(ctap, workspace, p)?;
-    // PIN last: a partially completed reset remains locked and retryable.
-    if let Some(pass) = &mut pass {
-        pass.clear(p.storage, p.memory).map_err(Error::Pass)?;
+    {
+        self::ctap(ctap, workspace, p)?;
+        p.storage
+            .remove(crate::platform_api::Record::CtapSm2)
+            .map_err(|_| Error::Reset)?;
     }
+    #[cfg(feature = "piv")]
+    crate::applets::piv::Piv::factory_reset(workspace, p).map_err(|_| Error::Reset)?;
     #[cfg(feature = "oath")]
-    oath(pass, p)?;
+    oath(None, p)?;
     #[cfg(feature = "openpgp")]
     openpgp(workspace, p)?;
-    #[cfg(feature = "piv")]
-    piv(workspace, p)?;
-    pin::factory_reset(p).map_err(Error::Admin)
+    #[cfg(feature = "ndef")]
+    ndef(p)?;
+    if let Some(pass) = pass {
+        pass.restore_defaults(p.storage, p.memory)
+            .map_err(Error::Pass)?;
+    }
+    identity.restore(p.storage).map_err(|_| Error::Reset)?;
+    pin::factory_reset(p).map_err(|_| Error::Reset)?;
+    p.storage
+        .remove(crate::platform_api::Record::FactoryReset)
+        .map_err(|_| Error::Reset)
 }
 
 #[cfg(all(

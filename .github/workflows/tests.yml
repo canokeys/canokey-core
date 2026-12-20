@@ -68,6 +68,10 @@ jobs:
         - { package: canokey-core, profile: ctap, features: ctap }
         - { package: canokey-core, profile: ndef, features: ndef }
         - { package: canokey-core, profile: full, features: "admin,pass,oath,openpgp,piv,ctap,ndef" }
+        # Product capabilities: `touch` selects the five-gesture factory reset,
+        # `usb` the wired-only ADMIN commands. Rows above cover contactless-only.
+        - { package: canokey-core, profile: admin-touch, features: "admin,touch" }
+        - { package: canokey-core, profile: full-wired, features: "admin,pass,oath,openpgp,piv,ctap,ndef,usb,touch" }
         - { package: canokey-ffi, profile: none, features: "" }
         - { package: canokey-ffi, profile: ctap, features: ctap }
         - { package: canokey-ffi, profile: full, features: "admin,pass,oath,openpgp,piv,ctap,ndef" }

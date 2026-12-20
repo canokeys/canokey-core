@@ -4,24 +4,27 @@
 pub use canokey_ctap::presence::Error;
 #[cfg(presence_applet)]
 pub use canokey_ctap::presence::Request;
-#[cfg(feature = "admin")]
-const LONG_TOUCH_MS: u32 = 500;
-#[cfg(feature = "admin")]
-const SHORT_TOUCH_WINDOW_MS: u32 = 2_000;
-#[cfg(feature = "admin")]
-const STRONG_TOUCH_COUNT: u32 = 5;
-#[cfg(feature = "admin")]
-const STRONG_RELEASE_GAP_MS: u32 = SHORT_TOUCH_WINDOW_MS;
-#[cfg(feature = "admin")]
-const BLINK_FAST_MS: u32 = 50;
-#[cfg(feature = "admin")]
-const BLINK_SLOW_MS: u32 = 200;
+
+/// Factory-reset presence on products without touch: the one-time UP of the
+/// current NFC power-on. The holder presents the card again for the reset,
+/// within the CTAP NFC UP lifetime and before any other operation consumes it.
+#[cfg(all(feature = "admin", not(feature = "touch")))]
+pub fn strong(device: &mut (impl crate::platform_api::Device + ?Sized)) -> bool {
+    device.contactless() && device.progress() && device.take_nfc_up()
+}
 
 /// Five fresh short touches, each prompted within a two-second blink window.
 /// Delay after each release separates prompts; only raw transport progress runs.
-#[cfg(feature = "admin")]
+#[cfg(all(feature = "admin", feature = "touch"))]
 pub fn strong(device: &mut (impl crate::platform_api::Device + ?Sized)) -> bool {
-    // Factory reset requires physical gestures and is forbidden over NFC.
+    const LONG_TOUCH_MS: u32 = 500;
+    const SHORT_TOUCH_WINDOW_MS: u32 = 2_000;
+    const STRONG_TOUCH_COUNT: u32 = 5;
+    const STRONG_RELEASE_GAP_MS: u32 = SHORT_TOUCH_WINDOW_MS;
+    const BLINK_FAST_MS: u32 = 50;
+    const BLINK_SLOW_MS: u32 = 200;
+
+    // Touch products require physical gestures and forbid reset over NFC.
     if device.contactless() {
         return false;
     }
@@ -167,7 +170,7 @@ mod tests {
             }
         }
     }
-    #[cfg(feature = "admin")]
+    #[cfg(all(feature = "admin", feature = "touch"))]
     #[test]
     fn strong_presence_requires_five_released_gestures_and_services_gaps() {
         struct Prompts {
@@ -281,7 +284,7 @@ mod contactless_tests {
         }
     }
     #[test]
-    fn contactless_presence_checks_transport_and_denies_factory_reset() {
+    fn contactless_presence_checks_transport_and_factory_reset_policy() {
         let mut request = Request::new();
         let mut device = Contactless {
             live: true,
@@ -294,8 +297,17 @@ mod contactless_tests {
             request.wait_for_credential(&mut device),
             Err(Error::UpRequired)
         );
-        assert!(!strong(&mut device));
+        // Touch products deny reset over NFC without consuming the grant.
+        // Contactless-only products consume the power-on grant exactly once.
+        device.up = true;
+        #[cfg(feature = "touch")]
+        assert!(!strong(&mut device) && device.up);
+        #[cfg(not(feature = "touch"))]
+        assert!(strong(&mut device) && !strong(&mut device));
         device.live = false;
+        device.up = true;
+        #[cfg(not(feature = "touch"))]
+        assert!(!strong(&mut device) && device.up);
         assert_eq!(request.wait_result(&mut device), Err(Error::Cancelled));
     }
 }

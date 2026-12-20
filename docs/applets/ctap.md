@@ -661,7 +661,9 @@ settings or I/O failures reject the affected command without rewriting the
 record. Nonempty attestation certificates still require an admitted readable
 key. Manufacturing corruption cannot block startup and the ADMIN repair path;
 this does not bypass failures to mount storage or install other applets.
-Authorized CTAP reset and factory reset retain their explicit erasure contracts.
+CTAP-only reset retains SM2 identifiers. ADMIN factory reset removes the
+SM2 record to restore the default COSE algorithm and curve identifiers.
+Both preserve the attestation key and certificate.
 
 ## Credential command admission
 

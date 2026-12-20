@@ -1,21 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
-#[cfg(any(
-    feature = "usb-ccid",
-    feature = "usb-hid",
-    feature = "usb-keyboard",
-    feature = "device-runtime"
-))]
+#[cfg(any(feature = "usb-ccid", feature = "usb-hid", feature = "usb-keyboard"))]
 mod lock;
 #[cfg(feature = "ctap")]
 mod pke_scratch;
 #[cfg(any(feature = "usb-ccid", feature = "usb-hid", feature = "usb-keyboard"))]
 pub(crate) mod usb_io;
-#[cfg(any(
-    feature = "usb-ccid",
-    feature = "usb-hid",
-    feature = "usb-keyboard",
-    feature = "device-runtime"
-))]
+#[cfg(any(feature = "usb-ccid", feature = "usb-hid", feature = "usb-keyboard"))]
 pub(crate) use lock::usb_locked;
 
 #[cfg(feature = "usb-ccid")]

@@ -4,14 +4,7 @@
 use canokey_platform_api::Record;
 use canokey_platform_api::{Storage, StorageError};
 
-#[cfg(any(
-    feature = "storage",
-    feature = "oath",
-    feature = "openpgp",
-    feature = "piv",
-    feature = "ctap",
-    feature = "ndef"
-))]
+#[cfg(feature = "storage")]
 #[allow(clippy::cast_possible_truncation)]
 fn io_count(n: i32, expected: Option<usize>, failure: StorageError) -> Result<usize, StorageError> {
     // The native storage ABI uses signed 32-bit counts, including on 64-bit hosts.
@@ -30,17 +23,11 @@ fn io_count(n: i32, expected: Option<usize>, failure: StorageError) -> Result<us
     }
 }
 
-#[cfg(any(
-    feature = "oath",
-    feature = "openpgp",
-    feature = "piv",
-    feature = "ctap",
-    feature = "ndef"
-))]
-fn stage(op: StageOperation, file: u8, data: *const u8, len: usize) -> Result<(), StorageError> {
+#[cfg(feature = "storage")]
+fn stage(op: u8, file: u8, data: *const u8, len: usize) -> Result<(), StorageError> {
     io_count(
         // SAFETY: The stage opcode determines whether the caller supplies live input or the null control sentinel.
-        unsafe { ck_platform_stage(op as u8, file, data, len) },
+        unsafe { ck_platform_stage(op, file, data, len) },
         Some(0),
         StorageError::Uncertain,
     )
@@ -62,7 +49,6 @@ unsafe extern "C" {
 
 #[cfg(feature = "storage-fixture")]
 unsafe extern "C" {
-    // Used only by stage_target, which exists for staging applets.
     #[cfg(any(
         feature = "oath",
         feature = "openpgp",
@@ -98,15 +84,6 @@ unsafe extern "C" {
     fn ck_platform_read(file: u8, out: *mut u8, len: usize) -> i32;
     fn ck_platform_write(file: u8, input: *const u8, len: usize) -> i32;
     fn ck_platform_write_at(file: u8, offset: u32, input: *const u8, len: usize) -> i32;
-}
-#[cfg(any(
-    feature = "oath",
-    feature = "openpgp",
-    feature = "piv",
-    feature = "ctap",
-    feature = "ndef"
-))]
-unsafe extern "C" {
     fn ck_platform_stage(operation: u8, file: u8, input: *const u8, len: usize) -> i32;
 }
 #[cfg(any(
@@ -126,26 +103,8 @@ unsafe extern "C" {
 }
 
 // Stable byte ABI, mirrored in crates/platform-api/include/platform_callbacks.h.
-#[cfg(any(
-    feature = "oath",
-    feature = "openpgp",
-    feature = "piv",
-    feature = "ctap",
-    feature = "ndef"
-))]
-#[repr(u8)]
-// Variants are gated by platform capabilities and applet features; numeric
-// values remain aligned with ck_stage_operation in crates/platform-api/include/platform_callbacks.h.
-enum StageOperation {
-    Begin = canokey_platform_api::contracts::stage_operation::BEGIN,
-    Append = canokey_platform_api::contracts::stage_operation::APPEND,
-    Publish = canokey_platform_api::contracts::stage_operation::PUBLISH,
-    Abort = canokey_platform_api::contracts::stage_operation::ABORT,
-    #[cfg(feature = "platform-stage")]
-    Remove = canokey_platform_api::contracts::stage_operation::REMOVE,
-    #[cfg(feature = "piv")]
-    Rename = canokey_platform_api::contracts::stage_operation::RENAME,
-}
+#[cfg(feature = "storage")]
+use canokey_platform_api::contracts::stage_operation;
 #[cfg(any(feature = "openpgp", feature = "piv"))]
 const MAX_STAGE_PARTS: usize = 8; // Native scatter/gather import limit.
 // C reads return a byte count, -1 for missing, and other negatives for failure.
@@ -251,13 +210,13 @@ impl Storage for StorageBackend {
         )
         .map(|_| ())
     }
-    #[cfg(feature = "platform-stage")]
+    #[cfg(feature = "storage")]
     fn remove(&mut self, id: Record) -> Result<(), StorageError> {
-        stage(StageOperation::Remove, id.id(), core::ptr::null(), 0)
+        stage(stage_operation::REMOVE, id.id(), core::ptr::null(), 0)
     }
     #[cfg(feature = "piv")]
     fn move_record(&mut self, from: Record, to: Record) -> Result<(), StorageError> {
-        stage(StageOperation::Rename, from.id(), &(to.id()), 1)
+        stage(stage_operation::RENAME, from.id(), &(to.id()), 1)
     }
 
     #[cfg(any(
@@ -268,7 +227,7 @@ impl Storage for StorageBackend {
         feature = "ndef"
     ))]
     fn stage_begin(&mut self) -> Result<(), StorageError> {
-        stage(StageOperation::Begin, 0, core::ptr::null(), 0)
+        stage(stage_operation::BEGIN, 0, core::ptr::null(), 0)
     }
     #[cfg(any(
         feature = "oath",
@@ -278,7 +237,7 @@ impl Storage for StorageBackend {
         feature = "ndef"
     ))]
     fn stage_append(&mut self, b: &[u8]) -> Result<(), StorageError> {
-        stage(StageOperation::Append, 0, b.as_ptr(), b.len())
+        stage(stage_operation::APPEND, 0, b.as_ptr(), b.len())
     }
     #[cfg(any(
         feature = "oath",
@@ -288,7 +247,7 @@ impl Storage for StorageBackend {
         feature = "ndef"
     ))]
     fn stage_commit(&mut self, id: Record) -> Result<(), StorageError> {
-        stage(StageOperation::Publish, id.id(), core::ptr::null(), 0)
+        stage(stage_operation::PUBLISH, id.id(), core::ptr::null(), 0)
     }
     #[cfg(any(
         feature = "oath",
@@ -298,7 +257,7 @@ impl Storage for StorageBackend {
         feature = "ndef"
     ))]
     fn stage_abort(&mut self) {
-        let _ = stage(StageOperation::Abort, 0, core::ptr::null(), 0);
+        let _ = stage(stage_operation::ABORT, 0, core::ptr::null(), 0);
     }
 
     fn size(&mut self, file: Record) -> Result<u32, StorageError> {

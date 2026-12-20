@@ -185,6 +185,15 @@ pub fn boot_flags<P: Provider>() -> Result<u32, canokey_platform_api::StorageErr
     P::with_platform(|p| canokey_core::runtime::config::flags(p.storage))
 }
 #[cfg(all(feature = "device-runtime", feature = "storage", not(test)))]
+pub fn pending_reset<P: Provider>() -> Result<bool, canokey_platform_api::StorageError> {
+    #[cfg(feature = "admin")]
+    return P::with_platform(|p| {
+        canokey_core::runtime::config::pending_reset(p.storage).map(|r| r.is_some())
+    });
+    #[cfg(not(feature = "admin"))]
+    Ok(false)
+}
+#[cfg(all(feature = "device-runtime", feature = "storage", not(test)))]
 pub fn mark_initialized<P: Provider>() -> Result<(), canokey_platform_api::StorageError> {
     use canokey_core::runtime::config;
     P::with_platform(|p| config::update(p.storage, config::INITIALIZED, config::INITIALIZED))

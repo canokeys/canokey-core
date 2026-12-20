@@ -15,7 +15,8 @@ def main():
     args = parser.parse_args()
     profiles = [("ccid", ("usb-ccid",)), ("hid", ("usb-hid",)),
                 ("nfc", ("nfc",)),
-                ("device", ("device-runtime", "nfc", "storage", "usb-hid",
+                ("nfc-only", ("device-runtime", "nfc", "ctap", "admin", "oath", "openpgp", "piv")),
+                ("device", ("device-runtime", "touch", "nfc", "storage", "usb-hid",
                             "usb-keyboard", "usb-webusb"))]
     for enabled in itertools.product((False, True), repeat=3):
         interfaces = tuple(feature for feature, on in zip(

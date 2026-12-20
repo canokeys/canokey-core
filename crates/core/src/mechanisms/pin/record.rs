@@ -26,8 +26,10 @@ pub(crate) struct RecordPin {
     pub fixed_limit: Option<u8>,
 }
 impl RecordPin {
-    fn valid(&self, b: &[u8; SIZE]) -> Result<(), Error> {
-        if b[VERSION] != FORMAT_VERSION
+    fn valid(&self, b: &[u8; SIZE], n: usize) -> Result<(), Error> {
+        if n < VALUE
+            || n != VALUE + b[LENGTH] as usize
+            || b[VERSION] != FORMAT_VERSION
             || b[LENGTH] < self.stored_min
             || b[LENGTH] > PIN_CAPACITY as u8
             || b[RETRY_LIMIT] == 0
@@ -47,10 +49,7 @@ impl RecordPin {
         p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Error> {
         let n = p.storage.load(self.id, b).map_err(|_| Error::Persistence)?;
-        if n < VALUE || n != VALUE + b[LENGTH] as usize {
-            return Err(Error::Persistence);
-        }
-        self.valid(b)
+        self.valid(b, n)
     }
     #[inline(never)]
     fn with_record<T, B: crate::platform_api::Backends>(
@@ -108,13 +107,7 @@ impl RecordPin {
             p,
             self.id,
             &mut b,
-            |b, n| {
-                if n >= VALUE && n == VALUE + b[LENGTH] as usize {
-                    self.valid(b)
-                } else {
-                    Err(Error::Persistence)
-                }
-            },
+            |b, n| self.valid(b, n),
             |_, p| self.create(default, limit, p),
             |_| Error::Persistence,
         );

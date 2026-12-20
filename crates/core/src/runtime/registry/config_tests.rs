@@ -124,7 +124,7 @@ fn independent_transport_bits_and_failed_reads_guard_actual_select() {
             }
             config::update(p.storage, config::NDEF, 0).unwrap();
             assert!(!Selected::Ndef.enabled(&mut p));
-            config::reset_admin(p.storage).unwrap();
+            config::update(p.storage, config::ADMIN_FLAGS, config::ADMIN_FLAGS).unwrap();
             assert!(
                 Selected::OpenPgp.enabled(&mut p)
                     && Selected::Piv.enabled(&mut p)

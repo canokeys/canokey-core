@@ -92,8 +92,8 @@ development version 0.0.0, matching the common version policy.
   space reserve of its own: the platform storage backend admits insertion and
   staged rewrites and reports `StorageError::NoSpace`, which OATH returns as
   `0x6A84`. The CIU backend reserves room for the largest record copy, which
-  covers the staged copy for a later deletion or rename. Mount failure never
-  formats. Provision fresh storage: old empty and populated OATH files are
+  covers the staged copy for a later deletion or rename. A failed mount of an
+  initialized volume stops startup. Provision fresh storage: old empty and populated OATH files are
   rejected by the `OAT3` header check, not imported or silently reinterpreted.
   Uncertain writes disable storage until remount.
 

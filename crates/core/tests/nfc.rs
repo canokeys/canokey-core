@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-use canokey_core::runtime::nfc::{Error, Event, Execution, Link};
+use canokey_core::runtime::nfc::{Error, Event, Link};
 use canokey_protocol::nfc::{self, Block, Packet};
 #[test]
 fn literal_wire_lengths_and_optional_fields() {
@@ -177,94 +177,6 @@ fn input_bounds_reject_without_changing_accepted_prefix() {
     );
     assert_eq!(l.receive(&[2, 1, 0, 0], &mut input), Ok(Event::Execute(1)));
 }
-#[test]
-fn waiting_echo_wraparound_and_field_cancellation() {
-    let mut e = Execution::new();
-    assert!(!e.live());
-    e.begin(u32::MAX - 99);
-    assert!(!e.due(49));
-    assert!(e.due(50));
-    e.sent(50);
-    assert!(!e.due(1000));
-    assert!(!e.can_reply());
-    assert_eq!(e.finish(), None);
-    assert!(!e.echo(2));
-    assert!(e.echo(1));
-    assert!(e.can_reply());
-    assert!(e.due(200));
-    e.cancel();
-    assert!(!e.live());
-    assert!(!e.echo(1));
-    assert_eq!(e.finish(), Some(false));
-    e.begin(300);
-    assert_eq!(e.finish(), Some(true));
-    assert!(!e.live());
-}
-
-#[test]
-fn recovery_preserves_clean_activation_and_does_not_timeout_crypto() {
-    use canokey_core::runtime::nfc::{HardwareAction, Recovery};
-    let mut r = Recovery::new(0);
-    let config = r.poll(0, false, false).unwrap();
-    assert_eq!(config.operation, HardwareAction::ConfigureInterrupts);
-    assert!(r.completed(config, false, 0));
-    assert_eq!(r.poll(1, false, false), Some(config));
-    assert!(r.completed(config, true, 1));
-    assert_eq!(r.poll(200, false, false), None);
-    assert_eq!(r.generation(), 0);
-    assert_eq!(r.poll(1000, true, true), None);
-    assert!(!r.drain_only());
-    r.activity(1000);
-    assert_eq!(r.poll(1199, true, false), None);
-    let silence = r.poll(1200, true, false).unwrap();
-    assert_eq!(silence.operation, HardwareAction::Silence);
-    assert_eq!(r.generation(), 1);
-    assert!(r.drain_only());
-}
-#[test]
-fn forced_recovery_retries_and_cannot_be_cancelled_by_field_irqs() {
-    use canokey_core::runtime::nfc::{HardwareAction, Recovery};
-    let mut r = Recovery::new(0);
-    r.fault();
-    let silence = r.poll(1, false, false).unwrap();
-    assert!(r.completed(silence, false, 2));
-    assert!(!r.activated(3));
-    r.activity(4);
-    assert_eq!(r.poll(5, false, false), Some(silence));
-    r.fault();
-    assert_eq!(r.generation(), 1);
-    assert!(r.completed(silence, true, u32::MAX - 99));
-    assert_eq!(r.poll(99, false, false), None);
-    assert!(!r.activated(99));
-    let unsilence = r.poll(100, false, false).unwrap();
-    assert_eq!(unsilence.operation, HardwareAction::Unsilence);
-    assert!(r.completed(unsilence, false, 101));
-    assert!(r.drain_only());
-    assert_eq!(r.poll(102, false, false), Some(unsilence));
-    assert!(r.completed(unsilence, true, 103));
-    assert!(!r.drain_only());
-    let config = r.poll(104, false, false).unwrap();
-    assert_eq!(config.operation, HardwareAction::ConfigureInterrupts);
-    assert!(r.activated(105));
-    assert!(!r.completed(config, true, 106));
-    assert!(r.poll(106, false, false).is_some());
-}
-#[test]
-fn irq_error_priority_matches_native_register_contract() {
-    use canokey_core::runtime::nfc::{Irq, irq};
-    assert_eq!(
-        irq([0x50, 0, 0]),
-        Irq::Activity {
-            activated: true,
-            received: true
-        }
-    );
-    assert_eq!(irq([0x50, 0, 4]), Irq::Halt);
-    assert_eq!(irq([0x50, 4, 4]), Irq::Fault);
-    for error in [8, 16, 32, 64] {
-        assert_eq!(irq([0x50, 0, error | 4]), Irq::Fault);
-    }
-}
 
 mod registers {
     use super::*;
@@ -346,10 +258,9 @@ mod registers {
         );
         frame(&mut io, &mut chip, 1, &[2, 1, 2, 0, 0]);
         assert_eq!(io.take(&mut packet), Some(5));
-        assert!(io.begin_execution(1));
-        io.tick(150, &mut chip);
-        assert_eq!(chip.writes.len(), 1);
-        io.tick(151, &mut chip);
+        assert!(io.begin_execution());
+        io.wtx_timeout(&mut chip);
+        io.wtx_timeout(&mut chip); // A pending echo still owns the RF turn.
         assert_eq!(
             &chip.writes[1..],
             &[(0xfff0, vec![0xf2, 1]), (0xfff4, vec![0x55])]
@@ -382,9 +293,9 @@ mod registers {
                 let mut out = [0; nfc::FRAME_LIMIT];
                 frame(&mut io, &mut chip, 0, &[nfc::PCB_I, 7, 0, 0]);
                 assert_eq!(io.take(&mut out), Some(4));
-                assert!(io.begin_execution(0));
+                assert!(io.begin_execution());
                 let sent = u32::from(nfc::WTX_INTERVAL_MS);
-                io.tick(sent, &mut chip);
+                io.wtx_timeout(&mut chip);
                 if computed {
                     io.computed(sent);
                     assert_eq!(io.complete_execution(), None);
@@ -424,7 +335,7 @@ mod registers {
         let mut out = [0; 32];
         frame(&mut io, &mut chip, 1, &[2, 1, 0, 0]);
         io.take(&mut out);
-        io.begin_execution(1);
+        io.begin_execution();
         chip.flags = [0x40, 0, 0];
         io.interrupt(2, &mut chip);
         assert!(!io.live());
@@ -486,7 +397,7 @@ mod registers {
             frame(&mut io, &mut chip, 1, &[pcb, 0, 0]);
             assert_eq!(io.generation(), 0);
             assert_eq!(io.take(&mut out), None);
-            assert!(io.begin_execution(1));
+            assert!(io.begin_execution());
             io.computed(2);
             assert_eq!(io.complete_execution(), Some(true));
             assert!(io.send(&Packet::acknowledgement(0), &mut chip));
@@ -522,7 +433,7 @@ mod registers {
         io.ignored(consumed_generation);
         assert_eq!(io.take(&mut out), Some(4));
         assert_eq!(&out[..4], &[nfc::PCB_I, 0x07, 0x00, 0x00]);
-        assert!(io.begin_execution(2));
+        assert!(io.begin_execution());
         io.computed(3);
         assert_eq!(io.complete_execution(), Some(true));
         assert!(io.send(
@@ -547,7 +458,7 @@ mod registers {
         frame(&mut io, &mut chip, 202, &[nfc::PCB_I, 7, 0, 0]);
         assert_eq!(io.take(&mut out), Some(4));
         assert_eq!(&out[..4], &[nfc::PCB_I, 7, 0, 0]);
-        assert!(io.begin_execution(202));
+        assert!(io.begin_execution());
     }
     #[test]
     fn execution_drains_early_frames_but_accepts_deselect_after_wtx_returns_the_turn() {
@@ -557,7 +468,7 @@ mod registers {
         let mut out = [0; nfc::FRAME_LIMIT];
         frame(&mut io, &mut chip, 0, &[nfc::PCB_I, 7, 0, 0]);
         assert_eq!(io.take(&mut out), Some(4));
-        assert!(io.begin_execution(0));
+        assert!(io.begin_execution());
         for pcb in [
             nfc::PCB_ACK,
             nfc::PCB_NAK,
@@ -570,7 +481,7 @@ mod registers {
             assert!(io.live());
             assert_eq!(io.take(&mut out), None);
         }
-        io.tick(u32::from(nfc::WTX_INTERVAL_MS), &mut chip);
+        io.wtx_timeout(&mut chip);
         assert_eq!(
             chip.writes,
             [
@@ -595,7 +506,7 @@ mod registers {
             let mut out = [0; nfc::FRAME_LIMIT];
             frame(&mut io, &mut chip, 0, &[nfc::PCB_I, 7, 0, 0]);
             io.take(&mut out);
-            assert!(io.begin_execution(0));
+            assert!(io.begin_execution());
             chip.reads.clear();
             chip.flags = [
                 nfc::FM_MAIN_ACTIVE | nfc::FM_MAIN_RX_DONE,
@@ -612,7 +523,7 @@ mod registers {
             if matches!(status >> 4, nfc::FM_STATE_RATS | nfc::FM_STATE_PPS) {
                 assert_eq!(io.take(&mut out), Some(4), "status={status:#x}");
                 assert_eq!(&out[..4], chip.rx);
-                assert!(io.begin_execution(1));
+                assert!(io.begin_execution());
                 assert!(io.live());
                 assert_eq!(
                     chip.reads,
@@ -719,8 +630,8 @@ mod registers {
         let mut out = [0; 32];
         frame(&mut io, &mut chip, 0, &[2, 0, 0]);
         io.take(&mut out);
-        io.begin_execution(0);
-        io.tick(150, &mut chip);
+        io.begin_execution();
+        io.wtx_timeout(&mut chip);
         io.computed(151);
         io.poll(350, true, &mut chip);
         assert_eq!(io.generation(), 0);
@@ -739,9 +650,9 @@ mod registers {
         );
         frame(&mut io, &mut chip, 554, &[2, 0, 0]);
         io.take(&mut out);
-        io.begin_execution(554);
+        io.begin_execution();
         chip.fail = Some(0xfff4);
-        io.tick(704, &mut chip);
+        io.wtx_timeout(&mut chip);
         assert!(!io.live());
         assert_eq!(io.generation(), 2);
     }

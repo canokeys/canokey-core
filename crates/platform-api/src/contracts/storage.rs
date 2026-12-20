@@ -87,7 +87,6 @@ pub trait Storage {
     fn stage_abort(&mut self) {}
     /// Delete the record, treating an absent record as success. Empty data is
     /// not equivalent to absence for applets that validate persistent records.
-    #[cfg(any(feature = "piv", feature = "ctap"))]
     fn remove(&mut self, _id: Record) -> Result<(), StorageError> {
         Err(StorageError::Unavailable)
     }

@@ -296,6 +296,8 @@ macro_rules! applets {
                 &mut $this,
                 $platform: &mut Platform<'_, impl crate::platform_api::Backends>,
             ) -> Result<(), Sw> {
+                #[cfg(feature = "admin")]
+                $this.restore_defaults($platform)?;
                 $($(#[$gate] $install_first?;)?)*
                 $($(#[$gate] $install?;)?)*
                 Ok(())
@@ -316,6 +318,8 @@ macro_rules! applets {
                 $transport: canokey_protocol::apdu::Transport,
                 $io: &mut Platform<'_, impl crate::platform_api::Backends>,
             ) -> Result<u32, Sw> {
+                #[cfg(feature = "admin")]
+                if $this.admin.resetting { return Err(Sw::UNABLE_TO_PROCESS); }
                 let next = Selected::from_aid(aid, $transport).ok_or(Sw::FILE_NOT_FOUND)?;
                 if !next.enabled($io) {
                     // Disabled NDEF follows the unknown-AID rejection path.
@@ -373,6 +377,8 @@ macro_rules! applets {
                 $header: Header,
                 $platform: &mut Platform<'_, impl crate::platform_api::Backends>,
             ) -> Result<(), Sw> {
+                #[cfg(feature = "admin")]
+                if $this.admin.resetting { return Err(Sw::UNABLE_TO_PROCESS); }
                 if !$this.applet.selected().enabled($platform) {
                     $this.reset_sessions($platform);
                     *$this.applet = AppletState::None;
@@ -477,6 +483,8 @@ macro_rules! applets {
             #[cfg(feature = "pass")]
             #[inline(never)]
             fn eject(&mut $this, $io: &mut Platform<'_, impl crate::platform_api::Backends>) -> Result<(), Sw> {
+                #[cfg(feature = "admin")]
+                if $this.admin.resetting { return Err(Sw::UNABLE_TO_PROCESS); }
                 $this.output.eject($io.memory);
                 Ok(())
             }
@@ -498,6 +506,8 @@ macro_rules! applets {
                     presence |= $this.applet.take_presence_attempt();
                 }
                 $($(#[$gate] { presence |= $owned_presence; })?)*
+                #[cfg(feature = "admin")]
+                let inhibit = inhibit || $this.admin.resetting;
                 if presence || inhibit {
                     $this.output.inhibit(pressed, $io.memory);
                     return None;
@@ -577,14 +587,12 @@ applets! {
             if h.ins == admin::INS_PROVISION_ATTESTATION {
                 return (h.unchained().cla, ctap::provision::CERT_LIMIT as u32);
             }
-            (
-                if h.ins == admin::INS_SET_KEYMAP {
-                    h.unchained().cla
-                } else {
-                    h.cla
-                },
-                admin::COMMAND_CAPACITY as u32,
-            )
+            // The 256-byte keyboard map arrives with command chaining.
+            #[cfg(feature = "pass")]
+            if h.ins == admin::INS_SET_KEYMAP {
+                return (h.unchained().cla, admin::COMMAND_CAPACITY as u32);
+            }
+            (h.cla, admin::COMMAND_CAPACITY as u32)
         },
         primary: [admin: admin::Admin = admin::Admin::new()],
         secondary: [grants: admin::Grants = admin::Grants { admin: false }],
@@ -737,7 +745,7 @@ applets! {
             Piv::limit(h),
         ),
         mask: if p.device.contactless() { config::PIV_NFC } else { config::PIV_USB },
-        install: Piv::new().install(platform),
+        install: Piv::initialize(platform),
         reset_selected(s): s.deselect(&mut self.workspace, platform),
         presence(s): s.take_presence_attempt(),
         can_yield(s): s.can_yield(),
@@ -756,6 +764,16 @@ applets! {
 
 #[cfg(feature = "ctap")]
 impl Registry {
+    pub fn webauthn_enabled(
+        &self,
+        storage: &mut (impl crate::platform_api::Storage + ?Sized),
+    ) -> bool {
+        #[cfg(feature = "admin")]
+        if self.admin.resetting {
+            return false;
+        }
+        super::config::enabled(storage, super::config::WEBAUTHN)
+    }
     // Drop parser-construction temporaries before the HID caller runs crypto.
     #[inline(never)]
     pub fn begin_hid_request(&mut self, p: &mut Platform<'_, impl crate::platform_api::Backends>) {
@@ -804,6 +822,10 @@ impl Registry {
         out: &mut [u8],
         p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<usize, Sw> {
+        #[cfg(feature = "admin")]
+        if self.admin.resetting {
+            return Ok(0);
+        }
         if !super::config::enabled(p.storage, super::config::PASS) {
             return Ok(0);
         }
@@ -819,6 +841,10 @@ impl Registry {
         out: &mut [u8; 20],
         p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Sw> {
+        #[cfg(feature = "admin")]
+        if self.admin.resetting {
+            return Err(Sw::UNABLE_TO_PROCESS);
+        }
         self.pass
             .challenge(index, input, out, p)
             .map_err(crate::applets::pass::status)

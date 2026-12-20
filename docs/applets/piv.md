@@ -133,8 +133,8 @@ The 16-byte mapping record holds the enable byte, then the wire IDs of Ed25519,
 RSA-3072, RSA-4096, X25519, secp256k1, P-521, SM2, ML-DSA-65, ML-KEM-768,
 ML-DSA-44, ML-KEM-512, Ed448, X448, ML-DSA-87 and ML-KEM-1024. The default is
 `01 E0 05 16 E1 53 15 54 E3 E6 E2 E5 E8 E9 E4 E7`.
-A stored 14-byte mapping makes SELECT return `0x6900`. Devices with that
-record require an ADMIN factory reset (`0x50`) before PIV can be used again.
+Installation and PIV-only reset require a valid mapping on provisioned devices. An
+incompatible mapping requires erasing and reprovisioning the affected storage.
 All extension IDs must be unique and avoid reserved values, including TDEA03;
 validation also applies with extensions disabled. TDEA keys are unsupported.
 Neither expanded private keys nor complete long messages are stored.
@@ -207,10 +207,12 @@ replacement use staging plus atomic rename; interrupted writes keep the previous
 committed record. Provisioning uses a completion marker and can resume an
 interrupted explicit reset. Initial provisioning preserves the initialized
 PIN/PUK record; a missing marker with established key/object storage fails closed.
-F9 is excluded from reset deletion. In combined profiles, ADMIN factory recovery
-(`50 00 00`, body `RESET`, blocked ADMIN PIN and five confirmation gestures)
-also resets PIV. ADMIN PIN is restored last so an interrupted recovery remains
-locked and retryable.
+PIV-only reset (`FB` or ADMIN `04`) preserves F9 and the stored algorithm
+mapping, including when interrupted. A missing or invalid mapping on an
+established card prevents PIV-only reset. [ADMIN factory reset](admin-pass.md#product-capabilities)
+restores the default mapping and clears the F9 name and policy overrides
+while retaining its private key and certificate. Both resets regenerate
+CCC and CHUID and replace the existing objects directly.
 
 `protocol.rs` owns command dispatch and session state. Its child modules handle
 management authentication, keys, metadata, staged objects, provisioning and

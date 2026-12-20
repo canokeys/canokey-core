@@ -1,6 +1,31 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Bounded boot/loop runner; substitutions never unwind through a C boundary.
 use super::*;
+use Scenario::*;
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[allow(dead_code)] // Each transport profile exercises a subset of boot paths.
+enum Scenario {
+    #[default]
+    Normal,
+    Nfc,
+    FirstBoot,
+    MountError,
+    InvalidConfig,
+    FormatError,
+    NfcSetupError,
+    NfcDisabled,
+    CryptoError,
+    NoIndicators,
+    SwitchAtStartup,
+    SwitchInLoop,
+    ShortPulse,
+    DisableNfc,
+    EnableNfc,
+    MarkError,
+    ResetBlank,
+    ResetTorn,
+    ResetNfcDisabled,
+}
 #[derive(Default)]
 #[cfg_attr(
     not(all(
@@ -13,7 +38,7 @@ use super::*;
     allow(dead_code)
 )] // Reduced profiles exercise the timer without every boot-policy counter.
 struct Board {
-    scenario: usize,
+    scenario: Scenario,
     flags: u32,
     masked: u32,
     armed: u16,
@@ -45,39 +70,8 @@ struct Board {
     pin_reads: usize,
     bus_prepared: bool,
 }
-static BOARD: std::sync::Mutex<Board> = std::sync::Mutex::new(Board {
-    scenario: 0,
-    flags: 0,
-    masked: 0,
-    armed: 0,
-    callbacks: 0,
-    formatted: 0,
-    mounted: 0,
-    installed: 0,
-    marked: 0,
-    configured: 0,
-    silenced: 0,
-    usb: 0,
-    usb_services: 0,
-    clock: 0,
-    checks: 0,
-    irq: 0,
-    ccid: 0,
-    hid: 0,
-    keyboard: 0,
-    webusb: 0,
-    presence: 0,
-    nfc_loop: 0,
-    active: false,
-    led: 0,
-    landing: 0,
-    painted: 0,
-    reports: 0,
-    tick: 0,
-    low_at: None,
-    pin_reads: 0,
-    bus_prepared: false,
-});
+static BOARD: std::sync::LazyLock<std::sync::Mutex<Board>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(Board::default()));
 fn board() -> std::sync::MutexGuard<'static, Board> {
     BOARD.lock().unwrap()
 }
@@ -89,40 +83,41 @@ pub(crate) mod hal {
     pub(crate) unsafe fn ck_board_clock(mode: u8) {
         board().clock = mode;
     }
+    #[cfg(feature = "usb-device")]
     pub(crate) unsafe fn ck_board_crypto_check(which: u8) -> u32 {
         let mut b = board();
         assert_eq!(b.clock, CLOCK_USB_OPERATING);
         assert_eq!(usize::from(which), b.checks);
         b.checks += 1;
-        u32::from(b.scenario == 8 && which == 1)
+        u32::from(b.scenario == CryptoError && which == 1)
     }
-    #[cfg(feature = "nfc")]
+    #[cfg(all(feature = "nfc", feature = "usb-device"))]
     pub(crate) unsafe fn ck_platform_now() -> u32 {
         let mut b = board();
         let tick = b.tick;
         b.tick = b.tick.wrapping_add(1);
         tick
     }
-    #[cfg(feature = "nfc")]
+    #[cfg(all(feature = "nfc", feature = "usb-device"))]
     pub(crate) unsafe fn ck_board_mode_pin() -> u8 {
         let mut b = board();
         b.pin_reads += 1;
         if b.usb != 0 {
             assert_ne!(b.flags & config::NFC, 0);
             return u8::from(match b.scenario {
-                10 => b.clock == CLOCK_USB_STARTUP,
-                11 | 13 | 14 => b.clock == CLOCK_USB_OPERATING,
-                12 => b.tick < 5,
+                SwitchAtStartup => b.clock == CLOCK_USB_STARTUP,
+                SwitchInLoop | DisableNfc | EnableNfc => b.clock == CLOCK_USB_OPERATING,
+                ShortPulse => b.tick < 5,
                 _ => false,
             });
         }
         if b.low_at.is_some_and(|tick| b.tick >= tick) {
             return 0;
         }
-        u8::from(if b.scenario == 1 {
+        u8::from(if matches!(b.scenario, Nfc | ResetNfcDisabled) {
             b.nfc_loop == 0
         } else {
-            b.scenario == 7
+            b.scenario == NfcDisabled
         })
     }
     #[cfg(feature = "nfc")]
@@ -130,6 +125,7 @@ pub(crate) mod hal {
         let mut b = board();
         assert!(!b.bus_prepared);
         assert_eq!(b.installed, 1);
+        #[cfg(feature = "usb-device")]
         if b.flags & config::NFC != 0 {
             assert!(b.pin_reads > 0, "bus activity preceded mode observation");
         }
@@ -139,19 +135,21 @@ pub(crate) mod hal {
     pub(crate) unsafe fn ck_board_nfc_irq_enable() {
         board().irq += 1;
     }
-    #[cfg(feature = "nfc")]
+    #[cfg(all(feature = "nfc", feature = "usb-device"))]
     pub(crate) unsafe fn ck_board_reset() -> ! {
         panic!("runner must return Reset")
     }
     pub(crate) unsafe fn ck_board_stack_paint() {
         let mut b = board();
         assert_eq!(b.installed, 1);
+        #[cfg(feature = "usb-device")]
         assert_eq!(b.marked, 0);
         b.painted += 1;
     }
     pub(crate) unsafe fn ck_board_stack_report() {
         board().reports += 1;
     }
+    #[cfg(feature = "usb-device")]
     pub(crate) unsafe fn ck_board_usb_ready() -> u8 {
         u8::from(board().usb_services != 0)
     }
@@ -163,13 +161,13 @@ pub(crate) mod hal {
         let mut b = board();
         assert_eq!(b.flags & config::INITIALIZED, 0);
         b.formatted += 1;
-        if b.scenario == 5 { -1 } else { 0 }
+        if b.scenario == FormatError { -1 } else { 0 }
     }
     #[cfg(feature = "storage")]
     pub(crate) unsafe fn ck_storage_init() -> i32 {
         let mut b = board();
         b.mounted += 1;
-        if b.scenario == 3 { -1 } else { 0 }
+        if b.scenario == MountError { -1 } else { 0 }
     }
     pub(crate) unsafe fn ck_device_delay(milliseconds: i32) {
         assert_eq!(milliseconds, 1);
@@ -196,17 +194,30 @@ pub(crate) mod abi {
         use super::super::*;
         pub(crate) fn boot_flags<P>() -> Result<u32, canokey_platform_api::StorageError> {
             let b = board();
-            if b.scenario == 4 {
+            if matches!(b.scenario, InvalidConfig | ResetTorn) {
                 Err(canokey_platform_api::StorageError::Unavailable)
             } else {
                 Ok(b.flags)
             }
         }
+        #[cfg(feature = "storage")]
+        pub(crate) fn pending_reset<P>() -> Result<bool, canokey_platform_api::StorageError> {
+            let mut b = board();
+            if matches!(b.scenario, ResetBlank | ResetTorn) {
+                b.flags = config::INITIALIZED | config::NFC;
+                return Ok(true);
+            }
+            Ok(false)
+        }
         pub(crate) unsafe fn install<P>() -> i32 {
             let flags = {
                 let mut b = board();
-                assert_eq!(b.mounted, 1);
+                assert_eq!(b.mounted, 1 + b.formatted);
                 b.installed += 1;
+                if b.scenario == ResetNfcDisabled {
+                    // Replay from an intact CKCF page with NFC disabled.
+                    b.flags = config::DEFAULT_FLAGS | config::INITIALIZED;
+                }
                 b.flags
             };
             // SAFETY: The transport fixture serializes this call and owns the fake controller state.
@@ -219,8 +230,12 @@ pub(crate) mod abi {
             assert_eq!(b.formatted, 1);
             assert_eq!(b.installed, 1);
             #[cfg(feature = "nfc")]
-            assert_eq!(b.configured, 1);
+            assert_eq!(b.configured, usize::from(cfg!(feature = "usb-device")));
             b.marked += 1;
+            if b.scenario == MarkError {
+                return Err(canokey_platform_api::StorageError::Uncertain);
+            }
+            b.flags |= config::INITIALIZED;
             Ok(())
         }
     }
@@ -233,6 +248,10 @@ pub(crate) mod transport {
     #[cfg(feature = "nfc")]
     pub(crate) mod nfc {
         use super::super::*;
+        #[cfg(not(feature = "usb-device"))]
+        pub(crate) unsafe fn ck_nfc_progress() -> u8 {
+            1
+        }
         pub(crate) unsafe fn is_nfc() -> u8 {
             u8::from(board().active)
         }
@@ -243,8 +262,9 @@ pub(crate) mod transport {
             let mut b = board();
             assert!(b.bus_prepared);
             b.configured += 1;
-            if b.scenario == 6 { -1 } else { 0 }
+            if b.scenario == NfcSetupError { -1 } else { 0 }
         }
+        #[cfg(feature = "usb-device")]
         pub(crate) unsafe fn ck_nfc_silence() -> i32 {
             let mut b = board();
             assert_eq!(b.flags & config::NFC, 0);
@@ -255,13 +275,15 @@ pub(crate) mod transport {
             let b = board();
             assert!(b.active);
             assert_eq!(b.installed, 1);
-            assert_eq!(b.configured, 1);
+            assert!(b.bus_prepared);
+            assert_eq!(b.configured, usize::from(cfg!(feature = "usb-device")));
             assert_eq!(b.usb, 0);
         }
         pub(crate) unsafe fn poll<P>() {
             board().nfc_loop += 1;
         }
     }
+    #[cfg(feature = "usb-device")]
     pub(crate) mod usb {
         use super::super::*;
         pub(crate) unsafe fn service<P>() {
@@ -274,8 +296,8 @@ pub(crate) mod transport {
             b.usb_services += 1;
             // Simulate a persisted ADMIN change delivered before the cable is removed.
             match b.scenario {
-                13 => b.flags &= !config::NFC,
-                14 => b.flags |= config::NFC,
+                DisableNfc => b.flags &= !config::NFC,
+                EnableNfc => b.flags |= config::NFC,
                 _ => return,
             }
             let flags = b.flags;
@@ -298,6 +320,7 @@ pub(crate) mod transport {
             b.usb += 1;
         }
     }
+    #[cfg(feature = "usb-device")]
     pub(crate) mod ccid {
         pub(crate) unsafe fn poll<P>() {
             super::super::board().ccid += 1;
@@ -384,15 +407,32 @@ fn device_timer_rearming_cancellation_and_irq_mask() {
 #[test]
 fn device_boot_modes_failures_settings_and_loop() {
     let _guard = crate::TRANSPORT_TEST_LOCK.lock().unwrap();
-    for scenario in 0..15 {
+    for scenario in [
+        Normal,
+        Nfc,
+        FirstBoot,
+        MountError,
+        InvalidConfig,
+        FormatError,
+        NfcSetupError,
+        NfcDisabled,
+        CryptoError,
+        NoIndicators,
+        SwitchAtStartup,
+        SwitchInLoop,
+        ShortPulse,
+        DisableNfc,
+        EnableNfc,
+        ResetNfcDisabled,
+    ] {
         let mut flags = config::DEFAULT_FLAGS | config::INITIALIZED;
-        if scenario == 2 || scenario == 5 {
+        if scenario == FirstBoot || scenario == FormatError {
             flags &= !config::INITIALIZED;
         }
-        if matches!(scenario, 7 | 14) {
+        if matches!(scenario, NfcDisabled | EnableNfc | ResetNfcDisabled) {
             flags &= !config::NFC;
         }
-        if scenario == 9 {
+        if scenario == NoIndicators {
             flags &= !(config::LED | config::WEBUSB);
         }
         *board() = Board {
@@ -401,13 +441,13 @@ fn device_boot_modes_failures_settings_and_loop() {
             ..Board::default()
         };
         // SAFETY: The transport fixture serializes this call and owns the fake controller state.
-        let result = unsafe { run() };
+        let result = unsafe { run_with::<crate::callback_provider::CallbackProvider>(false) };
         let b = board();
         match scenario {
-            0 | 7 | 9 | 12 | 13 => {
+            Normal | NfcDisabled | NoIndicators | ShortPulse | DisableNfc => {
                 assert_eq!(result, Stop::Iteration);
                 assert_eq!(b.formatted, 0);
-                assert_eq!(b.mounted, 1);
+                assert_eq!(b.mounted, 1 + b.formatted);
                 assert_eq!(b.installed, 1);
                 assert_eq!(b.marked, 0);
                 assert_eq!(b.configured, 1);
@@ -420,21 +460,22 @@ fn device_boot_modes_failures_settings_and_loop() {
                 assert_eq!(b.keyboard, 1);
                 assert_eq!(b.webusb, 1);
                 assert_eq!(b.presence, 1);
-                assert_eq!(b.silenced, usize::from(scenario == 7));
-                assert_eq!(b.landing, u8::from(scenario != 9));
-                assert_eq!(b.led, u8::from(scenario != 9));
+                assert_eq!(b.silenced, usize::from(scenario == NfcDisabled));
+                assert_eq!(b.landing, u8::from(scenario != NoIndicators));
+                assert_eq!(b.led, u8::from(scenario != NoIndicators));
                 assert_eq!(b.painted, 1);
                 assert_eq!(b.reports, 1);
             }
-            10 | 11 | 14 => {
+            SwitchAtStartup | SwitchInLoop | EnableNfc => {
                 assert_eq!(result, Stop::Reset);
-                assert_eq!(b.usb_services, usize::from(scenario != 10));
-                assert_eq!(b.checks, if scenario == 10 { 0 } else { 3 });
+                assert_eq!(b.usb_services, usize::from(scenario != SwitchAtStartup));
+                assert_eq!(b.checks, if scenario == SwitchAtStartup { 0 } else { 3 });
                 assert_eq!(b.ccid, 0);
                 assert!(b.tick >= 10);
             }
-            1 => {
+            Nfc | ResetNfcDisabled => {
                 assert_eq!(result, Stop::Reset);
+                assert_eq!(b.silenced, 0);
                 assert!(b.active);
                 assert_eq!(b.clock, CLOCK_CONTACTLESS);
                 assert_eq!(b.nfc_loop, 1);
@@ -445,36 +486,36 @@ fn device_boot_modes_failures_settings_and_loop() {
                     0
                 );
             }
-            2 => {
+            FirstBoot => {
                 assert_eq!(result, Stop::Blink(50, 50));
                 assert_eq!(b.formatted, 1);
-                assert_eq!(b.mounted, 1);
+                assert_eq!(b.mounted, 1 + b.formatted);
                 assert_eq!(b.installed, 1);
                 assert_eq!(b.marked, 1);
                 assert_eq!(b.usb, 0);
             }
-            3 => {
+            MountError => {
                 assert_eq!(result, Stop::Blink(10, 1000));
                 assert_eq!(b.formatted, 0);
-                assert_eq!(b.mounted, 1);
+                assert_eq!(b.mounted, 1 + b.formatted);
                 assert_eq!(b.installed, 0);
             }
-            4 => {
+            InvalidConfig => {
                 assert_eq!(result, Stop::Blink(10, 1000));
-                assert_eq!(b.formatted + b.mounted + b.installed, 0);
+                assert_eq!((b.formatted, b.mounted, b.installed), (0, 1, 0));
             }
-            5 => {
+            FormatError => {
                 assert_eq!(result, Stop::Blink(10, 1000));
                 assert_eq!(b.formatted, 1);
-                assert_eq!(b.mounted + b.installed, 0);
+                assert_eq!((b.mounted, b.installed), (1, 0));
             }
-            6 => {
+            NfcSetupError => {
                 assert_eq!(result, Stop::Blink(10, 1000));
                 assert_eq!(b.installed, 1);
                 assert_eq!(b.configured, 1);
                 assert_eq!(b.usb, 0);
             }
-            8 => {
+            CryptoError => {
                 assert_eq!(result, Stop::Blink(50, 50));
                 assert_eq!(b.checks, 2);
                 assert_eq!(b.usb, 1);
@@ -485,7 +526,58 @@ fn device_boot_modes_failures_settings_and_loop() {
     }
 }
 
-#[cfg(feature = "nfc")]
+#[cfg(all(feature = "nfc", not(feature = "usb-device")))]
+#[test]
+fn nfc_only_starts_on_loader_provisioned_chip_even_with_stale_disabled_setting() {
+    let _guard = crate::TRANSPORT_TEST_LOCK.lock().unwrap();
+    for (scenario, flags) in [
+        (Normal, config::INITIALIZED),
+        (FirstBoot, 0),
+        (ResetBlank, 0),
+        (ResetTorn, 0),
+    ] {
+        *board() = Board {
+            flags,
+            scenario,
+            ..Board::default()
+        };
+        // SAFETY: The fixture exclusively owns the runtime and hardware.
+        assert_eq!(
+            unsafe { run_with::<crate::callback_provider::CallbackProvider>(false) },
+            Stop::Iteration
+        );
+        let b = board();
+        assert_eq!(b.clock, CLOCK_CONTACTLESS);
+        assert!(b.active);
+        assert_eq!((b.pin_reads, b.silenced, b.usb), (0, 0, 0));
+        assert_eq!((b.irq, b.nfc_loop), (1, 1));
+        assert_eq!(b.mounted, 1 + b.formatted);
+        assert_eq!(b.formatted, usize::from(scenario == FirstBoot));
+        assert_eq!(b.marked, usize::from(scenario == FirstBoot));
+    }
+}
+
+#[cfg(all(feature = "nfc", not(feature = "usb-device")))]
+#[test]
+fn nfc_only_stops_on_storage_or_configuration_failure() {
+    let _guard = crate::TRANSPORT_TEST_LOCK.lock().unwrap();
+    for scenario in [MountError, InvalidConfig, FormatError, MarkError] {
+        *board() = Board {
+            scenario,
+            ..Board::default()
+        };
+        // SAFETY: The fixture exclusively owns the runtime and hardware.
+        assert_eq!(
+            unsafe { run_with::<crate::callback_provider::CallbackProvider>(false) },
+            Stop::Blink(10, 1000)
+        );
+        let b = board();
+        assert_eq!(b.nfc_loop, 0);
+        assert_eq!(b.marked, usize::from(scenario == MarkError));
+    }
+}
+
+#[cfg(all(feature = "nfc", feature = "usb-device"))]
 #[test]
 fn mode_pin_requires_full_high_window_and_handles_wrap() {
     let _guard = crate::TRANSPORT_TEST_LOCK.lock().unwrap();
@@ -493,7 +585,7 @@ fn mode_pin_requires_full_high_window_and_handles_wrap() {
     unsafe { ck_device_settings(config::DEFAULT_FLAGS) };
     for low_at in [Some(0), Some(5), Some(10), None] {
         *board() = Board {
-            scenario: 7,
+            scenario: NfcDisabled,
             low_at,
             ..Board::default()
         };
@@ -501,7 +593,7 @@ fn mode_pin_requires_full_high_window_and_handles_wrap() {
         assert_eq!(unsafe { detect_nfc(false) }, low_at.is_none());
     }
     *board() = Board {
-        scenario: 7,
+        scenario: NfcDisabled,
         tick: u32::MAX - 5,
         ..Board::default()
     };
@@ -520,9 +612,9 @@ fn mode_pin_requires_full_high_window_and_handles_wrap() {
 #[test]
 fn device_samples_mode_once_and_keeps_it_until_reset() {
     let _guard = crate::TRANSPORT_TEST_LOCK.lock().unwrap();
-    for scenario in [1, 7, 10, 11] {
+    for scenario in [Nfc, NfcDisabled, SwitchAtStartup, SwitchInLoop] {
         let mut flags = config::DEFAULT_FLAGS | config::INITIALIZED;
-        if scenario == 7 {
+        if scenario == NfcDisabled {
             flags &= !config::NFC;
         }
         *board() = Board {
@@ -534,9 +626,9 @@ fn device_samples_mode_once_and_keeps_it_until_reset() {
         let result = unsafe { run_with::<crate::callback_provider::CallbackProvider>(true) };
         assert_eq!(result, Stop::Iteration);
         let b = board();
-        let nfc = scenario == 1;
+        let nfc = scenario == Nfc;
         assert_eq!(b.tick, 0);
-        assert_eq!(b.pin_reads, usize::from(scenario != 7));
+        assert_eq!(b.pin_reads, usize::from(scenario != NfcDisabled));
         assert_eq!(b.active, nfc);
         assert_eq!(b.nfc_loop, usize::from(nfc));
         assert_eq!(b.usb_services, usize::from(!nfc));

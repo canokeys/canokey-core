@@ -28,9 +28,10 @@ provisioning/settings services; the certificate transaction owns its complete
 begin/append/commit/abort lifecycle.
 
 Runtime validates factory-reset presence, inhibits keyboard output and revokes
-sessions. `flows/factory_reset.rs` then owns the persistent sequence: NDEF, CTAP,
-PASS, OATH, OpenPGP, PIV, and ADMIN PIN recovery last. Failure stops later phases;
-this sequence is not an atomic transaction across all records. OATH/PASS flows
+sessions before publishing the serial, validity byte and CRC. `flows/factory_reset.rs`
+resets NDEF, CTAP, PASS, OATH, OpenPGP and PIV, then restores configuration
+and the ADMIN PIN. It deletes the reset record last. A remaining record
+requires replay before applet installation. OATH/PASS flows
 unlink references before deleting credentials and bind HOTP using metadata only.
 
 Presence hooks report an attempted wait or poll, including timeout/cancellation.
@@ -137,7 +138,7 @@ maps applet names to what it compiles, exactly once:
 | --- | --- |
 | platform-api | the `storage-staging` contract |
 | crypto-backend | C crypto primitives (`platform-hmac`, `platform-mac`, `platform-key`, …) |
-| ffi | C-callback capabilities (`storage`, `platform-device`, `platform-serial`, `platform-stage`) |
+| ffi | C-callback capabilities (`storage`, `platform-device`, `platform-serial`) |
 
 Consumers forward applet names, never another crate's capability features;
 CIU's record storage, which selects `platform-random` directly, is the one

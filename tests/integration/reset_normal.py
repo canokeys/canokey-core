@@ -45,6 +45,10 @@ def run(wire):
     pgp.verify()
     pgp.put(0x5B, b"Reset<<Regression")
     seed_piv(card)
+    defaults = card.cmd("default algorithms", 0xEE, 1)
+    custom = bytearray(defaults)
+    custom[1], custom[4] = custom[4], custom[1]
+    card.cmd("custom algorithms", 0xEE, 2, data=bytes(custom), le=None)
 
     # ADMIN's per-applet reset needs authorization and must leave peers intact.
     card.cmd("select_admin", 0xA4, 4, data=ADMIN)
@@ -52,6 +56,7 @@ def run(wire):
     admin(card)
     card.cmd("admin_piv_reset", 0x04, le=None)
     check_piv_reset(card)
+    assert card.cmd("PIV-only mapping", 0xEE, 1) == custom
     pgp.select()
     assert pgp.get(0x5B) == b"Reset<<Regression"
     seed_piv(card)
@@ -62,6 +67,7 @@ def run(wire):
         card.cmd("block_admin", 0x20, data=b"000000", le=None, status=status)
     card.cmd("factory_reset", 0x50, data=b"RESET", le=None)
     check_piv_reset(card)
+    assert card.cmd("factory mapping", 0xEE, 1) == defaults
     pgp.select()
     assert pgp.get(0x5B) == default_name
     pgp.verify()

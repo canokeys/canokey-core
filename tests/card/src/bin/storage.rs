@@ -22,6 +22,7 @@ unsafe extern "C" {
     fn ck_platform_read(id: u8, out: *mut u8, len: usize) -> i32;
     fn ck_platform_write(id: u8, bytes: *const u8, len: usize) -> i32;
     fn ck_platform_size(id: u8) -> i32;
+    #[cfg(feature = "ctap")]
     fn ck_platform_progress() -> u8;
     fn ck_test_fail_read(id: u8);
     fn ck_test_fail_write(id: u8);
@@ -75,6 +76,7 @@ fn main() {
         let command = fields.next().unwrap_or("");
         let mut buffer = [0; APDU_BYTES];
         let response = match command {
+            #[cfg(feature = "ctap")]
             "POLL" => {
                 for _ in 0..fields.next().unwrap().parse::<u32>().unwrap() {
                     unsafe {
@@ -138,6 +140,7 @@ fn main() {
                     format!("{:08x}", status as u32)
                 }
             }
+            #[cfg(feature = "pass")]
             "TOUCH" => {
                 let n = unsafe {
                     engine::touch::<CallbackProvider>(

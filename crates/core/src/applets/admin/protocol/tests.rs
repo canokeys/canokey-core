@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
-//! ADMIN owns authorization; the CTAP certificate transaction owns publication.
+//! ADMIN command authorization, certificate publication and boot handoff.
 extern crate std;
 use super::*;
 use crate::{
     platform_api::{Crypto, CryptoError, Device, Memory, Record, Storage, StorageError},
     runtime::workspace::SessionWorkspace,
 };
+use canokey_platform_api::contracts::BootError;
 use std::{vec, vec::Vec};
 
 // Opaque fragments exercise staging rather than certificate parsing.
@@ -17,8 +18,10 @@ enum Operation {
     Append,
     Commit,
     Abort,
+    WriteConfig,
 }
 struct Stage {
+    config: [u8; 512],
     calls: Vec<Operation>,
     fail: Option<Operation>,
     pending: Vec<u8>,
@@ -28,6 +31,7 @@ struct Stage {
 impl Stage {
     fn new() -> Self {
         Self {
+            config: [0xa5; 512],
             calls: Vec::new(),
             fail: None,
             pending: Vec::new(),
@@ -46,10 +50,19 @@ impl Stage {
 }
 impl Storage for Stage {
     fn load(&mut self, _: Record, _: &mut [u8]) -> Result<usize, StorageError> {
-        panic!("staging must not load records")
+        Err(StorageError::Missing)
     }
     fn replace(&mut self, _: Record, _: &[u8]) -> Result<(), StorageError> {
         panic!("staging must publish through commit")
+    }
+    fn config_read(&mut self, offset: usize, out: &mut [u8]) -> Result<(), StorageError> {
+        out.copy_from_slice(&self.config[offset..offset + out.len()]);
+        Ok(())
+    }
+    fn config_write(&mut self, data: &[u8; 512]) -> Result<(), StorageError> {
+        self.call(Operation::WriteConfig)?;
+        self.config.copy_from_slice(data);
+        Ok(())
     }
     fn stage_begin(&mut self) -> Result<(), StorageError> {
         self.call(Operation::Begin)?;
@@ -101,8 +114,19 @@ impl Crypto for NoCrypto {
         panic!("staging must not calculate PASS HMACs")
     }
 }
-struct NoTouch;
+struct NoTouch {
+    handoff: Result<(), BootError>,
+    download: bool,
+}
 impl Device for NoTouch {
+    fn recovery_word(&mut self) -> Option<u32> {
+        Some(0xb639a527)
+    }
+    fn return_to_bootloader(&mut self) -> Result<(), BootError> {
+        self.handoff?;
+        self.download = true;
+        Ok(())
+    }
     fn serial(&mut self, _: &mut [u8; 4]) {
         panic!("staging must not query identity")
     }
@@ -133,7 +157,10 @@ impl Fixture {
         Self {
             storage: Stage::new(),
             crypto: NoCrypto,
-            device: NoTouch,
+            device: NoTouch {
+                handoff: Err(BootError::Absent),
+                download: false,
+            },
         }
     }
     fn platform(&mut self) -> Platform<'_, impl crate::platform_api::Backends> {
@@ -273,4 +300,130 @@ fn authorization_bounds_and_append_failure_never_publish() {
             append_failure
         );
     }
+}
+
+fn command(
+    fixture: &mut Fixture,
+    ins: u8,
+    p1: u8,
+    p2: u8,
+    authorized: bool,
+    data: &[u8],
+) -> Result<(), Sw> {
+    let mut admin = Admin::new();
+    let mut grants = Grants { admin: authorized };
+    let mut workspace = SessionWorkspace::new();
+    let mut w = workspace.classic_with(&Wipe);
+    let mut p = fixture.platform();
+    let h = Header {
+        cla: 0,
+        ins,
+        p1,
+        p2,
+    };
+    admin.begin(h, &grants, &mut p)?;
+    admin.consume(data, &mut w, &mut p)?;
+    admin
+        .finish(h, 0, &mut grants, None, &mut p, &mut w)
+        .map(|_| ())
+}
+
+fn vendor(fixture: &mut Fixture, p2: u8, authorized: bool, data: &[u8]) -> Result<(), Sw> {
+    command(fixture, INS_VENDOR, 0xff, p2, authorized, data)
+}
+
+const ROM_WORD: [u8; 4] = 0xb639a527u32.to_ne_bytes();
+
+#[test]
+fn vendor_boot_commands_require_admin_payload_and_defined_bits() {
+    let mut fixture = Fixture::new();
+    fixture.device.handoff = Ok(());
+    for p2 in [0x00, 0x01, 0x04, 0x05] {
+        assert_eq!(
+            vendor(&mut fixture, p2, false, RECOVERY_PAYLOAD),
+            Err(Sw::SECURITY_STATUS_NOT_SATISFIED)
+        );
+        assert_eq!(vendor(&mut fixture, p2, true, &[]), Err(Sw::WRONG_P1P2));
+    }
+    // Bit 1 is reserved. Bits 3–7 are undefined.
+    for p2 in [0x02, 0x03, 0x08, 0x80] {
+        assert_eq!(
+            vendor(&mut fixture, p2, true, RECOVERY_PAYLOAD),
+            Err(Sw::WRONG_P1P2)
+        );
+    }
+    assert_eq!(fixture.storage.config, [0xa5; 512]);
+    assert!(!fixture.device.download);
+}
+
+#[test]
+fn permanent_mode_still_allows_rom_handoff_with_or_without_configuration() {
+    let mut fixture = Fixture::new();
+    fixture.device.handoff = Err(BootError::Locked);
+    assert_eq!(vendor(&mut fixture, 0x00, true, RECOVERY_PAYLOAD), Ok(()));
+    assert_eq!(&fixture.storage.config[..4], &ROM_WORD);
+    assert_eq!(&fixture.storage.config[4..], &[0xa5; 508]);
+    assert_eq!(vendor(&mut fixture, 0x01, true, RECOVERY_PAYLOAD), Ok(()));
+    assert_eq!(&fixture.storage.config[..4], &ROM_WORD);
+    assert_eq!(&fixture.storage.config[4..], &[0xff; 508]);
+    assert!(!fixture.device.download);
+}
+
+#[test]
+fn resident_bootloader_handoff_requires_a_transient_application() {
+    for p2 in [0x04, 0x05] {
+        let mut fixture = Fixture::new();
+        assert_eq!(
+            vendor(&mut fixture, p2, true, RECOVERY_PAYLOAD),
+            Err(Sw::WRONG_P1P2)
+        );
+        fixture.device.handoff = Err(BootError::Locked);
+        assert_eq!(
+            vendor(&mut fixture, p2, true, RECOVERY_PAYLOAD),
+            Err(Sw::CONDITIONS_NOT_SATISFIED)
+        );
+        assert!(fixture.storage.calls.is_empty());
+        fixture.device.handoff = Ok(());
+        assert_eq!(vendor(&mut fixture, p2, true, RECOVERY_PAYLOAD), Ok(()));
+        assert!(fixture.device.download);
+        let expected = if p2 == 0x05 { [0xff; 512] } else { [0xa5; 512] };
+        assert_eq!(fixture.storage.config, expected);
+    }
+}
+
+#[test]
+fn clear_config_requires_committed_download_mode() {
+    let mut fixture = Fixture::new();
+    fixture.device.handoff = Err(BootError::Write);
+    assert_eq!(
+        vendor(&mut fixture, 0x05, true, RECOVERY_PAYLOAD),
+        Err(Sw::UNABLE_TO_PROCESS)
+    );
+    assert!(fixture.storage.calls.is_empty());
+
+    fixture.device.handoff = Ok(());
+    fixture.storage.fail = Some(Operation::WriteConfig);
+    assert_eq!(
+        vendor(&mut fixture, 0x05, true, RECOVERY_PAYLOAD),
+        Err(Sw::UNABLE_TO_PROCESS)
+    );
+    assert!(fixture.device.download);
+}
+
+#[cfg(not(feature = "usb"))]
+#[test]
+fn contactless_product_omits_wired_commands() {
+    let mut fixture = Fixture::new();
+    // The NFC switch, LED and WebUSB settings do not exist.
+    assert_eq!(
+        command(&mut fixture, 0x14, 1, 0, true, &[]),
+        Err(Sw::INS_NOT_SUPPORTED)
+    );
+    for p1 in [0x01, 0x05] {
+        assert_eq!(
+            command(&mut fixture, INS_CONFIG, p1, 1, true, &[]),
+            Err(Sw::WRONG_P1P2)
+        );
+    }
+    assert_eq!(fixture.storage.config, [0xa5; 512]);
 }

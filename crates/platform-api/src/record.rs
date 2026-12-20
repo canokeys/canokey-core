@@ -100,11 +100,12 @@ impl Record {
     pub const CtapCertificate: Self = Self(0x6c);
     pub const NdefCapability: Self = Self(0x6d);
     pub const NdefMessage: Self = Self(0x6e);
-    pub const COUNT: usize = Self::NdefMessage.id() as usize + 1;
-    /// Validate a raw ID in the contiguous backend namespace 0..=110, including
+    pub const FactoryReset: Self = Self(0x6f);
+    pub const COUNT: usize = Self::FactoryReset.id() as usize + 1;
+    /// Validate a raw ID in the contiguous backend namespace 0..=111, including
     /// CTAP group IDs. This does not imply an existing record.
     pub const fn from_id(id: u8) -> Option<Self> {
-        if id <= Self::NdefMessage.0 {
+        if id <= Self::FactoryReset.0 {
             Some(Self(id))
         } else {
             None

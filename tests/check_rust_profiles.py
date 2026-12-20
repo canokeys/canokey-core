@@ -48,14 +48,19 @@ def main():
         interfaces = tuple(feature for feature, on in zip(
             ("usb-webusb", "usb-hid", "usb-keyboard"), enabled) if on)
         check(f"usb/{enabled}", ("static-backend", "usb-device", *interfaces))
-    check("nfcc", ("static-backend", "device-runtime", "nfc", "usb-webusb",
+    check("nfcc", ("static-backend", "device-runtime", "touch", "nfc", "usb-webusb",
                    "usb-hid", "usb-keyboard", *PROFILES["full"]))
+    # Contactless-only product: no USB interface and no PASS keyboard output.
+    check("card", ("static-backend", "device-runtime", "nfc", "admin", "oath",
+                   "openpgp", "piv", "ctap"))
     # Each interface, fixture and runtime feature alone and with representative
-    # applet sets; transports and fixtures carry their own feature gates.
+    # applet sets; transports and fixtures carry their own feature gates. The
+    # device runtime needs a transport, so it is checked with each one.
     for feature in ("usb-ccid", "usb-hid", "usb-keyboard", "usb-webusb", "usb-device",
-                    "nfc", "device-runtime", "storage-fixture", "callback-provider"):
+                    "nfc", "storage-fixture", "callback-provider",
+                    "device-runtime,usb-device", "device-runtime,nfc"):
         for applets in ((), ("ctap",), ("pass",), PROFILES["full"]):
-            check(f"interface/{feature}", ("static-backend", feature, *applets))
+            check(f"interface/{feature}", ("static-backend", *feature.split(","), *applets))
     # crypto-backend compiles each Crypto method under the trait's applet gate.
     for applet in ("pass", "oath", "openpgp", "piv", "ctap"):
         check(f"applet/{applet}", (applet,), "canokey-crypto-backend")

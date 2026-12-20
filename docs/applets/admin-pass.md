@@ -4,15 +4,33 @@
 ADMIN retains wire parsing and grant checks and delegates typed CTAP/NDEF
 administrative operations to their owning services. Reset actions route through
 `flows/factory_reset.rs`; runtime verifies presence and revokes sessions first.
-The flow performs all persistent factory phases with ADMIN PIN recovery last.
 `flows/credential_output.rs` handles both static password and OATH HOTP output.
 
 The default ADMIN PIN is `123456` and has three retries.
 
+## Product capabilities
+
+Two Core features select commands that only some products provide. Without
+them the instructions are absent and return 6D00 after authentication (6982
+before), and the configuration parameters return 6A86.
+
+| Feature | Commands |
+| --- | --- |
+| `pass` | PASS slots (`43`, `44`, `13`), keyboard layout (`45`–`47`), OATH HOTP binding and HMAC challenge-response through PASS slots |
+| `usb` | NFC switch (`14`), LED and WebUSB settings (`40 01`, `40 05`) |
+
+PASS output exists only as USB keyboard typing, so CIU products enable `pass`
+with the keyboard interface. The contactless-only CanoKey Air enables neither
+feature: it has no LED, touch sensor or USB connector, and its NFC interface
+cannot be switched off. Its configuration readback reports LED and WebUSB as 0.
+The `touch` feature selects the five-gesture factory reset policy. Without it,
+reset requires an NFC power-on grant. All products support the ROM handoff
+(`FF FF`). The platform determines whether a resident bootloader is available.
+
 ## Implemented protocol
 
-ADMIN AID is `F0 00 00 00 00`. All implemented commands below use CLA 00. P2 is zero; command bodies are bounded at 64 bytes.
-SELECT and GET RESPONSE belong to the runtime. Reset or applet switch revokes grants; same-ADMIN selection preserves them.
+ADMIN AID is `F0 00 00 00 00`. The commands in this table use CLA and P2
+both set to `0x00`. The runtime handles SELECT and GET RESPONSE.
 
 | INS | P1 | Body | Preconditions and result |
 | --- | --- | --- | --- |
@@ -22,18 +40,13 @@ SELECT and GET RESPONSE belong to the runtime. Reset or applet switch revokes gr
 | 43 | 0 | Empty | ADMIN grant; return two slot descriptions without secrets |
 | 44 | 1 or 2 | `00`, `02 length password enter`, or `03 14 key20` | ADMIN grant; atomically replace slot configuration |
 | 13 | 0 | Empty | ADMIN grant; atomically clear both PASS slots |
-| 50 | 0 | ASCII `RESET` | Locked PIN and strong presence; reset enabled applets and ADMIN PIN |
+| 50 | 0 | ASCII `RESET` | Locked PIN and strong presence; reset compiled applets, user switches and ADMIN PIN |
 
 Verification checks the input length first. It persistently decrements the retry
 counter before comparing the PIN to prevent a power cut from bypassing the
 charge. A match restores the retry limit before granting authorization. The
 prepaid decrement costs one extra Flash write on success. A storage error
 revokes authorization. Wrong PIN returns `63Cx`, with `6983` when blocked.
-READ PASS uses GET RESPONSE when an explicit Le limits the reply. A touch of
-at least 30 ms selects slot 1; a touch of
-at least 500 ms selects slot 2. The output job lives in Rust and handles C HID
-backpressure one character at a time. C owns ASCII-to-HID mapping and press /
-release sequencing, and never retains the whole password or calls C PASS.
 
 ## Records and backend
 
@@ -55,11 +68,9 @@ detect malicious deletion with raw Flash access. Provision fresh storage;
 compatibility with previous C or Rust layouts is not supported.
 The PASS service creates a missing record during installation. A single-slot
 change patches 72 bytes; clearing or unlinking both slots publishes one atomic
-144-byte patch. LittleFS mount failure never formats. The file cache is
+144-byte patch. A failed mount on an initialized device never triggers formatting. The file cache is
 aligned to four bytes because CIU page programming reads words, including
 non-inline file payloads.
-
-Firmware startup and recovery remain the original C implementation.
 
 ## Storage usage response
 
@@ -97,7 +108,7 @@ The command and status contracts follow the published ADMIN protocol and the
 product extensions below.
 [Admin Applet protocol](https://docs.canokeys.org/development/protocols/admin/)
 
-- Unknown/disabled instructions return 6982 without ADMIN authentication and
+- Unknown instructions return 6982 without ADMIN authentication and
   6D00 after authentication, preserving legacy precedence. Implemented protected
   commands retain their command-specific P1/P2 and length validation order.
 - Same-ADMIN SELECT preserves the grant. Unknown AID or invalid SELECT P2 does
@@ -110,13 +121,30 @@ product extensions below.
 - Backend failures map to 6900; semantic validation errors retain their specific
   protocol status. Response storage is sized for two maximum OATH descriptions
   (134 bytes).
-- Factory Reset (50): P1/P2=0, exactly ASCII RESET, locked PIN required. USB is
-  the only enabled transport. Rust prompts five fresh short press/release
-  gestures, each within a two-second blinking window, separated by two seconds.
-  C supplies only raw LED/input/time and CCID keepalive. Failure returns 6982.
-  Factory reset clears enabled applet records and preserves device identity.
-  The flow commits the default ADMIN PIN last so a partial failure remains
-  locked and can be retried after remount.
+- Factory Reset (50): P1/P2=0, exactly ASCII RESET, locked PIN required. On products
+  with `touch` this command requires a wired connection. Rust prompts five fresh short
+  press/release gestures, each within a two-second blinking window, separated
+  by two seconds. C supplies only raw LED/input/time and CCID keepalive.
+  Without `touch`, strong presence consumes the one-time UP of the current NFC
+  power-on, the grant CTAP uses (120 s on the device clock, which pauses
+  during Air Standby). The holder removes the
+  card and presents it again, then sends the reset before any other operation
+  that needs UP. Failure returns 6982.
+  After authorization, Core revokes sessions and atomically publishes record
+  `0x6F`. The nine bytes are the four serial bytes, a validity byte (0 or 1)
+  and the native-endian CKCF CRC of the first five bytes. An unset serial
+  remains writable. A personalized all-zero serial stays write-once.
+  Admission failure returns `6A84` before any reset mutation.
+
+The command and boot both validate the record before resetting all compiled
+applets. Only FIDO and PIV F9 attestation keys and certificates survive along
+with the serial and its validity. Core restores default PIV algorithm IDs,
+F9 label and policies, CTAP SM2 IDs, PASS and all user settings. It rebuilds
+CKCF from defaults with INITIALIZED set, preserves the current loader word
+and verifies the complete page. The default ADMIN PIN and retry limit are
+restored last, before deleting the record. A pending record authorizes
+replay without another gesture and blocks service until removal succeeds.
+Boot handoff and first initialization are separate operations.
 
 ### Deliberate strictness and output policy
 
@@ -135,9 +163,8 @@ output and authentication. Busy requests do not queue secret text.
 
 Normal host validation includes same-AID reselection, missing-Le discovery,
 static output, and the complete locked-PIN -> five-touch -> restored-PIN flow.
-The host supplies raw input timing, not a production presence-bypass command.
-Hardware factory-reset validation requires a separate user-assisted five-touch
-run; do not infer it from the prior single-touch OATH test.
+The host supplies raw input timing. Physical reset validation requires five
+touches on products with a touch pad or a fresh NFC power-on grant on Air.
 
 ## Device configuration and keyboard layout
 
@@ -168,15 +195,39 @@ need no authorization and accept no data. Responses truncate to Le and do not
 create pending GET RESPONSE data. The board supplies only raw metadata and chip
 bytes; Rust validates command shape and bounds the response.
 
-Authenticated vendor command `FF FF <mode>` requires the exact 15-byte literal
-`D3549Fa2dcb$23n`. Mode 0 writes the board's loader handoff word while preserving
-all remaining configuration bytes, including corrupt metadata. Mode 1 rebuilds
-an erased configuration page containing only that handoff word. Neither mode
-resets the device. Other parameters or payloads return 6A86; missing recovery
-capability and storage failures return 6900. The explicit mode-1 operation loses
-serial, keyboard and other configuration metadata, matching the CIU vendor
-command. Unit tests cover raw-page preservation, erase semantics and I/O errors;
-host APDU tests cover authentication and parameter rejection.
+### Boot handoff
+
+Authenticated vendor command `FF FF <P2>` requires the exact 15-byte literal
+`D3549Fa2dcb$23n` and hands the next start to a loader. P2 is a bit set:
+
+| P2 | Target | Configuration page |
+| --- | --- | --- |
+| `00` | Mask-ROM USB loader at the next power-on | Loader word set; other bytes kept, including corrupt metadata |
+| `01` | Mask-ROM USB loader at the next power-on | Erased except the loader word |
+| `04` | Resident bootloader after this response | Kept |
+| `05` | Resident bootloader after this response | Erased after download mode is confirmed |
+
+Bit 0 clears the configuration page; the next application start formats
+storage and loses serial, keyboard and other metadata. Bit 2 selects the
+resident bootloader (CKBL on CanoKey Air) instead of the ROM loader. Bit 1
+stays reserved: development firmware used `02` to lock a card permanently.
+Other P2 values and payloads return 6A86.
+
+The ROM handoffs work on every product and do not reset; a contactless-only
+card needs a USB fixture for the ROM loader. A resident-bootloader handoff
+commits its boot mode before the reply, then resets after the final response
+or link loss. Products without a resident bootloader return 6A86, and a
+permanent application returns 6985 before touching the configuration. Missing
+recovery capability and storage failures return 6900. A failed mode write
+leaves configuration untouched. If the subsequent configuration erase fails,
+download mode is already committed. After either write failure the device
+still resets after the response or link loss. Neither `04` nor `05` erases
+the filesystem. Use CKBL ERASE to wipe old data before reprovisioning.
+
+Unit tests cover the P2 bits, raw-page preservation, write failures and
+permanent mode. Host APDU tests cover authentication and parameter rejection.
+
+### Keyboard eject
 
 The legacy special APDU `FF EE FF EE` queues keyboard consumer-control Eject
 when PASS is enabled, regardless of the selected applet. It requires no ADMIN

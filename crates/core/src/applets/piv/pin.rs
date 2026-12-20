@@ -96,7 +96,6 @@ impl Pins {
         puk_limit: u8,
         p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Sw> {
-        self.reset();
         self.state = State::fresh();
         self.state.pin_limit = pin_limit;
         self.state.puk_limit = puk_limit;
@@ -113,27 +112,18 @@ impl Pins {
         self.available = false;
         self.state.pin_ok = false;
         let mut bytes = [0; STATE_LEN];
-        let result = crate::mechanisms::storage::load_or_else(
-            p,
-            Record::PivState,
-            &mut bytes,
-            |bytes, n| {
-                if n == STATE_LEN {
-                    State::decode(bytes).ok_or(Sw::UNABLE_TO_PROCESS)
-                } else {
-                    Err(Sw::UNABLE_TO_PROCESS)
-                }
-            },
-            |_, p| {
-                self.state = State::fresh();
-                self.save(p).map(|()| State::fresh())
-            },
-            |_| Sw::UNABLE_TO_PROCESS,
-        );
+        let result = match p.storage.load(Record::PivState, &mut bytes) {
+            Ok(STATE_LEN) => State::decode(&bytes)
+                .ok_or(Sw::UNABLE_TO_PROCESS)
+                .map(|state| {
+                    self.state = state;
+                    self.available = true;
+                }),
+            Err(crate::platform_api::StorageError::Missing) => self.defaults(RETRIES, RETRIES, p),
+            _ => Err(Sw::UNABLE_TO_PROCESS),
+        };
         p.memory.wipe(&mut bytes);
-        self.state = result?;
-        self.available = true;
-        Ok(())
+        result
     }
     pub(super) fn save(
         &mut self,

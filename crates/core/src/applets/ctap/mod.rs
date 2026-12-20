@@ -346,7 +346,7 @@ impl Session {
         self.pending_registration.abort(p.storage);
         self.abort_blob(p);
         self.reset(p.memory);
-        // Provisioned attestation material and SM2 identifiers survive reset.
+        // CTAP-only reset retains attestation material and SM2 identifiers.
         for record in [
             crate::platform_api::Record::CtapMaster,
             crate::platform_api::Record::CtapCounter,

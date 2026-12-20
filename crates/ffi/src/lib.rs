@@ -5,7 +5,12 @@
 extern crate std;
 #[cfg(all(
     test,
-    any(feature = "usb-ccid", feature = "usb-hid", feature = "usb-keyboard")
+    any(
+        feature = "nfc",
+        feature = "usb-ccid",
+        feature = "usb-hid",
+        feature = "usb-keyboard"
+    )
 ))]
 // Each user has its own narrower feature gate; some profiles have none.
 #[allow(dead_code)]
@@ -42,12 +47,17 @@ macro_rules! lazy_state {
 }
 #[cfg(any(
     feature = "callback-provider",
-    all(test, any(feature = "usb-ccid", feature = "usb-hid"))
+    all(test, any(feature = "nfc", feature = "usb-ccid", feature = "usb-hid"))
 ))]
 mod callback_provider;
 pub mod entry;
 #[cfg(feature = "callback-provider")]
 pub use callback_provider::CallbackProvider;
+#[cfg(all(
+    feature = "device-runtime",
+    not(any(feature = "usb-device", feature = "nfc"))
+))]
+compile_error!("device-runtime needs the usb-device or nfc transport");
 mod runtime;
 mod sys;
 mod transport;

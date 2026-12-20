@@ -116,6 +116,10 @@ fn storage_status(
 
 #[cfg(feature = "device-runtime")]
 impl crate::entry::FirmwareProvider for CallbackProvider {
+    // The NFC-only runtime fixture models a card installed through its loader.
+    #[cfg(all(test, feature = "nfc", not(feature = "usb-device")))]
+    const NFC_EEPROM_PROVISIONED_BY_BOOTLOADER: bool = true;
+
     unsafe fn storage_mount() -> Result<(), canokey_platform_api::StorageError> {
         #[cfg(all(feature = "storage", not(test)))]
         // SAFETY: The device adapter is used by the serialized board loop with its callbacks installed.

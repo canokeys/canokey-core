@@ -3,9 +3,11 @@
 
 `crates/ffi/src/runtime/device.rs` owns product boot, mode selection, first-boot format permission,
 mount/install ordering, self-check sequencing, fault indication, main-loop
-transport dispatch and contactless field-loss reset. A readable configuration
-with INITIALIZED clear permits formatting; mounted production storage is never
-reformatted merely because mounting fails. The platform exposes raw GPIO,
+transport dispatch and contactless field-loss reset. Boot probes storage before
+formatting. A valid ADMIN reset record recovers an erased or torn configuration.
+Formatting requires a readable, uninitialized configuration and either a mounted
+volume without a reset record or an explicitly unformatted device. Other mount
+failures stop boot. The platform exposes raw GPIO,
 clock, reset, self-check, timer and USB/NFC controller actions.
 
 Live ADMIN configuration changes publish LED and WebUSB landing settings to

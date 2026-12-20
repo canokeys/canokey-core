@@ -293,10 +293,8 @@ impl Link {
 /// WTX consumes the reader's turn until its matching echo arrives. Timer/field
 /// events may cancel execution but cannot reset Core from IRQ context.
 pub struct Execution {
-    running: bool,
     live: bool,
     waiting: bool,
-    last: u32,
 }
 impl Default for Execution {
     fn default() -> Self {
@@ -306,32 +304,22 @@ impl Default for Execution {
 impl Execution {
     pub const fn new() -> Self {
         Self {
-            running: false,
             live: false,
             waiting: false,
-            last: 0,
         }
     }
-    pub fn begin(&mut self, now: u32) {
-        self.running = true;
+    pub fn begin(&mut self) {
         self.live = true;
         self.waiting = false;
-        self.last = now;
     }
     pub fn cancel(&mut self) {
         self.live = false;
     }
     pub fn live(&self) -> bool {
-        self.running && self.live
+        self.live
     }
-    pub fn due(&self, now: u32) -> bool {
-        self.live()
-            && !self.waiting
-            && now.wrapping_sub(self.last) >= u32::from(nfc::WTX_INTERVAL_MS)
-    }
-    pub fn sent(&mut self, now: u32) {
+    pub fn sent(&mut self) {
         self.waiting = true;
-        self.last = now;
     }
     pub fn echo(&mut self, multiplier: u8) -> bool {
         if !self.live() || !self.waiting || multiplier != 1 {
@@ -350,7 +338,7 @@ impl Execution {
         if live && self.waiting {
             return None;
         }
-        self.running = false;
+        self.live = false;
         Some(live)
     }
 }

@@ -284,7 +284,6 @@ impl Storage for Records {
         self.stage.fill(0);
         self.stage.clear();
     }
-    #[cfg(any(feature = "piv", feature = "ctap"))]
     fn remove(&mut self, record: Record) -> Result<(), StorageError> {
         self.write_fault(record)?;
         self.discard(record);

@@ -69,7 +69,7 @@ these are host compatibility identifiers, not device release metadata.
   counter, `6d`/`6e` are the NDEF capability container and message). Legacy C
   record names do not identify the new layout.
 
-The `CKRHOST2` image uses big-endian record lengths and bounded records; writes
+The `CKRHOST3` image uses big-endian record lengths and bounded records; writes
 sync a private temporary file, atomically rename it and sync the parent directory.
 Any uncertain host I/O commit disables storage until reopen. Staged objects are
 not published until commit. This is host persistence/error-path coverage, **not**

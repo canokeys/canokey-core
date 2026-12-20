@@ -171,7 +171,18 @@ fn selected_applets_keep_their_command_limits() {
                     Err(Sw::CLA_NOT_SUPPORTED)
                 },
             ),
-            (0x10, 0x45, 0, 0, Ok(256)),
+            // Only PASS products accept the chained keyboard map.
+            (
+                0x10,
+                0x45,
+                0,
+                0,
+                if cfg!(feature = "pass") {
+                    Ok(256)
+                } else {
+                    Err(Sw::CLA_NOT_SUPPORTED)
+                },
+            ),
             (0x10, 0x20, 0, 0, Err(Sw::CLA_NOT_SUPPORTED)),
         ],
     );

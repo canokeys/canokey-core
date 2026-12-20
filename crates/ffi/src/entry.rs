@@ -27,7 +27,7 @@ pub mod keyboard {
 }
 #[cfg(feature = "nfc")]
 pub mod nfc {
-    #[cfg(feature = "ctap")]
+    #[cfg(feature = "nfc-presence")]
     pub use crate::transport::nfc::take_up;
     pub use crate::transport::nfc::{init, is_nfc as mode, nfc_handler as interrupt, poll};
 }
@@ -90,6 +90,9 @@ pub trait Provider {
     /// A board may lower its clock here if its NFC IRQ restores it before chip I/O.
     #[cfg(feature = "nfc")]
     fn nfc_idle() {}
+    /// Foreground notification after the last response frame or link loss.
+    #[cfg(feature = "nfc")]
+    fn nfc_response_complete() {}
     fn with_platform<T>(run: impl FnOnce(&mut Platform<'_, Self::Backends>) -> T) -> T;
 }
 
@@ -99,9 +102,13 @@ pub trait FirmwareProvider: Provider {
     /// Sample the mode pin once and keep the selected transport until reset.
     const NFC_MODE_AT_BOOT: bool = false;
 
+    /// The bootloader provisions the NFC EEPROM before application installation.
+    const NFC_EEPROM_PROVISIONED_BY_BOOTLOADER: bool = false;
+
     ///
     /// # Safety
     /// Call before application service starts and with exclusive access to the installed storage.
+    /// Return Missing only for an unformatted volume, never on an I/O error.
     unsafe fn storage_mount() -> Result<(), canokey_platform_api::StorageError>;
     ///
     /// # Safety

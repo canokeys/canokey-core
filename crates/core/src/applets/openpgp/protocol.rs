@@ -61,9 +61,9 @@ impl OpenPgp {
         p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Sw> {
         self.terminated = None;
-        repo::install(p)?;
-        self.is_terminated(p)?;
-        Ok(())
+        // Installation validates the complete state including TERMINATED.
+        // Selection loads the live value into the session cache.
+        repo::install(p).map_err(Into::into)
     }
     pub fn reset(
         &mut self,

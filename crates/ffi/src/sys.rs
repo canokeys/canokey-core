@@ -14,7 +14,12 @@ pub(crate) use crate::transport::usb::tests::{
 unsafe extern "C" {
     #[cfg(all(feature = "device-runtime", not(test)))]
     pub(crate) fn ck_board_prepare();
-    #[cfg(all(feature = "device-runtime", feature = "nfc", not(test)))]
+    #[cfg(all(
+        feature = "device-runtime",
+        feature = "nfc",
+        feature = "usb-device",
+        not(test)
+    ))]
     pub(crate) fn ck_board_mode_pin() -> u8;
     #[cfg(all(feature = "device-runtime", feature = "nfc", not(test)))]
     pub(crate) fn ck_board_nfc_prepare();
@@ -22,11 +27,16 @@ unsafe extern "C" {
     pub(crate) fn ck_board_clock(mode: u8);
     #[cfg(all(feature = "device-runtime", feature = "nfc", not(test)))]
     pub(crate) fn ck_board_nfc_irq_enable();
-    #[cfg(all(feature = "device-runtime", not(test)))]
+    #[cfg(all(feature = "device-runtime", feature = "usb-device", not(test)))]
     pub(crate) fn ck_board_usb_ready() -> u8;
-    #[cfg(all(feature = "device-runtime", not(test)))]
+    #[cfg(all(feature = "device-runtime", feature = "usb-device", not(test)))]
     pub(crate) fn ck_board_crypto_check(which: u8) -> u32;
-    #[cfg(all(feature = "device-runtime", feature = "nfc", not(test)))]
+    #[cfg(all(
+        feature = "device-runtime",
+        feature = "nfc",
+        feature = "usb-device",
+        not(test)
+    ))]
     pub(crate) fn ck_board_reset() -> !;
     #[cfg(all(feature = "device-runtime", not(test)))]
     pub(crate) fn ck_board_stack_paint();
@@ -89,21 +99,11 @@ unsafe extern "C" {
     pub(crate) fn ck_usb_dcd_write(ep: u8, bytes: *const u8, length: u16) -> u8;
     #[cfg(all(feature = "usb-device", not(test)))]
     pub(crate) fn ck_usb_dcd_ready(ready: u8);
-    #[cfg(any(
-        feature = "usb-ccid",
-        feature = "usb-hid",
-        feature = "usb-keyboard",
-        feature = "device-runtime"
-    ))]
+    #[cfg(any(feature = "usb-ccid", feature = "usb-hid", feature = "usb-keyboard"))]
     #[cfg_attr(test, allow(dead_code))]
     #[cfg(not(all(test, feature = "usb-device")))]
     pub(crate) fn ck_usb_dcd_lock() -> u32;
-    #[cfg(any(
-        feature = "usb-ccid",
-        feature = "usb-hid",
-        feature = "usb-keyboard",
-        feature = "device-runtime"
-    ))]
+    #[cfg(any(feature = "usb-ccid", feature = "usb-hid", feature = "usb-keyboard"))]
     #[cfg_attr(test, allow(dead_code))]
     #[cfg(not(all(test, feature = "usb-device")))]
     pub(crate) fn ck_usb_dcd_unlock(mask: u32);
@@ -124,7 +124,7 @@ unsafe extern "C" {
     feature = "ctap",
     any(
         feature = "callback-provider",
-        all(test, any(feature = "usb-ccid", feature = "usb-hid"))
+        all(test, any(feature = "nfc", feature = "usb-ccid", feature = "usb-hid"))
     )
 ))]
 unsafe extern "C" {

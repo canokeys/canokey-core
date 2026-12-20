@@ -239,9 +239,8 @@ int32_t ck_platform_resize(uint8_t id, uint32_t length) {
   sizes[id] = (int32_t)length;
   return 0;
 }
-#endif
 
-/* Raw configuration-page backend; Rust owns metadata, flags and CRC policy. */
+/* The LittleFS fixture models this page alongside its volume for power cuts. */
 static uint8_t config_page[512];
 static int config_page_ready;
 int platform_config_page_read(size_t offset, void *out, size_t length) {
@@ -259,3 +258,4 @@ int platform_config_page_write(const void *page, size_t length) {
   memcpy(config_page, page, length);
   return 0;
 }
+#endif

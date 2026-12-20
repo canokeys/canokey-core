@@ -49,23 +49,26 @@ SELECT_FIDO = bytes.fromhex('00a4040008a0000006472f0001')
 # BN1, FIDO CBOR GetInfo, Le1, followed by chip-checked CRC bytes.
 GET_INFO_LE1 = 'NFC 03801000000104010000'
 WTX = 'f201'
+WTX_INTERVAL_MS = 120
 FIRST_RESPONSE = '030061ff'  # BN1, CTAP success, more ISO response bytes.
 
 
 def cases():
-    for elapsed, count in [(150, 1), (151, 1), (300, 1), (150, 2), (150, 4)]:
+    # SysTick may advance less than the hardware interval on either callback.
+    early = WTX_INTERVAL_MS - 1
+    for elapsed, count in [(early, 1), (early, 2), (WTX_INTERVAL_MS, 1), (WTX_INTERVAL_MS, 4)]:
         yield dict(name=f'echo-{elapsed}ms-{count}-reads', mode='ARM', elapsed=elapsed,
                    count=count, reply='f2010000', completes=True)
-    yield dict(name='echo-tick-wrap', mode='ARM', elapsed=150, count=1,
+    yield dict(name='echo-tick-wrap', mode='ARM', elapsed=WTX_INTERVAL_MS, count=1,
                reply='f2010000', wrap=True, completes=True)
     for name, reply in [('ack', 'a30000'), ('nak', 'b30000'), ('invalid', 'ff0000'),
                         ('deselect', 'c20000'), ('wtx', 'f2010000')]:
-        yield dict(name=f'before-wtx-{name}', mode='BEFORE', elapsed=150, count=1,
+        yield dict(name=f'before-wtx-{name}', mode='BEFORE', elapsed=WTX_INTERVAL_MS, count=1,
                    reply=reply, completes=True)
     # Wrong or unexpected frames after a WTX request cancel the response.
     for name, reply in [('wrong-echo', 'f2020000'), ('ack', 'a30000'),
                         ('nak', 'b30000'), ('deselect', 'c20000')]:
-        yield dict(name=f'after-wtx-{name}', mode='ARM', elapsed=150, count=1,
+        yield dict(name=f'after-wtx-{name}', mode='ARM', elapsed=WTX_INTERVAL_MS, count=1,
                    reply=reply, completes=False)
 
 

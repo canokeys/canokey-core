@@ -43,8 +43,8 @@ pub const PCB_NAK_NEXT: u8 = PCB_NAK | PCB_NUMBER;
 pub const PCB_DESELECT: u8 = 0xc2;
 pub const PCB_WTX: u8 = 0xf2;
 pub const WTX_MULTIPLIER_MAX: u8 = 59;
-// Host/controller policy: both the progress scheduler and due check use ms.
-pub const WTX_INTERVAL_MS: u16 = 150;
+// FWI 9 gives 154.7 ms. Leave time for dispatch, masked IRQs and FIFO writes.
+pub const WTX_INTERVAL_MS: u16 = 120;
 // FM11NT register ABI. MAIN/FIFO/AUX IRQ form a contiguous read-to-clear triplet.
 pub const FM_REG_MAIN_IRQ: u16 = 0xfff7;
 pub const FM_IRQ_BYTES: usize = 3;

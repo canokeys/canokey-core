@@ -33,12 +33,9 @@ pub fn verify(
     }
     PIN.verify(pin, MIN_LENGTH, p)
 }
-/// Registry calls only after locked-PIN and strong-presence checks, with PIN last.
+/// Last credential restored before deleting the temporary reset record.
 pub fn factory_reset(
     p: &mut Platform<'_, impl crate::platform_api::Backends>,
 ) -> Result<(), Error> {
-    let result = crate::runtime::config::reset_admin(p.storage);
-    crate::runtime::config::notify(p);
-    result.map_err(|_| Error::Persistence)?;
     PIN.create(DEFAULT_PIN, RETRIES, p)
 }

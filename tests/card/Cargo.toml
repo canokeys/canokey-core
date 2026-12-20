@@ -34,7 +34,8 @@ name = "usb-sessions-rust"
 path = "src/bin/usb_sessions.rs"
 required-features = ["transport-usb"]
 [dependencies]
-canokey-core = { path = "../../crates/core" }
+# The host card models a wired product. Core unit tests cover contactless-only ADMIN.
+canokey-core = { path = "../../crates/core", features = ["usb", "touch"] }
 canokey-protocol = { path = "../../crates/protocol" }
 canokey-platform-api = { path = "../../crates/platform-api", default-features = false }
 canokey-crypto-backend = { path = "../../crates/crypto-backend" }

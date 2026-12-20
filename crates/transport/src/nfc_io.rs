@@ -310,13 +310,13 @@ impl<'a, P: Polling, const FSC: usize> Io<'a, P, FSC> {
     }
     /// Start only after the initial pending reply has been transmitted. A
     /// reader poll queued before the IRQ lock is processed exactly once here.
-    pub fn begin_polling(&mut self, now: u32, number: u8, chip: &mut impl Chip) {
+    pub fn begin_polling(&mut self, number: u8, chip: &mut impl Chip) {
         if !self.polling.begin(number) {
             self.fault();
             return;
         }
         self.computing = true;
-        self.execution.begin(now);
+        self.execution.begin();
         if self.turn && self.length != 0 {
             let length = usize::from(self.length);
             let packet = wire::decode(&self.frame.as_deref().unwrap()[..length])
@@ -468,20 +468,24 @@ impl<'a, P: Polling, const FSC: usize> Io<'a, P, FSC> {
         self.tx = Tx::Idle;
         true
     }
-    pub fn begin_execution(&mut self, now: u32) -> bool {
+    pub fn begin_execution(&mut self) -> bool {
         if !self.turn || self.length != 0 || self.frame.is_none() || self.recovery.drain_only() {
             return false;
         }
         self.computing = true;
-        self.execution.begin(now);
+        self.execution.begin();
         true
     }
-    pub fn tick(&mut self, now: u32, chip: &mut impl Chip) {
-        if !self.polling.active() && self.computing && self.turn && self.execution.due(now) {
-            let packet = Packet::waiting(1).unwrap();
-            if self.send(&packet, chip) {
-                self.execution.sent(now);
-            }
+    /// Called only when the armed WTX timer expires. The system tick may
+    /// lag the timer during Flash writes and must not veto this deadline.
+    pub fn wtx_timeout(&mut self, chip: &mut impl Chip) {
+        if !self.polling.active()
+            && self.computing
+            && self.turn
+            && self.execution.can_reply()
+            && self.send(&Packet::waiting(1).unwrap(), chip)
+        {
+            self.execution.sent();
         }
     }
     /// Called after Core returns. A pending WTX echo may still own the RF turn;

@@ -11,11 +11,14 @@ enum Mutation {
     Patch(Record),
     Remove(Record),
     Resize(Record),
+    Config,
 }
 #[derive(Default)]
 struct Store {
     mutations: Vec<Mutation>,
     fail_at: Option<usize>,
+    identity: Vec<u8>,
+    page: Option<[u8; 512]>,
 }
 impl Store {
     fn mutate(&mut self, operation: Mutation) -> Result<(), StorageError> {
@@ -28,10 +31,29 @@ impl Store {
     }
 }
 impl Storage for Store {
-    fn load(&mut self, _: Record, _: &mut [u8]) -> Result<usize, StorageError> {
+    fn size(&mut self, _: Record) -> Result<u32, StorageError> {
         Err(StorageError::Missing)
     }
-    fn replace(&mut self, record: Record, _: &[u8]) -> Result<(), StorageError> {
+    fn load(&mut self, record: Record, out: &mut [u8]) -> Result<usize, StorageError> {
+        if record == Record::FactoryReset && !self.identity.is_empty() {
+            out.copy_from_slice(&self.identity);
+            return Ok(out.len());
+        }
+        Err(StorageError::Missing)
+    }
+    fn config_read(&mut self, offset: usize, out: &mut [u8]) -> Result<(), StorageError> {
+        out.copy_from_slice(&self.page.unwrap_or([0xff; 512])[offset..offset + out.len()]);
+        Ok(())
+    }
+    fn config_write(&mut self, page: &[u8; 512]) -> Result<(), StorageError> {
+        self.mutate(Mutation::Config)?;
+        self.page = Some(*page);
+        Ok(())
+    }
+    fn replace(&mut self, record: Record, data: &[u8]) -> Result<(), StorageError> {
+        if record == Record::FactoryReset {
+            self.identity = data.to_vec();
+        }
         self.mutate(Mutation::Replace(record))
     }
     fn replace_at(&mut self, record: Record, _: u32, _: &[u8]) -> Result<(), StorageError> {
@@ -93,10 +115,12 @@ impl Memory for Wipe {
 fn execute(fail_at: Option<usize>) -> (bool, Vec<Mutation>) {
     let mut storage = Store::default();
     let mut pass = Pass::new();
-    pass.install(&mut storage, &Wipe).unwrap();
-    storage.mutations.clear();
     storage.fail_at = fail_at;
+    if config::begin_reset(&mut storage).is_err() {
+        return (false, storage.mutations);
+    }
     let result = run(
+        config::pending_reset(&mut storage).unwrap().unwrap(),
         Some(&mut pass),
         &mut crate::applets::ctap::Applet::new(),
         &mut SessionWorkspace::new(),
@@ -116,27 +140,25 @@ fn every_failed_mutation_stops_reset_before_later_records_or_pin_recovery() {
     assert!(success);
     assert_eq!(
         complete.first(),
-        Some(&Mutation::Replace(Record::NdefMessage))
+        Some(&Mutation::Replace(Record::FactoryReset))
     );
-    assert_eq!(complete.last(), Some(&Mutation::Replace(Record::AdminPin)));
-    let phase_starts = [
-        Mutation::Replace(Record::NdefMessage),
-        Mutation::Remove(Record::CtapMaster),
-        Mutation::Patch(Record::Pass),
-        Mutation::Replace(Record::OathRecords),
-        Mutation::Replace(Record::PgpState),
-        Mutation::Replace(Record::PivProvision),
-        Mutation::Replace(Record::AdminPin),
-    ]
-    .map(|operation| {
-        complete
-            .iter()
-            .position(|entry| *entry == operation)
-            .unwrap()
-    });
-    assert!(phase_starts.windows(2).all(|pair| pair[0] < pair[1]));
-    assert!(!complete.contains(&Mutation::Remove(Record::CtapAttestationKey)));
-    assert!(!complete.contains(&Mutation::Remove(Record::CtapCertificate)));
+    assert_eq!(
+        &complete[complete.len() - 3..],
+        &[
+            Mutation::Config,
+            Mutation::Replace(Record::AdminPin),
+            Mutation::Remove(Record::FactoryReset),
+        ]
+    );
+    for record in [
+        Record::CtapAttestationKey,
+        Record::CtapCertificate,
+        Record::PivKey24,
+        Record::PivObject24,
+    ] {
+        assert!(!complete.contains(&Mutation::Remove(record)));
+        assert!(!complete.contains(&Mutation::Replace(record)));
+    }
     for index in 0..complete.len() {
         let (success, mutations) = execute(Some(index));
         assert!(!success, "failure at mutation {index} was ignored");
@@ -145,7 +167,7 @@ fn every_failed_mutation_stops_reset_before_later_records_or_pin_recovery() {
             complete[..=index],
             "reset continued after mutation {index}"
         );
-        if index + 1 < complete.len() {
+        if index + 2 < complete.len() {
             assert!(!mutations.contains(&Mutation::Replace(Record::AdminPin)));
         }
     }

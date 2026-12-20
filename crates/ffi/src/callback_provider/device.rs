@@ -165,7 +165,7 @@ impl<R: DeviceRuntime> Device for DeviceBackend<R> {
             false
         }
     }
-    #[cfg(all(feature = "nfc", feature = "ctap"))]
+    #[cfg(all(feature = "nfc", feature = "nfc-presence"))]
     fn take_nfc_up(&mut self) -> bool {
         // SAFETY: The native device adapter runs on the serialized main loop.
         unsafe { crate::transport::nfc::take_up() }

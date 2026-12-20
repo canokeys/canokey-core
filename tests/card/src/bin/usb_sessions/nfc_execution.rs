@@ -48,7 +48,7 @@ pub(super) fn control(line: &str) -> bool {
         assert_eq!(fields.len(), 4);
         assert!(matches!(fields[0], "ARM" | "BEFORE"));
         let elapsed: u32 = fields[1].parse().unwrap();
-        assert!(elapsed >= u32::from(wire::WTX_INTERVAL_MS));
+        // The one-shot expires independently of the simulated system tick.
         let count: usize = fields[2].parse().unwrap();
         assert!((1..=4).contains(&count));
         let reply: Vec<_> = (0..fields[3].len())

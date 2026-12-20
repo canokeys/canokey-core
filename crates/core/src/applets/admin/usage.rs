@@ -54,16 +54,17 @@ pub fn read(
             .copy_from_slice(&[(used / BYTES_PER_KIB) as u8, (total / BYTES_PER_KIB) as u8]);
         return Ok(SUMMARY_BYTES);
     }
-    // One record scan; ADMIN runs no crypto, so the 444-byte table stays far
+    // One record scan; ADMIN runs no crypto, so the record table stays far
     // from the crypto call-path stack budget.
-    let mut records = [0u32; Record::COUNT];
+    // The final record is the transient reset identity, outside applet usage.
+    let mut records = [0u32; Record::FactoryReset.id() as usize];
     storage
         .record_sizes(0, &mut records)
         .map_err(|_| Sw::UNABLE_TO_PROCESS)?;
     let mut absent = [false; APPLET_COUNT];
     let mut sizes = [0u32; APPLET_COUNT];
-    for id in 0..Record::COUNT {
-        let (slot, size) = (applet_id(id as u8) - 1, records[id]);
+    for (id, &size) in records.iter().enumerate() {
+        let slot = applet_id(id as u8) - 1;
         if size == canokey_platform_api::RECORD_ABSENT {
             absent[slot] = true;
         } else {

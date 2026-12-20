@@ -136,6 +136,15 @@ fn authenticate(f: &mut Fixture) {
 }
 
 #[cfg(all(feature = "admin", feature = "pass"))]
+fn factory_reset(f: &mut Fixture, expected: Sw) {
+    const INS_FACTORY_RESET: u8 = 0x50;
+    for status in [Sw::retries(2), Sw::retries(1), Sw::AUTHENTICATION_BLOCKED] {
+        f.command(INS_VERIFY, 0, 0, b"000000", None, status);
+    }
+    f.command(INS_FACTORY_RESET, 0, 0, b"RESET", None, expected);
+}
+
+#[cfg(all(feature = "admin", feature = "pass"))]
 fn pass_lifecycle() {
     let mut f = Fixture::new();
     f.select(ADMIN_AID, Sw::SUCCESS);
@@ -229,24 +238,71 @@ fn pass_lifecycle() {
         None,
         Sw::SUCCESS,
     );
-    for remaining in [2, 1, 0] {
-        f.command(
-            INS_VERIFY,
-            0,
-            0,
-            b"000000",
-            None,
-            if remaining == 0 {
-                Sw::AUTHENTICATION_BLOCKED
-            } else {
-                Sw::retries(remaining)
-            },
-        );
-    }
-    const FACTORY_RESET: u8 = 0x50;
-    f.command(FACTORY_RESET, 0, 0, b"RESET", None, Sw::SUCCESS);
+    factory_reset(&mut f, Sw::SUCCESS);
     authenticate(&mut f);
     assert_eq!(f.card.touch(0, &mut f.buffer), Some(0));
+}
+
+#[cfg(all(feature = "admin", feature = "pass", feature = "piv"))]
+fn interrupted_factory_reset() {
+    use canokey_core::runtime::config;
+    use canokey_platform_api::{Record, Storage, StorageError};
+    let mut f = Fixture::new();
+    let disk = &mut f.card.records;
+    const LOADER: u32 = 0xb639_a527;
+    config::recovery(disk, LOADER, true).unwrap();
+    config::write_serial(disk, &[1, 2, 3, 4]).unwrap();
+    config::update(disk, config::INITIALIZED, config::INITIALIZED).unwrap();
+    let mut expected = [0; 512];
+    disk.config_read(0, &mut expected).unwrap();
+    config::write_keymap(disk, 17, Some(&[1; config::KEYMAP_BYTES])).unwrap();
+    config::update(disk, config::DEFAULT_FLAGS, 0).unwrap();
+    let mut before = [0; 512];
+    disk.config_read(0, &mut before).unwrap();
+    f.select(ADMIN_AID, Sw::SUCCESS);
+    f.card.records.fail_write = Some(Record::PivManagement);
+    factory_reset(&mut f, Sw::UNABLE_TO_PROCESS);
+    f.command(INS_VERIFY, 0, 0, b"123456", None, Sw::UNABLE_TO_PROCESS);
+    f.reset();
+    f.select(PIV_AID, Sw::UNABLE_TO_PROCESS);
+    assert_eq!(f.card.touch(0, &mut f.buffer), Some(0));
+    // A torn page cannot authorize a reset. Only a valid identity record can.
+    let mut torn = before;
+    torn[128..].fill(0xff);
+    f.card.records.config_write(&torn).unwrap();
+    f.card.records.corrupt(Record::FactoryReset, 0, 1);
+    assert!(config::pending_reset(&mut f.card.records).is_err());
+    f.card.records.fail_write = None;
+    assert!(!f.card.install());
+    assert_eq!(f.card.records.size(Record::FactoryReset), Ok(9));
+    f.card.records.corrupt(Record::FactoryReset, 0, 1);
+    assert!(
+        config::pending_reset(&mut f.card.records)
+            .unwrap()
+            .is_some()
+    );
+    // Lose power before deleting the record, then simulate a fully erased page.
+    for fail in [Some(Record::AdminPin), Some(Record::FactoryReset), None] {
+        f.card.records.fail_write = fail;
+        let records = f.card.records;
+        // SAFETY: only the replacement card accesses the native backend.
+        f.card = unsafe { Card::new() };
+        f.card.records = records;
+        assert_eq!(f.card.install(), fail.is_none());
+        let mut restored = [0; 512];
+        f.card.records.config_read(0, &mut restored).unwrap();
+        assert_eq!(restored, expected);
+        if fail == Some(Record::FactoryReset) {
+            f.card.records.config_write(&[0xff; 512]).unwrap();
+            expected[..4].fill(0xff);
+        }
+    }
+    f.select(ADMIN_AID, Sw::SUCCESS);
+    authenticate(&mut f);
+    let disk = &mut f.card.records;
+    assert_eq!(disk.size(Record::FactoryReset), Err(StorageError::Missing));
+    assert_eq!(config::serial(disk), [1, 2, 3, 4]);
+    assert_eq!(config::keyboard_usage(disk, b'A'), Some((2, 4)));
 }
 
 #[cfg(feature = "admin")]
@@ -384,7 +440,7 @@ fn admin_policy() {
     f.command(SERIAL_READ, 2, 0, &[], Some(4), Sw::WRONG_P1P2);
 }
 
-#[cfg(feature = "admin")]
+#[cfg(all(feature = "admin", feature = "pass"))]
 fn keymap() {
     let mut f = Fixture::new();
     f.select(ADMIN_AID, Sw::SUCCESS);
@@ -731,9 +787,12 @@ fn main() {
     );
     #[cfg(all(feature = "admin", feature = "pass"))]
     pass_lifecycle();
+    #[cfg(all(feature = "admin", feature = "pass", feature = "piv"))]
+    interrupted_factory_reset();
     #[cfg(feature = "admin")]
     {
         admin_policy();
+        #[cfg(feature = "pass")]
         keymap();
         selection();
     }

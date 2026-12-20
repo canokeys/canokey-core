@@ -24,18 +24,8 @@ impl Pass {
         self.available = false;
         memory.wipe(&mut self.slots);
         match storage.load(Record::Pass, &mut self.slots) {
-            Err(StorageError::Missing) => {
-                self.clear_slots()?;
-                // Materialize the empty layout so a first boot has the same
-                // durable PASS record contract as a configured card.
-                self.persist(storage, memory, None)?;
-            }
-            Ok(n) => {
-                if super::codec::validate(&self.slots, n).is_err() {
-                    memory.wipe(&mut self.slots);
-                    return Err(Error::Persistence);
-                }
-            }
+            Err(StorageError::Missing) => return self.restore_defaults(storage, memory),
+            Ok(n) if super::codec::validate(&self.slots, n).is_ok() => {}
             _ => {
                 memory.wipe(&mut self.slots);
                 return Err(Error::Persistence);
@@ -44,13 +34,15 @@ impl Pass {
         self.available = true;
         Ok(())
     }
-    fn clear_slots(&mut self) -> Result<(), Error> {
-        for i in 0..super::codec::SLOT_COUNT {
-            Layout.encode_cleared(
-                Layout.record_mut(&mut self.slots, SlotIndex::new(i as u8)?)?,
-                Slot::Off,
-            )?;
-        }
+    // Also used on reset recovery before any old PASS slots are loaded.
+    pub(crate) fn restore_defaults(
+        &mut self,
+        storage: &mut (impl Storage + ?Sized),
+        memory: &(impl Memory + ?Sized),
+    ) -> Result<(), Error> {
+        super::codec::clear(&mut self.slots, memory);
+        self.persist(storage, memory, None)?;
+        self.available = true;
         Ok(())
     }
     fn persist(
@@ -103,8 +95,7 @@ impl Pass {
         if !self.available {
             return Err(Error::Persistence);
         }
-        memory.wipe(&mut self.slots);
-        self.clear_slots()?;
+        super::codec::clear(&mut self.slots, memory);
         self.persist(storage, memory, Some(0..FILE_SIZE))
     }
     pub fn records(&self) -> Result<&[u8], Error> {

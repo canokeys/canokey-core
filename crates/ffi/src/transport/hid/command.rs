@@ -37,12 +37,8 @@ static mut PKE_LEASE: PkeLease = PkeLease::new();
 impl<P: Provider> Scratch for RequestScratch<P> {
     type Limits = canokey_core::config::CanoKeyLimits;
     fn webauthn_enabled(&mut self) -> bool {
-        P::with_platform(|p| {
-            canokey_core::runtime::config::enabled(
-                p.storage,
-                canokey_core::runtime::config::WEBAUTHN,
-            )
-        })
+        // SAFETY: The serialized HID main loop owns Core during admission.
+        unsafe { engine::with_core::<P, _>(|core, p| core.router().webauthn_enabled(p.storage)) }
     }
     fn capacity(&self) -> usize {
         pke::capacity::<P>()

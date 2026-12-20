@@ -18,75 +18,125 @@ impl Piv {
         &mut self,
         p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Sw> {
-        self.provision(true, p)
+        Self::provision(&mut self.pins, &mut self.config, RESET_PENDING, p)
+    }
+
+    #[cfg(feature = "admin")]
+    pub(crate) fn admin_reset(
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
+    ) -> Result<(), Sw> {
+        // ADMIN has already closed the selected session. No PIV session is needed.
+        Self::provision(
+            &mut Pins::new(),
+            &mut [0; repo::CONFIG_BYTES],
+            RESET_PENDING,
+            p,
+        )
+    }
+
+    #[cfg(feature = "admin")]
+    pub(crate) fn factory_reset(
+        workspace: &mut SessionWorkspace,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
+    ) -> Result<(), Sw> {
+        // The device reset record already guarantees replay, even if the
+        // previous algorithm mapping or PIV provision marker was damaged.
+        Self::defaults(Some(&mut Pins::new()), true, p)?;
+
+        // The F9 label and policies share a record with the issuer key.
+        // Republish only if needed, using the atomic label-change path.
+        let id = repo::ATTESTATION_KEY;
+        let mut m = [0; repo::META];
+        repo::read_meta(id, p, &mut m)?;
+        let defaults = [policy::PIN_NEVER, policy::TOUCH_NEVER, 0];
+        if m[repo::PIN_POLICY..] != defaults {
+            m[repo::PIN_POLICY..].copy_from_slice(&defaults);
+            repo::save_name(id, &m, &mut workspace.classic_with(p.memory).key.bytes, p)?;
+        }
+        Ok(())
+    }
+
+    // Boot needs only the two persistent fields. Leave the session and
+    // its command/response buffers unconstructed until SELECT.
+    pub(crate) fn initialize(
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
+    ) -> Result<(), Sw> {
+        Self::load_state(&mut Pins::new(), &mut [0; repo::CONFIG_BYTES], p)
     }
 
     pub fn install(
         &mut self,
         p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Sw> {
-        self.pins.install(p)?;
+        Self::load_state(&mut self.pins, &mut self.config, p)
+    }
+
+    fn load_state(
+        pins: &mut Pins,
+        config: &mut [u8; repo::CONFIG_BYTES],
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
+    ) -> Result<(), Sw> {
+        pins.install(p)?;
         let mut status = [0; 1];
-        let provision = match p.storage.load(Record::PivProvision, &mut status) {
-            Ok(1) if status[0] == COMPLETE => None,
-            Ok(1) if status[0] == RESET_PENDING => Some(true),
-            Ok(1) if status[0] == INSTALL_PENDING => Some(false),
+        let state = match p.storage.load(Record::PivProvision, &mut status) {
+            Ok(1) if matches!(status[0], COMPLETE | RESET_PENDING | INSTALL_PENDING) => status[0],
             Err(StorageError::Missing) => {
                 // Missing completion metadata must not erase an established card.
-                for record in [Record::PivConfig, Record::PivManagement]
-                    .iter()
-                    .chain(repo::KEYS.iter())
-                    .chain(repo::OBJECTS.iter())
-                {
-                    if !matches!(p.storage.size(*record), Err(StorageError::Missing)) {
+                // Management, mapping, keys and objects are contiguous.
+                for id in Record::PivManagement.id()..Record::PivProvision.id() {
+                    if !matches!(
+                        p.storage.size(Record::from_id(id).unwrap()),
+                        Err(StorageError::Missing)
+                    ) {
                         return Err(Sw::UNABLE_TO_PROCESS);
                     }
                 }
-                Some(false)
+                INSTALL_PENDING
             }
             _ => return Err(Sw::UNABLE_TO_PROCESS),
         };
-        if let Some(reset_credentials) = provision {
-            // Preserve custom IDs when resuming an interrupted explicit reset.
-            // A corrupt existing mapping must never trigger an implicit reset.
-            match p.storage.load(Record::PivConfig, &mut self.config) {
-                Ok(repo::CONFIG_BYTES) if repo::config_valid(&self.config) => (),
-                Err(StorageError::Missing) => self.config = repo::DEFAULT_CONFIG,
-                _ => return Err(Sw::UNABLE_TO_PROCESS),
-            }
-            self.provision(reset_credentials, p)?;
-        }
-        if p.storage
-            .load(Record::PivConfig, &mut self.config)
-            .map_err(repo::io)?
-            != repo::CONFIG_BYTES
-            || !repo::config_valid(&self.config)
-        {
-            return Err(Sw::UNABLE_TO_PROCESS);
-        }
-        Ok(())
+        Self::provision(pins, config, state, p)
     }
-    pub(super) fn provision(
-        &mut self,
-        reset_credentials: bool,
+
+    fn provision(
+        pins: &mut Pins,
+        config: &mut [u8; repo::CONFIG_BYTES],
+        state: u8,
         p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Sw> {
-        p.storage
-            .replace(
-                Record::PivProvision,
-                &[if reset_credentials {
-                    RESET_PENDING
-                } else {
-                    INSTALL_PENDING
-                }],
-            )
-            .map_err(repo::space)?;
-        for id in repo::KEYS.iter().take(repo::USER_KEY_COUNT) {
-            p.storage.remove(*id).map_err(repo::io)?;
+        // PIV-only resets require and retain the stored mapping.
+        let create_config = match p.storage.load(Record::PivConfig, config) {
+            Ok(repo::CONFIG_BYTES) if repo::config_valid(config) => false,
+            Err(StorageError::Missing) if state == INSTALL_PENDING => true,
+            _ => return Err(Sw::UNABLE_TO_PROCESS),
+        };
+        if state == COMPLETE {
+            return Ok(());
         }
-        for (i, id) in repo::OBJECTS.iter().enumerate() {
-            if i != repo::ATTESTATION_KEY {
-                p.storage.remove(*id).map_err(repo::io)?;
+        p.storage
+            .replace(Record::PivProvision, &[state])
+            .map_err(repo::space)?;
+        if create_config {
+            *config = repo::DEFAULT_CONFIG;
+        }
+        Self::defaults((state == RESET_PENDING).then_some(pins), create_config, p)
+    }
+
+    fn defaults(
+        reset_pins: Option<&mut Pins>,
+        create_config: bool,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
+    ) -> Result<(), Sw> {
+        // Skip F9 and replace CCC and CHUID in place. Removing the default
+        // objects first would require two temporary creations and renames.
+        const F9_KEY: Record = repo::KEYS[repo::ATTESTATION_KEY];
+        const F9_CERT: Record = repo::OBJECTS[repo::ATTESTATION_KEY];
+        const CCC: Record = repo::OBJECTS[repo::CAPABILITY_OBJECT_INDEX];
+        const CHUID: Record = repo::OBJECTS[repo::CHUID_OBJECT_INDEX];
+        for id in Record::PivKey0.id()..Record::PivProvision.id() {
+            let record = Record::from_id(id).unwrap();
+            if !matches!(record, F9_KEY | F9_CERT | CCC | CHUID) {
+                p.storage.remove(record).map_err(repo::io)?;
             }
         }
         let mut m = repo::management_record(policy::TOUCH_NEVER, &repo::DEFAULT_MGMT);
@@ -107,9 +157,7 @@ impl Piv {
         p.crypto
             .random(&mut ccc[CCC_CARD_ID])
             .map_err(|_| Sw::UNABLE_TO_PROCESS)?;
-        p.storage
-            .replace(repo::OBJECTS[repo::CAPABILITY_OBJECT_INDEX], &ccc)
-            .map_err(repo::space)?;
+        p.storage.replace(CCC, &ccc).map_err(repo::space)?;
         // Cardholder Unique Identifier (CHUID): fixed FASC-N (30), random GUID
         // (34), expiration date 20500101 (35), empty issuer signature (3E),
         // and error-detection code (FE). The outer 53 wraps the object content.
@@ -123,16 +171,15 @@ impl Piv {
         p.crypto
             .random(&mut chuid[CHUID_GUID])
             .map_err(|_| Sw::UNABLE_TO_PROCESS)?;
-        p.storage
-            .replace(repo::OBJECTS[repo::CHUID_OBJECT_INDEX], &chuid)
-            .map_err(repo::space)?;
-        if reset_credentials {
-            self.pins
-                .defaults(super::super::pin::RETRIES, super::super::pin::RETRIES, p)?;
+        p.storage.replace(CHUID, &chuid).map_err(repo::space)?;
+        if let Some(pins) = reset_pins {
+            pins.defaults(super::super::pin::RETRIES, super::super::pin::RETRIES, p)?;
         }
-        p.storage
-            .replace(Record::PivConfig, &self.config)
-            .map_err(repo::space)?;
+        if create_config {
+            p.storage
+                .replace(Record::PivConfig, &repo::DEFAULT_CONFIG)
+                .map_err(repo::space)?;
+        }
         p.storage
             .replace(Record::PivProvision, &[COMPLETE])
             .map_err(repo::space)

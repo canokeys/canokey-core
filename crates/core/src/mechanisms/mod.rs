@@ -4,12 +4,7 @@ pub(crate) mod pin;
 
 #[cfg(any(feature = "openpgp", feature = "piv"))]
 pub(crate) mod key_storage;
-#[cfg(any(
-    feature = "admin",
-    feature = "openpgp",
-    feature = "piv",
-    feature = "ctap"
-))]
+#[cfg(any(feature = "admin", feature = "openpgp", feature = "ctap"))]
 pub(crate) mod storage;
 #[cfg(any(feature = "openpgp", feature = "piv"))]
 pub(crate) mod touch_cache;

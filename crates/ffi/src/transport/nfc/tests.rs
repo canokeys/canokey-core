@@ -263,6 +263,7 @@ pub(crate) unsafe fn ck_nfc_io_write(address: u16, bytes: *const u8, length: u8)
     }
     0
 }
+#[cfg(feature = "usb-device")]
 pub(crate) unsafe fn deinit() {
     assert_eq!(controller().masked, 0);
 }
@@ -292,7 +293,7 @@ pub(crate) unsafe fn ck_core_exchange(
 ) -> i32 {
     assert_eq!(controller().masked, 0);
     assert_eq!(owner, canokey_core::runtime::owners::OWNER_NFC);
-    assert_eq!(out, crate::transport::ccid::ck_ccid_response_buffer());
+    assert_eq!(out, response_buffer());
     assert_eq!(capacity, apdu::SHORT_REPLY_BYTES);
     controller().calls += 1;
     // SAFETY: The fixture caller supplies a live buffer for the ABI byte count.
@@ -397,7 +398,7 @@ fn poll() {
         }
     }
 }
-#[cfg(feature = "ctap")]
+#[cfg(feature = "nfc-presence")]
 #[test]
 fn nfc_up_expires_and_is_rearmed_only_at_boot() {
     let _guard = crate::TRANSPORT_TEST_LOCK.lock().unwrap();

@@ -112,7 +112,7 @@ fn idle_clock_requires_clean_link_fifo_and_recovery() {
     chip.receive(&mut io, &[0x00, 0x00], 0x00);
     assert!(!io.poll(1, false, &mut chip)); // complete frame in mailbox
     io.take(&mut [0; wire::MAX_FRAME_BYTES]).unwrap();
-    assert!(io.begin_execution(1));
+    assert!(io.begin_execution());
     assert!(!io.poll(1, false, &mut chip)); // WTX timer owns the turn
     io.computed(2);
     assert_eq!(io.complete_execution(), Some(true));

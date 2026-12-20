@@ -116,7 +116,7 @@ def run(wire):
     card.cmd("factory reset", 0x50, data=b"RESET")
     fido()
     call(2, {1: "example.com", 2: request[1], 3: [handle]}, 0x2e)
-    assert [a["alg"] for a in call(4)[10]] == [-7, -8, -35, -53, -49, -48, -50, -65537, *RFC9864_ALGORITHMS]
+    assert [a["alg"] for a in call(4)[10]] == [-7, -8, -35, -53, -49, -48, -50, -54, *RFC9864_ALGORITHMS]
     verify_attestation(call(1, request), request[1])
     wire.command(f"FAIL_READ {KEY_RECORD}")
     call(1, request, 0x7f)
@@ -124,7 +124,7 @@ def run(wire):
     verify_attestation(call(1, request), request[1])
     admin()
     card.cmd("verify", 0x20, data=b"123456")
-    card.cmd("restore", 0x12, data=default)
+    assert card.cmd("factory SM2 curve and algorithm", 0x11) == default
     card.cmd("reject a 32-byte attestation key", 1, data=bytes(31) + b"\x01", status=0x6700)
     key_record = KEY_RECORD
     certificate_record = CERTIFICATE_RECORD

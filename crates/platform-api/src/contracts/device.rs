@@ -12,7 +12,20 @@ pub mod board_info_kind {
     pub const CORE: u8 = 0x02;
     pub const CHIP_ID: u8 = 0x03;
 }
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BootError {
+    Absent,
+    Locked,
+    Write,
+}
+
 pub trait Device {
+    /// Only a transient application may commit a return to download mode.
+    /// On success the caller may clear configuration before replying. Reset
+    /// after the final response or link loss, even if that later clear fails.
+    fn return_to_bootloader(&mut self) -> Result<(), BootError> {
+        Err(BootError::Absent)
+    }
     /// Write the device serial. Native bindings without `platform-serial` leave
     /// output unchanged; callers must initialize any fallback before the call.
     fn serial(&mut self, output: &mut [u8; 4]);
