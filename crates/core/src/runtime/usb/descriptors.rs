@@ -3,97 +3,29 @@
 use canokey_protocol::{apdu, ccid, usb::*};
 use canokey_transport::usb::descriptors as common;
 pub use canokey_transport::usb::{CTAP_HID, CTAP_REPORT, LANGUAGE};
-// Report 1: modifiers, reserved byte, five keys and five LED bits.
-// Report 2: relative Consumer usage 0x01AE (AL Keyboard Layout), retained
-// from the original descriptor. Runtime's eject report uses usage 0xB8.
+// One unnumbered keyboard report. Input: modifiers, reserved, five keycodes,
+// then the onscreen keyboard toggle and seven padding bits. Output: LEDs.
 pub const KEYBOARD_REPORT: &[u8] = &[
-    0x05,
-    0x01,
-    0x09,
-    0x06,
-    0xa1,
-    0x01, // Generic Desktop/Keyboard collection.
-    0x85,
-    KEYBOARD_REPORT_ID,
-    0x05,
-    0x07, // Report1, Keyboard usage page.
-    0x19,
-    0xe0,
-    0x29,
-    0xe7, // Modifier usages: Left Control..Right GUI.
-    0x15,
-    0x00,
-    0x25,
-    0x01, // Boolean logical range.
-    0x75,
-    0x01,
-    0x95,
-    0x08,
-    0x81,
-    0x02, // Eight modifier bits, Data/Variable.
-    0x95,
-    0x01,
-    0x75,
-    0x08,
-    0x81,
-    0x03, // Reserved constant byte.
-    0x95,
-    0x05,
-    0x75,
-    0x01,
-    0x05,
-    0x08, // Five one-bit LED usages.
-    0x19,
-    0x01,
-    0x29,
-    0x05,
-    0x91,
-    0x02, // Num Lock..Kana, Output/Variable.
-    0x95,
-    0x01,
-    0x75,
-    0x03,
-    0x91,
-    0x03, // Three constant LED padding bits.
-    0x95,
-    0x05,
-    0x75,
-    0x08, // Five eight-bit key slots.
-    0x15,
-    0x00,
-    0x25,
-    0x65,
-    0x05,
-    0x07, // Keyboard logical/usage range 0..65.
-    0x19,
-    0x00,
-    0x29,
-    0x65,
-    0x81,
-    0x00,
-    0xc0, // Input/Array; End Collection.
-    0x05,
-    0x0c,
-    0x09,
-    0x01,
-    0xa1,
-    0x01, // Consumer Control collection.
-    0x85,
-    CONSUMER_REPORT_ID, // Report2.
-    0x15,
-    0x00,
-    0x25,
-    0x01,
-    0x75,
-    0x08,
-    0x95,
-    0x01, // One eight-bit field.
-    0x0a,
-    0xae,
-    0x01,
-    0x81,
-    0x06,
-    0xc0, // Usage01AE, Data/Variable/Relative.
+    0x05, 0x01, 0x09, 0x06, 0xa1, 0x01, // Generic Desktop/Keyboard collection.
+    0x05, 0x07, // Keyboard usage page.
+    0x19, 0xe0, 0x29, 0xe7, // Modifier usages: Left Control..Right GUI.
+    0x15, 0x00, 0x25, 0x01, // Boolean logical range.
+    0x75, 0x01, 0x95, 0x08, 0x81, 0x02, // Eight modifier bits, Data/Variable.
+    0x95, 0x01, 0x75, 0x08, 0x81, 0x03, // Reserved constant byte.
+    0x95, 0x05, 0x75, 0x01, 0x05, 0x08, // Five one-bit LED usages.
+    0x19, 0x01, 0x29, 0x05, 0x91, 0x02, // Num Lock..Kana, Output/Variable.
+    0x95, 0x01, 0x75, 0x03, 0x91, 0x03, // Three constant LED padding bits.
+    0x95, 0x05, 0x75, 0x08, // Five eight-bit key slots.
+    0x15, 0x00, 0x25, 0x65, 0x05, 0x07, // Keyboard logical/usage range 0x00..0x65.
+    0x19, 0x00, 0x29, 0x65, 0x81, 0x00, // Input/Array.
+    // Apple Accessory Design Guidelines, Table 14-3 and §14.3.1:
+    // Consumer AL Keyboard Layout toggles the onscreen keyboard.
+    0x05, 0x0c, // Consumer page, logical minimum remains zero.
+    0x25, 0x01, // Logical maximum 1.
+    0x0a, 0xae, 0x01, // AL Keyboard Layout (0x01AE, little-endian).
+    0x75, 0x01, 0x95, 0x01, 0x81, 0x02, // One bit, Data/Variable/Absolute.
+    0x95, 0x07, 0x81, 0x03, // Seven constant padding bits.
+    0xc0, // End Collection.
 ];
 pub const DEVICE: &[u8] = &common::device(
     0x20a0,

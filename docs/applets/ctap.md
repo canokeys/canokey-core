@@ -492,10 +492,10 @@ CTAPHID CID and BCNT, APDU extended lengths/status words, and CBOR integers are
 big-endian on the wire. CID allocation is monotonic within the current boot;
 channels are transport labels, not authentication capabilities.
 
-When enabled, HID is interface 0, CCID is interface 1, and optional keyboard is
-interface 2. Without CTAP, the existing CCID/keyboard interface numbers stay
-unchanged. All profiles advertise short CCID exchange level0x000200FE, IFSD254
-and maximum message271 bytes, independent of CTAP/HID enablement. Short HID transfers are discarded rather than parsing a stale tail.
+[USB interface numbering](product-protocol.md#usb-interfaces) depends on
+the enabled interfaces. All profiles with CCID advertise short APDU exchange
+(`dwFeatures=0x000200FE`), IFSD 254 and a maximum message size of 271 bytes.
+CTAPHID discards short transfers to avoid parsing stale bytes.
 
 ## FIDO APDU admission
 

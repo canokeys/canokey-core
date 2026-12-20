@@ -78,7 +78,6 @@ impl ControlConfiguration<CONTROL_BUFFER_BYTES> for Configuration {
     fn hid(&self, interface: u16) -> Option<Hid> {
         self.interfaces().hid_interface(interface).map(|slot| Hid {
             idle_slot: slot,
-            last_report_id: if slot == 1 { CONSUMER_REPORT_ID } else { 0x00 },
             descriptor: if slot == 1 {
                 descriptors::KEYBOARD_HID
             } else {

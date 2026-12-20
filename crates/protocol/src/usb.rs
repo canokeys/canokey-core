@@ -15,11 +15,9 @@ pub const EP0_PACKET_BYTES: usize = 16;
 pub const KEYBOARD_PACKET_BYTES: usize = 8;
 pub const DATA_PACKET_BYTES: usize = 64;
 pub const CONTROL_BUFFER_BYTES: usize = 160; // Maximum configuration is 159 bytes.
-pub const KEYBOARD_REPORT_ID: u8 = 0x01;
-pub const CONSUMER_REPORT_ID: u8 = 0x02;
-pub const CONSUMER_REPORT_BYTES: usize = 2;
+pub const KEYBOARD_LED_BYTES: u16 = 1;
 pub const KEYBOARD_LED_MASK: u8 = 0x1f;
-// PASS output ABI: ASCII ETX requests Consumer Eject rather than typing a key.
+// PASS output ABI: ASCII ETX requests the legacy onscreen keyboard toggle.
 pub const EJECT_SENTINEL: u8 = 0x03;
 pub const GET_STATUS: u8 = 0x00;
 pub const CLEAR_FEATURE: u8 = 0x01;

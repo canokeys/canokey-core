@@ -125,37 +125,25 @@ pub unsafe fn challenge<P: Provider>(index: u8, input: *const u8, len: usize, ou
 ///
 /// # Safety
 /// Use the installed Provider on the serialized main loop, outside any existing Core borrow.
-pub unsafe fn output_cancel<P: Provider>(pressed: u8) {
+pub unsafe fn output_cancel<P: Provider>(pressed: bool) {
     // SAFETY: The serialized main loop owns Core, and this call uses the installed Provider.
-    P::with_platform(|p| unsafe { core().cancel_output(pressed != 0, p) })
+    P::with_platform(|p| unsafe { core().cancel_output(pressed, p) })
 }
 
 #[cfg(feature = "pass")]
 ///
 /// # Safety
 /// Use the installed Provider on the serialized main loop, outside any existing Core borrow.
-pub unsafe fn output_sample<P: Provider>(pressed: u8, now: u32, ready: u8) -> i32 {
+pub unsafe fn output_sample<P: Provider>(pressed: bool, now: u32, ready: bool) -> Option<u8> {
     // SAFETY: The serialized main loop owns Core, and this call uses the installed Provider.
-    P::with_platform(|p| unsafe {
-        core()
-            .sample_output(pressed != 0, now, ready != 0, p)
-            .map_or(-1, i32::from)
-    })
+    P::with_platform(|p| unsafe { core().sample_output(pressed, now, ready, p) })
 }
 
 // Main-loop only, after keyboard session arbitration. Config reads do not
 // retain the shared APDU or crypto workspace.
 #[cfg(feature = "pass")]
-pub fn keyboard_usage<P: Provider>(ch: u8) -> i32 {
-    P::with_platform(|p| {
-        canokey_core::runtime::config::keyboard_usage(p.storage, ch).map_or(
-            -1,
-            |(modifier, usage)| {
-                // Keyboard ABI: modifier in high byte, HID usage in low byte.
-                (i32::from(modifier) << 8) | i32::from(usage)
-            },
-        )
-    })
+pub fn keyboard_usage<P: Provider>(ch: u8) -> Option<(u8, u8)> {
+    P::with_platform(|p| canokey_core::runtime::config::keyboard_usage(p.storage, ch))
 }
 
 /// Borrow the shared APDU/HID Core with the installed runtime's capabilities.

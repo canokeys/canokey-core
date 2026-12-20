@@ -643,8 +643,8 @@ pub unsafe fn ck_usb_out(ep: u8, bytes: *const u8, length: u16) -> u8 {
                         }
                     }
                 }
-                Phase::Led if length == 2 && *bytes == KEYBOARD_REPORT_ID => {
-                    USB.device.policy.leds = *bytes.add(1) & KEYBOARD_LED_MASK;
+                Phase::Led if length == KEYBOARD_LED_BYTES => {
+                    USB.device.policy.leds = *bytes & KEYBOARD_LED_MASK;
                     status(Phase::StatusIn);
                 }
                 _ => stall(),
@@ -661,10 +661,8 @@ pub unsafe fn ck_usb_out(ep: u8, bytes: *const u8, length: u16) -> u8 {
             #[cfg(feature = "usb-hid")]
             EP_HID if usize::from(length) == DATA_PACKET_BYTES => ck_hid_packet_out(bytes),
             #[cfg(feature = "usb-keyboard")]
-            EP_KEYBOARD
-                if usize::from(length) == CONSUMER_REPORT_BYTES && *bytes == KEYBOARD_REPORT_ID =>
-            {
-                USB.device.policy.leds = *bytes.add(1) & KEYBOARD_LED_MASK;
+            EP_KEYBOARD if length == KEYBOARD_LED_BYTES => {
+                USB.device.policy.leds = *bytes & KEYBOARD_LED_MASK;
                 1
             }
             _ => 1, // Ignore malformed interrupt reports; never parse stale tail.

@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Independent usage-table oracle around the real PASS output + keyboard policy.
 extern crate std;
-use crate::{applets::pass::output::Output, platform_api::Memory, runtime::keyboard::Keyboard};
-use std::{vec, vec::Vec};
+use crate::{
+    applets::pass::output::Output,
+    platform_api::Memory,
+    runtime::keyboard::{Keyboard, Report, ascii},
+};
+use std::vec::Vec;
 struct Erase;
 impl Memory for Erase {
     fn wipe(&self, bytes: &mut [u8]) {
@@ -14,7 +18,7 @@ struct Harness {
     keyboard: Keyboard,
     slots: [Vec<u8>; 2],
     calls: Vec<u8>,
-    reports: Vec<Vec<u8>>,
+    reports: Vec<Report>,
 }
 impl Harness {
     fn new(short: &[u8], long: &[u8]) -> Self {
@@ -48,14 +52,9 @@ impl Harness {
             return;
         }
         let mut report = [0xff; 8];
-        let n = if ch == Some(3) {
-            self.keyboard.prepare_eject(&mut report)
-        } else {
-            self.keyboard.prepare(ch, &mut report)
-        };
-        if let Some(n) = n {
-            self.reports.push(report[..n].into());
-            self.keyboard.accepted(report[0]);
+        if self.keyboard.prepare(ch, &mut report, ascii) {
+            self.reports.push(report);
+            self.keyboard.accepted();
         }
     }
     fn finish(&mut self, now: u32) {
@@ -69,14 +68,14 @@ impl Harness {
         self.reports
             .iter()
             .filter_map(|report| {
-                if report[0] != 1 || report[3] == 0 {
+                if report[2] == 0 {
                     return None;
                 }
-                assert_eq!(report.len(), 8);
-                assert!(report[4..].iter().all(|&b| b == 0));
-                let shift = report[1] == 2;
-                assert!(shift || report[1] == 0);
-                Some(match report[3] {
+                assert_eq!(report[1], 0);
+                assert!(report[3..].iter().all(|&b| b == 0));
+                let shift = report[0] == 2;
+                assert!(shift || report[0] == 0);
+                Some(match report[2] {
                     k @ 4..=29 => (if shift { b'A' } else { b'a' }) + k - 4,
                     k @ 30..=38 => {
                         if shift {
@@ -109,7 +108,7 @@ impl Harness {
     }
 }
 #[test]
-fn full_charset_enter_and_consumer_eject() {
+fn full_charset_and_enter() {
     let charset: Vec<_> = (b' '..=b'~').collect();
     for chunk in charset.chunks(32).chain([b"ok\r".as_slice()]) {
         let mut h = Harness::new(chunk, b"");
@@ -119,13 +118,19 @@ fn full_charset_enter_and_consumer_eject() {
         assert_eq!(h.typed(), chunk);
         assert_eq!(h.reports.len(), chunk.len() * 2);
         for pair in h.reports.chunks_exact(2) {
-            assert_eq!(pair[1], [1, 0, 0, 0, 0, 0, 0, 0]);
+            assert_eq!(pair[1], [0; 8]);
         }
     }
-    let mut h = Harness::new(b"", b"");
+}
+#[test]
+fn onscreen_toggle_replaces_text_after_releasing_the_held_key() {
+    let mut h = Harness::new(b"xy", b"");
+    h.poll(true, 2000, true);
+    h.poll(false, 2100, true);
     h.output.eject(&Erase);
-    h.finish(2000);
-    assert_eq!(h.reports, [vec![2, 0xb8], vec![2, 0]]);
+    h.finish(2101);
+    assert_eq!(h.typed(), b"x");
+    assert_eq!(&h.reports[1..], &[[0; 8], [0, 0, 0, 0, 0, 0, 0, 1], [0; 8]]);
 }
 #[test]
 fn touch_routing_empty_slot_and_no_touch() {

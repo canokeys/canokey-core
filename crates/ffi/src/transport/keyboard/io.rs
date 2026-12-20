@@ -2,6 +2,7 @@
 //! IRQ-visible keyboard transfer generation, separate from main-loop policy.
 use crate::transport::usb_io::{ck_usb_configured, ck_usb_submit, ck_usb_tx_idle};
 use crate::transport::usb_locked;
+use canokey_core::runtime::keyboard::Report;
 use canokey_protocol::usb::*;
 static mut EPOCH: u32 = 0;
 pub unsafe fn ck_keyboard_packet_reset() {
@@ -22,17 +23,17 @@ pub unsafe fn ck_keyboard_io_idle() -> u8 {
     // SAFETY: The USB interrupt mask serializes the mailbox access inside this closure.
     usb_locked(|| unsafe { ck_usb_tx_idle(EP_KEYBOARD_IN) })
 }
-pub unsafe fn ck_keyboard_io_send(report: *const u8, length: u8, generation: u32) -> u8 {
+pub unsafe fn ck_keyboard_io_send(report: *const Report, generation: u32) -> u8 {
     // SAFETY: The USB mask protects the IN lease and the caller keeps its report buffer live.
     usb_locked(|| unsafe {
-        // Report ID1 plus seven keyboard bytes, or ID2 plus one consumer byte.
         let ok = generation == EPOCH
             && !report.is_null()
-            && matches!(
-                usize::from(length),
-                CONSUMER_REPORT_BYTES | KEYBOARD_PACKET_BYTES
-            )
-            && ck_usb_submit(EP_KEYBOARD_IN, report, u16::from(length), 0) == 1;
+            && ck_usb_submit(
+                EP_KEYBOARD_IN,
+                report.cast(),
+                u16::try_from(KEYBOARD_PACKET_BYTES).unwrap(),
+                0,
+            ) == 1;
         u8::from(ok)
     })
 }

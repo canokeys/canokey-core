@@ -14,8 +14,7 @@ const DESCRIPTOR_HID: u8 = 0x21;
 const DESCRIPTOR_HID_REPORT: u8 = 0x22;
 const LANGUAGE_EN_US: u16 = 0x0409;
 const MAX_DEVICE_ADDRESS: u16 = 0x007f;
-const KEYBOARD_LED_REPORT: u16 = 0x0201;
-const KEYBOARD_LED_BYTES: u16 = 2;
+const KEYBOARD_LED_REPORT: u16 = 0x0200; // HID Output report, no Report ID.
 pub const LANGUAGE: &[u8] = &[0x04, DESCRIPTOR_STRING, 0x09, 0x04];
 
 // FIDO page 0xF1D0: 64-byte Input(0x20)/Output(0x21), no report ID.
@@ -51,11 +50,9 @@ pub const CTAP_HID: &[u8] = &[
     0x00,
 ];
 
-/// One advertised HID interface. Idle slots and report IDs are distinct:
-/// CTAP uses slot 0 and unnumbered reports; a keyboard may use report IDs 1/2.
+/// Each interface has its own idle slot and unnumbered reports.
 pub struct Hid {
     pub idle_slot: usize,
-    pub last_report_id: u8,
     pub descriptor: &'static [u8],
     pub report: &'static [u8],
     pub keyboard_leds: bool,
@@ -270,19 +267,15 @@ impl<P: Profile<BUFFER>, const BUFFER: usize> Device<P, BUFFER> {
                 out[..bytes.len()].copy_from_slice(bytes);
                 Reply::Data(bytes.len())
             }
-            (CLASS_INTERFACE_OUT, HID_SET_IDLE)
-                if s.length == 0 && s.value & 0x00ff <= u16::from(hid.last_report_id) =>
-            {
+            (CLASS_INTERFACE_OUT, HID_SET_IDLE) if s.length == 0 && s.value & 0x00ff == 0x00 => {
                 *self.policy.idle(hid.idle_slot) = (s.value >> 8) as u8;
                 Reply::Status
             }
-            (CLASS_INTERFACE_IN, HID_GET_IDLE)
-                if s.length == 1 && s.value <= u16::from(hid.last_report_id) =>
-            {
+            (CLASS_INTERFACE_IN, HID_GET_IDLE) if s.length == 1 && s.value == 0x00 => {
                 out[0] = *self.policy.idle(hid.idle_slot);
                 Reply::Data(1)
             }
-            // Keyboard LEDs, report ID 1. HID protocol is report-only: the
+            // Keyboard LEDs. HID protocol is report-only: the
             // interface does not advertise boot protocol or remote wakeup.
             (CLASS_INTERFACE_OUT, HID_SET_REPORT)
                 if hid.keyboard_leds

@@ -161,10 +161,26 @@ discarded and requires a new touch. While keyboard output is active (including
 its final report release), new ordinary APDUs return 6985. Link reset cancels
 output and authentication. Busy requests do not queue secret text.
 
-Normal host validation includes same-AID reselection, missing-Le discovery,
-static output, and the complete locked-PIN -> five-touch -> restored-PIN flow.
-The host supplies raw input timing. Physical reset validation requires five
-touches on products with a touch pad or a fresh NFC power-on grant on Air.
+One short or long gesture can wait for active text and its final key release
+to finish. A later gesture replaces the pending one. The firmware reads the
+slot only when it can start typing. Cancellation, reset or another operation
+claiming presence clears both pending and active output.
+
+### Onscreen keyboard toggle
+
+The USB keyboard uses one application collection without Report IDs. Its
+eight input bytes hold modifiers, a reserved zero, five keycodes and a final
+byte with Consumer AL Keyboard Layout (`0x0C/0x01AE`) in bit 0. Apple maps
+this usage to Toggle Onscreen Keyboard (Accessory Design Guidelines, Table
+14-3). LED output uses bits 0–4 of one byte over interrupt OUT or SET_REPORT
+(`wValue=0x0200`).
+
+With PASS enabled, the legacy `FF EE FF EE` command works in any applet and
+accepts command data. It requires no ADMIN PIN or touch and bypasses the
+startup delay. After frame validation it replaces queued text, completes any
+outstanding key release, then sends `00 00 00 00 00 00 00 01` followed by
+eight zero bytes. The PASS output byte `0x03` requests this same toggle
+before character lookup.
 
 ## Device configuration and keyboard layout
 
@@ -226,28 +242,3 @@ the filesystem. Use CKBL ERASE to wipe old data before reprovisioning.
 
 Unit tests cover the P2 bits, raw-page preservation, write failures and
 permanent mode. Host APDU tests cover authentication and parameter rejection.
-
-### Keyboard eject
-
-The legacy special APDU `FF EE FF EE` queues keyboard consumer-control Eject
-when PASS is enabled, regardless of the selected applet. It requires no ADMIN
-PIN and retains legacy acceptance of command data. The command is only queued
-after the complete frame validates. It replaces queued text; the keyboard
-transport finishes any prior key release before sending Eject (report ID 2,
-usage B8), then sends report ID 2 with a zero usage. USB epoch/reset discards
-pending output. An explicit eject does not require touch or wait for the startup
-touch ignore window; subsequent gestures still use the normal timing policy.
-The HID facade fixture tests a failed Eject submission, byte-stable retry,
-release while WebUSB owns the session, and USB-reset cleanup.
-
-## Deferred keyboard gestures
-
-One completed short/long gesture may wait behind an active text job, including
-its final USB key release. It resolves the configured slot only when that job
-has drained; it never overwrites the active password bytes or reserves another
-text buffer. A subsequent completed gesture replaces the pending slot, matching
-the legacy touch latch. Link reset, cancellation and another operation claiming
-presence clear the pending gesture along with queued text. Regression tests
-combine the real output policy and keyboard encoder with an independent HID
-usage-table decoder, including `xy` followed by a mid-typing touch producing
-`xyxy`, long-slot selection, no/empty touch, Enter and consumer Eject.

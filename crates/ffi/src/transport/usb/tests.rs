@@ -433,21 +433,26 @@ fn usb_controller_control_endpoints_mailboxes_and_reset() {
         {
             let interface = 1 + u16::from(INTERFACES.hid) + u16::from(INTERFACES.webusb);
             setup(0x81, GET_DESCRIPTOR, REPORT_DESCRIPTOR, interface, 255);
-            assert_eq!(read_control(&mut bytes), 87);
+            assert_eq!(read_control(&mut bytes), 80);
             assert_eq!(bytes[0], 5);
-            // HID SET_IDLE/GET_IDLE and two-byte output LED report ID 1.
-            setup(0x21, 10, 0x0701, interface, 0);
+            // HID SET_IDLE/GET_IDLE and unnumbered one-byte LED output.
+            setup(0x21, 10, 0x0700, interface, 0);
             status();
-            setup(0xa1, 2, 1, interface, 1);
+            setup(0xa1, 2, 0, interface, 1);
             assert_eq!(read_control(&mut bytes), 1);
             assert_eq!(bytes[0], 7);
-            setup(0x21, 9, 0x0201, interface, 2);
+            setup(0x21, 9, 0x0200, interface, 1);
             assert!(!controller().pending[0]);
-            let led = [1, 7];
-            assert_eq!(ck_usb_out(0, led.as_ptr(), 2), 1);
-            status();
-            setup(0x21, 9, 0x0201, interface, 2);
+            let led = [0xe7];
             assert_eq!(ck_usb_out(0, led.as_ptr(), 1), 1);
+            status();
+            assert_eq!({ USB.device.policy.leds }, 7);
+            let old_led = [1, 7];
+            ck_usb_out(EP_KEYBOARD, [0xe2].as_ptr(), 1);
+            ck_usb_out(EP_KEYBOARD, old_led.as_ptr(), 2);
+            assert_eq!({ USB.device.policy.leds }, 2);
+            setup(0x21, 9, 0x0200, interface, 1);
+            assert_eq!(ck_usb_out(0, old_led.as_ptr(), 2), 1);
             assert!(controller().halted[1]);
         }
         #[cfg(feature = "usb-hid")]

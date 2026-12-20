@@ -146,10 +146,6 @@ pub unsafe extern "C" fn ck_ccid_idle() -> u8 {
         )
     }
 }
-#[cfg(feature = "usb-keyboard")]
-pub unsafe fn ck_ccid_scratch_busy() -> u8 {
-    0
-}
 // The USB receive window is dead before applet/crypto execution starts.
 #[inline(never)]
 unsafe fn receive_packet<P: Provider>(

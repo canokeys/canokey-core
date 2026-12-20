@@ -194,7 +194,7 @@ fn halt_uses_installed_endpoint_directions_and_requires_configuration() {
     }
 }
 #[test]
-fn hid_reports_idle_leds_and_rejected_class_requests() {
+fn hid_idle_leds_and_rejected_class_requests() {
     let configuration = Configuration::new(Interfaces {
         webusb: false,
         hid: true,
@@ -207,46 +207,32 @@ fn hid_reports_idle_leds_and_rejected_class_requests() {
     assert_eq!(
         d.setup(
             &configuration,
-            request(0x81, 6, 0x2200, 0, 255),
-            false,
-            &mut b
-        ),
-        Reply::Data(34)
-    );
-    assert_eq!(
-        d.setup(
-            &configuration,
-            request(0x81, 6, 0x2200, 2, 255),
-            false,
-            &mut b
-        ),
-        Reply::Data(87)
-    );
-    assert_eq!(
-        d.setup(
-            &configuration,
-            request(0x21, 10, 0x0701, 2, 0),
+            request(0x21, 10, 0x0700, 2, 0),
             false,
             &mut b
         ),
         Reply::Status
     );
     assert_eq!(
-        d.setup(&configuration, request(0xa1, 2, 1, 2, 1), false, &mut b),
+        d.setup(&configuration, request(0xa1, 2, 0, 2, 1), false, &mut b),
         Reply::Data(1)
     );
     assert_eq!(b[0], 7);
     assert_eq!(
         d.setup(
             &configuration,
-            request(0x21, 9, 0x0201, 2, 2),
+            request(0x21, 9, 0x0200, 2, 1),
             false,
             &mut b
         ),
         Reply::ReceiveLed
     );
     for s in [
-        request(0x21, 9, 0x0201, 0, 2),
+        request(0x21, 9, 0x0200, 0, 1),
+        request(0x21, 9, 0x0201, 2, 1),
+        request(0x21, 9, 0x0200, 2, 2),
+        request(0x21, 10, 0x0701, 2, 0),
+        request(0xa1, 2, 2, 2, 1),
         request(0x81, 6, 0x2201, 0, 255),
         request(0xa1, 10, 0, 0, 0),
         request(0x21, 10, 1, 0, 0),
@@ -317,7 +303,7 @@ fn hid_descriptor_bytes_short_reads_and_unknown_class_requests() {
     d.address = 1;
     d.configured = true;
     let mut bytes = [0; 160];
-    for (interface, length, prefix) in [(0, 34, [6, 0xd0, 0xf1, 9]), (2, 87, [5, 1, 9, 6])] {
+    for (interface, length, prefix) in [(0, 34, [6, 0xd0, 0xf1, 9]), (2, 80, [5, 1, 9, 6])] {
         assert_eq!(
             d.setup(
                 &configuration,

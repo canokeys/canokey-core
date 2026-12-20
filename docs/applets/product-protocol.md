@@ -11,14 +11,12 @@ Core implementations of an open-source security key, supporting:
 * HOTP / TOTP
 * NDEF
 
-The USB mode contains four interfaces:
+## USB interfaces
 
-* Interface 0: FIDO2, which is an HID interface
-* Interface 1: PIV/OpenPGP/OATH Card, which is a CCID interface
-* Interface 2: WebUSB, which is not a standard interface
-* Interface 3: Keyboard
-
-The WebUSB interface is used to configure the key via a web-based interface.
+The full USB product exposes CTAPHID (0), WebUSB configuration (1), CCID
+(2) and the [PASS keyboard](admin-pass.md#onscreen-keyboard-toggle) (3).
+Partial profiles omit disabled interfaces and number the remaining ones
+consecutively in that order. Hosts should discover interfaces by descriptor.
 
 CCID presence polling remains live during CTAPHID user-presence waits and
 processing keepalives. Only `GetSlotStatus` is serviced from those paths;
