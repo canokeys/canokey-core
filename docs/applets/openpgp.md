@@ -3,15 +3,13 @@
 
 The optional `openpgp` core/FFI feature registers OpenPGP Card 3.4 at
 `D27600012401`. The host `CANOKEY_PROFILE=openpgp` composition combines
-ADMIN, PASS, OATH and OpenPGP. CIU's `devkit` and `nfcc` presets include
-OpenPGP in the full product; focused diagnostic compositions use explicit
-options documented in the parent platform's `firmware/product/README.md`.
-No legacy C OpenPGP dispatcher,
-PIN manager, `src/key.c`, or applet storage layout is linked.
+ADMIN, PASS, OATH and OpenPGP. All CIU product presets include
+OpenPGP. For focused diagnostic builds, see `firmware/product/README.md`
+in the CIU repository.
 
 ## Responsibilities
 
-All OpenPGP code is under `core/src/applets/openpgp/`:
+All OpenPGP code is under `crates/core/src/applets/openpgp/`:
 
 | Module | Responsibility |
 | --- | --- |

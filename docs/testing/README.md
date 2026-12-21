@@ -33,7 +33,7 @@ is for tests and does not establish production attestation trust.
 
 ## Prerequisites
 
-Initialize submodules recursively. Install CMake, a C compiler, CMocka, OpenSSL
+Initialize submodules recursively. Install CMake, a C compiler, OpenSSL
 and PC/SC development headers. Select a Python environment containing
 `tests/integration/requirements.txt` using `-DPython3_EXECUTABLE=/absolute/path`.
 On Homebrew, pass `-DPCSC_INCLUDE_DIR=/opt/homebrew/opt/pcsc-lite/include/PCSC`
@@ -70,7 +70,7 @@ those tests through its standalone `tests/host` CMake entrypoint. Core owns the
 generic device runner and transport tests, executed by its `rust-transports`
 CTest across USB combinations, CCID, HID, NFC and device lifecycle profiles.
 Each runs with and without `callback-provider`. CIU selects its own production
-Provider in `platform/ciu-platform` and disables the C-callback fixture projection.
+Provider in `platform/canokey-runtime` and disables the C-callback fixture projection.
 Rust CI checks formatting, workspace Clippy style and complexity, and supported
 applet and transport profiles. FFI and host also enforce unsafe-block comments
 and public unsafe API contracts. Protocol, transport and FFI run a

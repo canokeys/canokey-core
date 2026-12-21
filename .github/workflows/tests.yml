@@ -163,7 +163,7 @@ jobs:
     - name: Prepare - Install dependencies
       run: |
         sudo apt-get update
-        sudo apt-get install -q -y gpg scdaemon opensc libeac3 git build-essential cmake swig psmisc procps pcscd pcsc-tools libhidapi-dev libnpth0-dev libssl-dev zlib1g libglib2.0-0 openssl openssh-server libpcsclite-dev libudev-dev libcbor-dev libcmocka-dev python3-pip python3-venv python3-setuptools python3-wheel lcov yubikey-manager
+        sudo apt-get install -q -y gpg scdaemon opensc libeac3 git build-essential cmake swig psmisc procps pcscd pcsc-tools libhidapi-dev libnpth0-dev libssl-dev zlib1g libglib2.0-0 openssl openssh-server libpcsclite-dev libudev-dev libcbor-dev python3-pip python3-venv python3-setuptools python3-wheel lcov yubikey-manager
         sudo apt-get install -q -y ./yubico-piv-tool_*.deb ./libykpiv1_*.deb
 
     - name: Prepare - Checkout code

@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # Shared PIN mechanism
 
-ADMIN, OpenPGP and PIV use `core/src/mechanisms/pin.rs`. This module owns
+ADMIN, OpenPGP and PIV use `crates/core/src/mechanisms/pin.rs`. This module owns
 credential comparison and durable retry transitions. It has no APDU status words,
 credential roles, session grants, crypto/KDF changes or default credentials.
 OATH challenge-response remains a separate authentication mechanism.

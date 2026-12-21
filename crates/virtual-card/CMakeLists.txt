@@ -15,15 +15,9 @@ endif()
 if(CANOKEY_VIRTUAL_CARD)
   find_program(CARGO cargo REQUIRED)
   find_package(Threads REQUIRED)
-  # Same native crypto facade as firmware; no C applet, dispatcher or USB stack.
-  add_library(virtual-card-crypto-backend STATIC
-    ${CANOKEY_ROOT}/crates/crypto-backend/c/key_crypto.c
-    ${CANOKEY_ROOT}/crates/crypto-backend/c/digest_crypto.c
-    ${CANOKEY_ROOT}/crates/crypto-backend/c/piv_crypto.c
-    ${CANOKEY_ROOT}/crates/crypto-backend/c/mac_crypto.c)
-  target_compile_definitions(virtual-card-crypto-backend PRIVATE CANOKEY_APPLET_OPENPGP CANOKEY_APPLET_PIV CANOKEY_APPLET_CTAP)
-  target_link_libraries(virtual-card-crypto-backend PUBLIC canokey-crypto)
-  target_include_directories(virtual-card-crypto-backend PUBLIC "${CANOKEY_ROOT}/include" "${CANOKEY_ROOT}/crates/platform-api/include" "${CANOKEY_ROOT}/crates/crypto-backend/include")
+  # Virtual cards require the full applet profile. Reuse the test card's
+  # complete C backend, but keep separate callbacks for the replay sanitizer flags.
+  add_library(virtual-card-crypto-backend ALIAS test-card-crypto-backend)
   add_library(virtual-card-crypto-callbacks STATIC c/crypto.c)
   target_link_libraries(virtual-card-crypto-callbacks PRIVATE OpenSSL::Crypto virtual-card-crypto-backend)
   target_include_directories(virtual-card-crypto-callbacks PRIVATE ${CANOKEY_ROOT}/include ${CANOKEY_ROOT}/crates/platform-api/include ${CANOKEY_ROOT}/crates/crypto-backend/include)
@@ -50,8 +44,15 @@ if(CANOKEY_VIRTUAL_CARD)
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different
       "${CMAKE_CURRENT_BINARY_DIR}/cargo-udp/host-test/fido-hid-over-udp" "${HOST_UDP_IMAGE}"
     BYPRODUCTS "${HOST_UDP_IMAGE}"
-    DEPENDS virtual-card-crypto-callbacks virtual-card-crypto-backend canokey-crypto tfpsacrypto VERBATIM)
-  find_path(PCSC_INCLUDE_DIR ifdhandler.h PATH_SUFFIXES PCSC REQUIRED)
+    DEPENDS virtual-card-crypto-callbacks test-card-crypto-backend canokey-crypto tfpsacrypto VERBATIM)
+  if(APPLE)
+    find_program(BREW_EXECUTABLE brew)
+    if(BREW_EXECUTABLE)
+      execute_process(COMMAND "${BREW_EXECUTABLE}" --prefix pcsc-lite
+        OUTPUT_VARIABLE pcsc_prefix OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+    endif()
+  endif()
+  find_path(PCSC_INCLUDE_DIR ifdhandler.h HINTS "${pcsc_prefix}/include" PATH_SUFFIXES PCSC REQUIRED)
   add_library(virtual-card-pcsc-poll STATIC c/pcsc_poll.c)
   target_include_directories(virtual-card-pcsc-poll PRIVATE "${PCSC_INCLUDE_DIR}")
   set_property(TARGET virtual-card-pcsc-poll PROPERTY POSITION_INDEPENDENT_CODE ON)
@@ -75,7 +76,7 @@ if(CANOKEY_VIRTUAL_CARD)
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different
       "${CMAKE_CURRENT_BINARY_DIR}/cargo-pcsc/host-test/${CMAKE_SHARED_LIBRARY_PREFIX}canokey_virtual_card${CMAKE_SHARED_LIBRARY_SUFFIX}" "${HOST_PCSC_IMAGE}"
     BYPRODUCTS "${HOST_PCSC_IMAGE}"
-    DEPENDS virtual-card-pcsc-poll virtual-card-crypto-callbacks virtual-card-crypto-backend canokey-crypto tfpsacrypto VERBATIM)
+    DEPENDS virtual-card-pcsc-poll virtual-card-crypto-callbacks test-card-crypto-backend canokey-crypto tfpsacrypto VERBATIM)
   add_library(canokey-virt-card-image SHARED IMPORTED GLOBAL)
   set_target_properties(canokey-virt-card-image PROPERTIES IMPORTED_LOCATION "${HOST_PCSC_IMAGE}")
   add_dependencies(canokey-virt-card-image canokey-virt-card)
@@ -93,7 +94,7 @@ if(CANOKEY_VIRTUAL_CARD)
       COMMAND "${CMAKE_COMMAND}" -E copy_if_different
         "${CMAKE_CURRENT_BINARY_DIR}/cargo-regressions/host-test/host-regressions" "${HOST_REGRESSION_IMAGE}"
       BYPRODUCTS "${HOST_REGRESSION_IMAGE}"
-      DEPENDS virtual-card-pcsc-poll virtual-card-crypto-callbacks virtual-card-crypto-backend canokey-crypto tfpsacrypto VERBATIM)
+      DEPENDS virtual-card-pcsc-poll virtual-card-crypto-callbacks test-card-crypto-backend canokey-crypto tfpsacrypto VERBATIM)
   endif()
   if(BUILD_TESTING OR ENABLE_TESTS)
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
@@ -128,8 +129,11 @@ if(CANOKEY_VIRTUAL_CARD)
       # The legacy entry instruments its native libraries globally. ctypes loads
       # the IFD library into an unsanitized Python process: preload the matching
       # runtime instead of disabling ASan's library-order check.
-      if(APPLE)
+      if(APPLE AND CMAKE_C_COMPILER_ID MATCHES "Clang")
         set(asan_library libclang_rt.asan_osx_dynamic.dylib)
+        set(asan_preload DYLD_INSERT_LIBRARIES)
+      elseif(APPLE)
+        set(asan_library libasan.dylib)
         set(asan_preload DYLD_INSERT_LIBRARIES)
       elseif(CMAKE_C_COMPILER_ID MATCHES "Clang")
         set(asan_library "libclang_rt.asan-${CMAKE_SYSTEM_PROCESSOR}.so")

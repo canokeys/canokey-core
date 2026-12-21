@@ -3,7 +3,7 @@
 #ifndef CANOKEY_CORE_INCLUDE_COMMON_H
 #define CANOKEY_CORE_INCLUDE_COMMON_H
 
-#include <fs.h>
+#include <stdbool.h>
 #include <stdalign.h>
 #include <stddef.h>
 #include <stdint.h>

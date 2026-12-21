@@ -32,6 +32,15 @@ if(BUILD_TESTING AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
   add_test(NAME native-keccak-bytes COMMAND native-keccak-bytes)
 endif()
 
+function(wire_replay fixture runner timeout)
+  add_test(NAME ${fixture}-wire COMMAND "${Python3_EXECUTABLE}"
+    "${CANOKEY_ROOT}/tests/support/wire_replay.py"
+    --rust-runner $<TARGET_FILE:${runner}-image>
+    --vectors "${CANOKEY_ROOT}/tests/fixtures/${fixture}/vectors.json"
+    --output "${CMAKE_CURRENT_BINARY_DIR}/${fixture}-rust.json")
+  set_tests_properties(${fixture}-wire PROPERTIES TIMEOUT ${timeout})
+endfunction()
+
 if(BUILD_TESTING)
   find_package(Python3 REQUIRED COMPONENTS Interpreter)
   if(CANOKEY_APPLET_ADMIN OR CANOKEY_APPLET_PASS OR CANOKEY_APPLET_OATH OR
@@ -118,143 +127,38 @@ if(BUILD_TESTING)
       add_rust_card(usb-sessions usb-sessions-rust)
       add_test(NAME usb-sessions COMMAND $<TARGET_FILE:usb-sessions-image>)
       set_tests_properties(usb-sessions PROPERTIES TIMEOUT 30)
-      add_test(NAME ccid-wire COMMAND "${Python3_EXECUTABLE}"
-        "${CANOKEY_ROOT}/tests/support/wire_replay.py"
-        --rust-runner $<TARGET_FILE:usb-sessions-image>
-        --vectors "${CANOKEY_ROOT}/tests/fixtures/ccid/vectors.json"
-        --output "${CMAKE_CURRENT_BINARY_DIR}/ccid-rust.json")
-      set_tests_properties(ccid-wire PROPERTIES TIMEOUT 45)
-      add_test(NAME webusb-wire COMMAND "${Python3_EXECUTABLE}"
-        "${CANOKEY_ROOT}/tests/support/wire_replay.py"
-        --rust-runner $<TARGET_FILE:usb-sessions-image>
-        --vectors "${CANOKEY_ROOT}/tests/fixtures/webusb/vectors.json"
-        --output "${CMAKE_CURRENT_BINARY_DIR}/webusb-rust.json")
-      set_tests_properties(webusb-wire PROPERTIES TIMEOUT 45)
-      add_test(NAME usb-control-wire COMMAND "${Python3_EXECUTABLE}"
-        "${CANOKEY_ROOT}/tests/support/wire_replay.py"
-        --rust-runner $<TARGET_FILE:usb-sessions-image>
-        --vectors "${CANOKEY_ROOT}/tests/fixtures/usb-control/vectors.json"
-        --output "${CMAKE_CURRENT_BINARY_DIR}/usb-control-rust.json")
-      set_tests_properties(usb-control-wire PROPERTIES TIMEOUT 45)
-      add_test(NAME usb-lifecycle-wire COMMAND "${Python3_EXECUTABLE}"
-        "${CANOKEY_ROOT}/tests/support/wire_replay.py"
-        --rust-runner $<TARGET_FILE:usb-sessions-image>
-        --vectors "${CANOKEY_ROOT}/tests/fixtures/usb-lifecycle/vectors.json"
-        --output "${CMAKE_CURRENT_BINARY_DIR}/usb-lifecycle-rust.json")
-      set_tests_properties(usb-lifecycle-wire PROPERTIES TIMEOUT 45)
-      add_test(NAME usb-readiness-wire COMMAND "${Python3_EXECUTABLE}"
-        "${CANOKEY_ROOT}/tests/support/wire_replay.py"
-        --rust-runner $<TARGET_FILE:usb-sessions-image>
-        --vectors "${CANOKEY_ROOT}/tests/fixtures/usb-readiness/vectors.json"
-        --output "${CMAKE_CURRENT_BINARY_DIR}/usb-readiness-rust.json")
-      set_tests_properties(usb-readiness-wire PROPERTIES TIMEOUT 45)
-      add_test(NAME webusb-readiness-wire COMMAND "${Python3_EXECUTABLE}"
-        "${CANOKEY_ROOT}/tests/support/wire_replay.py"
-        --rust-runner $<TARGET_FILE:usb-sessions-image>
-        --vectors "${CANOKEY_ROOT}/tests/fixtures/webusb-readiness/vectors.json"
-        --output "${CMAKE_CURRENT_BINARY_DIR}/webusb-readiness-rust.json")
-      set_tests_properties(webusb-readiness-wire PROPERTIES TIMEOUT 45)
-      add_test(NAME webusb-retained-wire COMMAND "${Python3_EXECUTABLE}"
-        "${CANOKEY_ROOT}/tests/support/wire_replay.py"
-        --rust-runner $<TARGET_FILE:usb-sessions-image>
-        --vectors "${CANOKEY_ROOT}/tests/fixtures/webusb-retained/vectors.json"
-        --output "${CMAKE_CURRENT_BINARY_DIR}/webusb-retained-rust.json")
-      set_tests_properties(webusb-retained-wire PROPERTIES TIMEOUT 45)
-      add_test(NAME usb-ownership-wire COMMAND "${Python3_EXECUTABLE}"
-        "${CANOKEY_ROOT}/tests/support/wire_replay.py"
-        --rust-runner $<TARGET_FILE:usb-sessions-image>
-        --vectors "${CANOKEY_ROOT}/tests/fixtures/usb-ownership/vectors.json"
-        --output "${CMAKE_CURRENT_BINARY_DIR}/usb-ownership-rust.json")
-      set_tests_properties(usb-ownership-wire PROPERTIES TIMEOUT 45)
-      add_test(NAME hid-ownership-wire COMMAND "${Python3_EXECUTABLE}"
-        "${CANOKEY_ROOT}/tests/support/wire_replay.py"
-        --rust-runner $<TARGET_FILE:usb-sessions-image>
-        --vectors "${CANOKEY_ROOT}/tests/fixtures/hid-ownership/vectors.json"
-        --output "${CMAKE_CURRENT_BINARY_DIR}/hid-ownership-rust.json")
-      set_tests_properties(hid-ownership-wire PROPERTIES TIMEOUT 45)
-      add_test(NAME hid-admission-wire COMMAND "${Python3_EXECUTABLE}"
-        "${CANOKEY_ROOT}/tests/support/wire_replay.py"
-        --rust-runner $<TARGET_FILE:usb-sessions-image>
-        --vectors "${CANOKEY_ROOT}/tests/fixtures/hid-admission/vectors.json"
-        --output "${CMAKE_CURRENT_BINARY_DIR}/hid-admission-rust.json")
-      set_tests_properties(hid-admission-wire PROPERTIES TIMEOUT 45)
-      add_test(NAME hid-channels-wire COMMAND "${Python3_EXECUTABLE}"
-        "${CANOKEY_ROOT}/tests/support/wire_replay.py"
-        --rust-runner $<TARGET_FILE:usb-sessions-image>
-        --vectors "${CANOKEY_ROOT}/tests/fixtures/hid-channels/vectors.json"
-        --output "${CMAKE_CURRENT_BINARY_DIR}/hid-channels-rust.json")
-      set_tests_properties(hid-channels-wire PROPERTIES TIMEOUT 45)
-      add_test(NAME large-blob-usb-wire COMMAND "${Python3_EXECUTABLE}"
-        "${CANOKEY_ROOT}/tests/support/wire_replay.py"
-        --rust-runner $<TARGET_FILE:usb-sessions-image>
-        --vectors "${CANOKEY_ROOT}/tests/fixtures/large-blob-usb/vectors.json"
-        --output "${CMAKE_CURRENT_BINARY_DIR}/large-blob-usb-rust.json")
-      set_tests_properties(large-blob-usb-wire PROPERTIES TIMEOUT 45)
+      wire_replay(ccid usb-sessions 45)
+      wire_replay(webusb usb-sessions 45)
+      wire_replay(usb-control usb-sessions 45)
+      wire_replay(usb-lifecycle usb-sessions 45)
+      wire_replay(usb-readiness usb-sessions 45)
+      wire_replay(webusb-readiness usb-sessions 45)
+      wire_replay(webusb-retained usb-sessions 45)
+      wire_replay(usb-ownership usb-sessions 45)
+      wire_replay(hid-ownership usb-sessions 45)
+      wire_replay(hid-admission usb-sessions 45)
+      wire_replay(hid-channels usb-sessions 45)
+      wire_replay(large-blob-usb usb-sessions 45)
       if(CANOKEY_APPLET_NDEF AND CANOKEY_APPLET_OPENPGP)
         add_rust_card(nfc-wire usb-sessions-rust)
         add_test(NAME nfc-source-faults COMMAND $<TARGET_FILE:nfc-wire-image> --nfc-source-faults)
         set_tests_properties(nfc-source-faults PROPERTIES TIMEOUT 30)
-        add_test(NAME nfc-wire COMMAND "${Python3_EXECUTABLE}"
-          "${CANOKEY_ROOT}/tests/support/wire_replay.py"
-          --rust-runner $<TARGET_FILE:nfc-wire-image>
-          --vectors "${CANOKEY_ROOT}/tests/fixtures/nfc/vectors.json"
-          --output "${CMAKE_CURRENT_BINARY_DIR}/nfc-rust.json")
-        set_tests_properties(nfc-wire PROPERTIES TIMEOUT 45)
+        wire_replay(nfc nfc-wire 45)
         add_test(NAME nfc-execution COMMAND "${Python3_EXECUTABLE}"
           "${CANOKEY_ROOT}/tests/support/nfc_execution.py"
           --rust-runner $<TARGET_FILE:nfc-wire-image>
           --output "${CMAKE_CURRENT_BINARY_DIR}/nfc-execution-rust.json")
         set_tests_properties(nfc-execution PROPERTIES TIMEOUT 45)
-        add_test(NAME large-blob-nfc-wire COMMAND "${Python3_EXECUTABLE}"
-          "${CANOKEY_ROOT}/tests/support/wire_replay.py"
-          --rust-runner $<TARGET_FILE:nfc-wire-image>
-          --vectors "${CANOKEY_ROOT}/tests/fixtures/large-blob-nfc/vectors.json"
-          --output "${CMAKE_CURRENT_BINARY_DIR}/large-blob-nfc-rust.json")
-        set_tests_properties(large-blob-nfc-wire PROPERTIES TIMEOUT 45)
+        wire_replay(large-blob-nfc nfc-wire 45)
         if(CANOKEY_APPLET_ADMIN)
-          add_test(NAME select-wire COMMAND "${Python3_EXECUTABLE}"
-            "${CANOKEY_ROOT}/tests/support/wire_replay.py"
-            --rust-runner $<TARGET_FILE:nfc-wire-image>
-            --vectors "${CANOKEY_ROOT}/tests/fixtures/select/vectors.json"
-            --output "${CMAKE_CURRENT_BINARY_DIR}/select-rust.json")
-          set_tests_properties(select-wire PROPERTIES TIMEOUT 120)
+          wire_replay(select nfc-wire 120)
           if(CANOKEY_APPLET_PIV)
-            add_test(NAME select-config-wire COMMAND "${Python3_EXECUTABLE}"
-              "${CANOKEY_ROOT}/tests/support/wire_replay.py"
-              --rust-runner $<TARGET_FILE:nfc-wire-image>
-              --vectors "${CANOKEY_ROOT}/tests/fixtures/select-config/vectors.json"
-              --output "${CMAKE_CURRENT_BINARY_DIR}/select-config-rust.json")
-            set_tests_properties(select-config-wire PROPERTIES TIMEOUT 120)
-            add_test(NAME select-header-wire COMMAND "${Python3_EXECUTABLE}"
-              "${CANOKEY_ROOT}/tests/support/wire_replay.py"
-              --rust-runner $<TARGET_FILE:nfc-wire-image>
-              --vectors "${CANOKEY_ROOT}/tests/fixtures/select-header/vectors.json"
-              --output "${CMAKE_CURRENT_BINARY_DIR}/select-header-rust.json")
-            set_tests_properties(select-header-wire PROPERTIES TIMEOUT 120)
-            add_test(NAME chain-control-wire COMMAND "${Python3_EXECUTABLE}"
-              "${CANOKEY_ROOT}/tests/support/wire_replay.py"
-              --rust-runner $<TARGET_FILE:nfc-wire-image>
-              --vectors "${CANOKEY_ROOT}/tests/fixtures/chain-control/vectors.json"
-              --output "${CMAKE_CURRENT_BINARY_DIR}/chain-control-rust.json")
-            set_tests_properties(chain-control-wire PROPERTIES TIMEOUT 120)
-            add_test(NAME chain-encoding-wire COMMAND "${Python3_EXECUTABLE}"
-              "${CANOKEY_ROOT}/tests/support/wire_replay.py"
-              --rust-runner $<TARGET_FILE:nfc-wire-image>
-              --vectors "${CANOKEY_ROOT}/tests/fixtures/chain-encoding/vectors.json"
-              --output "${CMAKE_CURRENT_BINARY_DIR}/chain-encoding-rust.json")
-            set_tests_properties(chain-encoding-wire PROPERTIES TIMEOUT 120)
-            add_test(NAME nfc-rejection-wire COMMAND "${Python3_EXECUTABLE}"
-              "${CANOKEY_ROOT}/tests/support/wire_replay.py"
-              --rust-runner $<TARGET_FILE:nfc-wire-image>
-              --vectors "${CANOKEY_ROOT}/tests/fixtures/nfc-rejection/vectors.json"
-              --output "${CMAKE_CURRENT_BINARY_DIR}/nfc-rejection-rust.json")
-            set_tests_properties(nfc-rejection-wire PROPERTIES TIMEOUT 120)
-            add_test(NAME nfc-inline-wire COMMAND "${Python3_EXECUTABLE}"
-              "${CANOKEY_ROOT}/tests/support/wire_replay.py"
-              --rust-runner $<TARGET_FILE:nfc-wire-image>
-              --vectors "${CANOKEY_ROOT}/tests/fixtures/nfc-inline/vectors.json"
-              --output "${CMAKE_CURRENT_BINARY_DIR}/nfc-inline-rust.json")
-            set_tests_properties(nfc-inline-wire PROPERTIES TIMEOUT 120)
+            wire_replay(select-config nfc-wire 120)
+            wire_replay(select-header nfc-wire 120)
+            wire_replay(chain-control nfc-wire 120)
+            wire_replay(chain-encoding nfc-wire 120)
+            wire_replay(nfc-rejection nfc-wire 120)
+            wire_replay(nfc-inline nfc-wire 120)
           endif()
           add_test(NAME auth-response-wire COMMAND "${Python3_EXECUTABLE}"
             "${CANOKEY_ROOT}/tests/support/auth_response.py"
@@ -378,10 +282,6 @@ if(BUILD_TESTING)
   set_tests_properties(rust-transports PROPERTIES TIMEOUT 600)
 endif()
 
-
-if(ENABLE_TESTS)
-  add_subdirectory(native)
-endif()
 get_property(correctness_tests DIRECTORY PROPERTY TESTS)
 if(correctness_tests)
   set_property(TEST ${correctness_tests} APPEND PROPERTY ENVIRONMENT "UBSAN_OPTIONS=halt_on_error=1")

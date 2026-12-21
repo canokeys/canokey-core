@@ -23,7 +23,7 @@ python3 -m venv .venv-host
 .venv-host/bin/python -m pip install -r tests/integration/requirements.txt
 cmake -S . -B build-host -DCANOKEY_PROFILE=full \
   -DPython3_EXECUTABLE="$PWD/.venv-host/bin/python"
-cmake --build build-host --target fido-hid-over-udp
+cmake --build build-host --target fido-hid-over-udp canokey-virt-card host-regressions
 ctest --test-dir build-host -R '^virtual-' --output-on-failure
 ```
 
@@ -34,7 +34,7 @@ whereas the Rust correctness suite uses python-fido2 2.x or newer.
 
 The full APDU replay host build also includes this tool. `BUILD_TESTING` controls
 regression registration. See the [host test guide](../../docs/testing/README.md)
-for the independent LittleFS helper tests.
+for the native storage fixture and transport tests.
 The PC/SC IFD library also uses this crate. Native host identity queries return
 the synthetic firmware version `0.0.0` and product `CanoKey Rust Virtual Card`;
 these are host compatibility identifiers, not device release metadata.

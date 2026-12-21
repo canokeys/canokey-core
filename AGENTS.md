@@ -94,8 +94,8 @@ Keep feature guards and zero-applet builds valid. Public declarations must match
 C/Rust ABI sizes and signatures.
 
 Run the affected Rust suites and CTest integrations described in
-[testing](docs/testing/README.md). Check both DevKit and NFCC for shared core,
-crypto or build changes; preserve the 48-vector/ResumeLoader boot gate. Record
+[testing](docs/testing/README.md). For shared Core, crypto or build changes on CIU,
+check Dev, Canary, Canary 2 and Air. Preserve the 48-vector/ResumeLoader boot gate. Record
 pre-existing overflow separately; never flash oversized diagnostic images.
 Linux ASan/LeakSanitizer results are required before claiming native cleanup is
 leak-free. Physical tests mutate credentials and need a dedicated resettable device.
