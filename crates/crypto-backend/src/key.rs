@@ -7,7 +7,6 @@ use canokey_platform_api::{
 unsafe extern "C" {
     fn ck_key_ec_generate(alg: u8, key: *mut KeyMaterial, public_out: *mut u8) -> i32;
     fn ck_key_ec_validate(alg: u8, key: *mut KeyMaterial) -> i32;
-    fn ck_key_ec_public(alg: u8, key: *mut KeyMaterial, out: *mut u8) -> i32;
     fn ck_key_ec_sign(
         alg: u8,
         key: *mut KeyMaterial,
@@ -40,6 +39,7 @@ unsafe extern "C" {
 }
 
 pub(super) fn operate(
+    native: &mut canokey_crypto_native::Native,
     op: KeyOperation,
     algorithm: u8,
     key: &mut KeyMaterial,
@@ -86,7 +86,7 @@ pub(super) fn operate(
             Generate => ck_key_ec_generate(algorithm, key, core::ptr::null_mut()),
             GeneratePublic => ck_key_ec_generate(algorithm, key, out.as_mut_ptr()),
             Validate => ck_key_ec_validate(algorithm, key),
-            Public => ck_key_ec_public(algorithm, key, out.as_mut_ptr()),
+            Public => native.public_from_workspace(algorithm, &mut key.bytes, out),
             EcSign => ck_key_ec_sign(
                 algorithm,
                 key,

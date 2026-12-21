@@ -29,7 +29,6 @@ static inline int ck_ecc_complete_key(key_type_t alg, ecc_key_t *key) {
 /* The caller selects a supported ECC algorithm and supplies sufficient output. */
 int32_t ck_key_ec_generate(uint8_t alg, rsa_key_t *material, uint8_t *public_out);
 int32_t ck_key_ec_validate(uint8_t alg, rsa_key_t *material);
-int32_t ck_key_ec_public(uint8_t alg, rsa_key_t *material, uint8_t *output);
 int32_t ck_key_ec_sign(uint8_t alg, rsa_key_t *material, const uint8_t *input, size_t length, uint8_t *output,
                        size_t capacity);
 int32_t ck_key_ec_agree(uint8_t alg, rsa_key_t *material, const uint8_t *input, size_t length, uint8_t *output);

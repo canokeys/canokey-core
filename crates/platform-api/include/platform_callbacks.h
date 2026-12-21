@@ -23,16 +23,15 @@ int32_t ck_platform_write(uint8_t file, const uint8_t *input, size_t length);
  * atomically replaces the region while retaining other bytes. size returns
  * -1 for missing. random returns 0 on success. progress may send transport
  * keepalive but must never reenter Rust; 0 cancels presence wait. HMAC is
- * computed in Rust over canokey-crypto SHA (crypto-backend src/mac.rs). */
+ * computed in canokey-crypto-native over the selected SHA implementation. */
 int32_t ck_platform_size(uint8_t file);
 int32_t ck_platform_resize(uint8_t file, uint32_t length);
 int32_t ck_platform_read_at(uint8_t file, uint32_t offset, uint8_t *output, size_t length);
 int32_t ck_platform_write_at(uint8_t file, uint32_t offset, const uint8_t *input, size_t length);
 int32_t ck_platform_usage(uint32_t *used, uint32_t *total);
 int32_t ck_platform_random(uint8_t *output, size_t length);
-/* CTAP primitives. sha256 must complete or halt. aes256 is in-place CBC without
- * padding over whole 16-byte blocks, leaves iv unchanged and returns 0 on success. */
-void ck_platform_sha256(const uint8_t *input, size_t length, uint8_t output[32]);
+/* CTAP aes256 applies unpadded in-place CBC to whole 16-byte blocks,
+ * leaves iv unchanged and returns 0 on success. */
 int32_t ck_platform_aes256(uint8_t encrypt, const uint8_t key[32], const uint8_t iv[16], uint8_t *data, size_t length);
 /* Stack-report diagnostics only: names the key operation and algorithm whose
  * call path the product is measuring. Not imported by ordinary builds. */

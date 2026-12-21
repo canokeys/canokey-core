@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 [workspace]
 members = ["crates/protocol", "crates/ctap", "crates/transport", "crates/platform-api", "crates/crypto-backend", "crates/core", "crates/ffi", "crates/virtual-card", "tests/card"]
-exclude = ["third_party/minicbor"]
+exclude = ["third_party/minicbor", "third_party/canokey-crypto/rust"]
 resolver = "3"
 [profile.release]
 opt-level = "z"

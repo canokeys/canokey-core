@@ -14,10 +14,6 @@
 _Static_assert(ED448 == CK_ALG_ED448 && X448 == CK_ALG_X448 && MLDSA87 == CK_ALG_MLDSA87 &&
                    MLKEM1024 == CK_ALG_MLKEM1024,
                "Rust algorithm IDs follow key_type_t");
-enum {
-  ECC_SCRATCH_OFFSET = (sizeof(ecc_key_t) + sizeof(uint32_t) - 1) & ~(sizeof(uint32_t) - 1),
-  ECC_SCRATCH_BYTES = CK_KEY_BYTES - ECC_SCRATCH_OFFSET,
-};
 _Static_assert(sizeof(ecc_key_t) == MAX_EC_PRIVATE_KEY + MAX_EC_PUBLIC_KEY &&
                    offsetof(ecc_key_t, pub) == MAX_EC_PRIVATE_KEY,
                "ECC workspace ABI");
@@ -45,32 +41,13 @@ __attribute__((noinline)) int32_t ck_sm2_message_digest(ecc_key_t *key, const ui
 
 #endif
 
-// Isolate message-signing scratch from Weierstrass operations under LTO.
-static __attribute__((noinline)) int eddsa_message_sign(key_type_t alg, ecc_key_t *key, const uint8_t *input,
-                                                        size_t length, uint8_t *out) {
-  if (ck_ecc_complete_key(alg, key) != 0 || ecc_sign(alg, key, input, length, out) != 0) {
-    return -1;
-  }
-  return (int)SIGNATURE_LENGTH[alg];
-}
-
 // Native ECC borrows the aligned payload of the shared RSA-capacity workspace.
 static ecc_key_t *ecc_view(rsa_key_t *material) {
   return (ecc_key_t *)(void *)((uint8_t *)material + CK_KEY_METADATA_BYTES);
 }
 
-static int32_t export_ecc_public(uint8_t alg, const ecc_key_t *key, uint8_t *out) {
-  memcpy(out, key->pub, PUBLIC_KEY_LENGTH[alg]);
-#if defined(CANOKEY_APPLET_OPENPGP) || defined(CANOKEY_APPLET_PIV)
-  if (alg == X25519) swap_big_number_endian(out);
-#endif
-  return (int32_t)PUBLIC_KEY_LENGTH[alg];
-}
-
 int32_t ck_key_ec_generate(uint8_t alg, rsa_key_t *material, uint8_t *public_out) {
-  ecc_key_t *key = ecc_view(material);
-  if (ecc_generate(alg, key) != 0) return -1;
-  return public_out ? export_ecc_public(alg, key, public_out) : 0;
+  return ecc_generate_bytes(alg, ecc_view(material), public_out);
 }
 
 int32_t ck_key_ec_validate(uint8_t alg, rsa_key_t *material) {
@@ -78,21 +55,9 @@ int32_t ck_key_ec_validate(uint8_t alg, rsa_key_t *material) {
   return ecc_verify_private_key(alg, key) ? ck_ecc_complete_key(alg, key) : -1;
 }
 
-int32_t ck_key_ec_public(uint8_t alg, rsa_key_t *material, uint8_t *out) {
-  ecc_key_t *key = ecc_view(material);
-  if (ck_ecc_complete_key(alg, key) != 0) return -1;
-  return export_ecc_public(alg, key, out);
-}
-
 int32_t ck_key_ec_sign(uint8_t alg, rsa_key_t *material, const uint8_t *input, size_t n, uint8_t *out,
                        size_t capacity) {
-  if (capacity < SIGNATURE_LENGTH[alg]) return -1;
-  ecc_key_t *key = ecc_view(material);
-  if (alg == ED25519 || alg == ED448) return eddsa_message_sign(alg, key, input, n, out);
-  if (!IS_SHORT_WEIERSTRASS(alg) || n != PRIVATE_KEY_LENGTH[alg]) return -1;
-  uint8_t *scratch = (uint8_t *)key + ECC_SCRATCH_OFFSET;
-  if (K__short_weierstrass_sign_with_scratch(alg, key, input, n, out, scratch, ECC_SCRATCH_BYTES) != 0) return -1;
-  return (int32_t)SIGNATURE_LENGTH[alg];
+  return ecc_sign_bytes(alg, ecc_view(material), CK_KEY_BYTES, input, n, out, capacity);
 }
 
 #ifdef CANOKEY_APPLET_CTAP
@@ -120,8 +85,7 @@ int32_t ck_key_es384_sign(rsa_key_t *material, const uint8_t *input, size_t n, u
 #endif
 
 int32_t ck_key_ec_agree(uint8_t alg, rsa_key_t *material, const uint8_t *input, size_t n, uint8_t *out) {
-  if (alg == ED25519 || n != PUBLIC_KEY_LENGTH[alg] || ecdh(alg, ecc_view(material)->pri, input, out) != 0) return -1;
-  return (int32_t)PRIVATE_KEY_LENGTH[alg];
+  return ecc_agree_bytes(alg, ecc_view(material), input, n, out, MAX_EC_PUBLIC_KEY);
 }
 
 #include <aes.h>

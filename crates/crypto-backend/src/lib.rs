@@ -7,20 +7,27 @@ use canokey_platform_api::{Crypto, CryptoError};
 /// Each `Crypto` method is compiled under the same applet condition as the
 /// trait method, so an applet enabled in platform-api without the matching
 /// crypto-backend applet fails to build instead of returning Failure.
-/// The marker prevents transferring a borrowed hardware session across threads.
-pub struct CryptoBackend(core::marker::PhantomData<*mut ()>);
+/// The native token keeps this session on the owning thread.
+pub struct CryptoBackend {
+    _native: canokey_crypto_native::Native,
+}
 
 impl CryptoBackend {
     /// # Safety
     /// All native platform access, including callbacks and other backend values,
     /// must remain serialized for this value's entire lifetime. Native global
     /// storage, crypto scratch and presence state are not independently locked.
+    /// The platform must meet the provider contract of
+    /// [`canokey_crypto_native::Native::new`].
     pub unsafe fn new() -> Self {
-        Self(core::marker::PhantomData)
+        Self {
+            // SAFETY: the caller owns the complete native session.
+            _native: unsafe { canokey_crypto_native::Native::new() },
+        }
     }
 }
 
-#[cfg(any(feature = "platform-mac", feature = "platform-hmac"))]
+#[cfg(feature = "platform-mac")]
 mod mac;
 #[cfg(feature = "platform-random")]
 unsafe extern "C" {
@@ -61,7 +68,6 @@ unsafe extern "C" {
 #[cfg(feature = "ctap")]
 unsafe extern "C" {
     fn ck_crypto_p384_sign(scalar: *const u8, digest: *const u8, out: *mut u8) -> i32;
-    fn ck_platform_sha256(input: *const u8, length: usize, out: *mut u8);
     fn ck_platform_aes256(
         encrypt: u8,
         key: *const u8,
@@ -106,9 +112,8 @@ impl Crypto for CryptoBackend {
     #[cfg(feature = "ctap")]
     #[inline]
     fn sha256(&mut self, input: &[u8], out: &mut [u8; 32]) -> Result<(), CryptoError> {
-        unsafe {
-            ck_platform_sha256(input.as_ptr(), input.len(), out.as_mut_ptr());
-        }
+        use canokey_crypto_native::api::Sha256;
+        self._native.sha256(input, out);
         Ok(())
     }
     #[cfg(feature = "ctap")]
@@ -199,7 +204,7 @@ impl Crypto for CryptoBackend {
         input: &[u8],
         out: &mut [u8],
     ) -> Result<usize, CryptoError> {
-        key::operate(op, algorithm, key, input, out)
+        key::operate(&mut self._native, op, algorithm, key, input, out)
     }
 
     #[inline]
@@ -212,7 +217,7 @@ impl Crypto for CryptoBackend {
     ) -> Result<(), CryptoError> {
         #[cfg(feature = "platform-mac")]
         {
-            mac::mac(algorithm, key, input, out)
+            mac::mac(&mut self._native, algorithm, key, input, out)
         }
         #[cfg(not(feature = "platform-mac"))]
         {
@@ -235,7 +240,10 @@ impl Crypto for CryptoBackend {
     #[inline]
     fn hmac_sha1(&mut self, key: &[u8; 20], input: &[u8], out: &mut [u8; 20]) {
         #[cfg(feature = "platform-hmac")]
-        mac::sha1(key, input, out);
+        {
+            use canokey_crypto_native::api::HmacSha1;
+            self._native.hmac_sha1(key, input, out);
+        }
         #[cfg(not(feature = "platform-hmac"))]
         {
             // Without a provider this infallible ABI leaves output untouched.

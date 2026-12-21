@@ -10,7 +10,7 @@ The root Cargo workspace contains eight product crates and the test card crate.
 | platform-api | Capability contracts and backend binding | None |
 | core | Applets, authorization, records, session routing and workflows | ctap, transport, protocol, platform-api |
 | ffi | Pointer validation, serialized runtime access, IRQ/main-loop handoff | core, transport, protocol, platform-api, optional crypto-backend |
-| crypto-backend | `Crypto` backend over canokey-crypto: C imports and facades | platform-api contracts and C primitives |
+| crypto-backend | Applet selection and native `Crypto` adapter | platform-api, canokey-crypto-native and C primitives |
 | virtual-card | Host storage and virtual-card integration | ffi, core, crypto-backend, protocol, platform-api |
 | `tests/card` | Test card and regression fixtures | core, protocol, platform-api, crypto-backend, optional ffi |
 
@@ -137,22 +137,25 @@ maps applet names to what it compiles, exactly once:
 | Crate | Maps applets to |
 | --- | --- |
 | platform-api | the `storage-staging` contract |
-| crypto-backend | C crypto primitives (`platform-hmac`, `platform-mac`, `platform-key`, …) |
+| crypto-backend | Shared Rust capabilities and C primitives (`platform-hmac`, `platform-mac`, `platform-key`, …) |
 | ffi | C-callback capabilities (`storage`, `platform-device`, `platform-serial`) |
 
 Consumers forward applet names, never another crate's capability features;
 CIU's record storage, which selects `platform-random` directly, is the one
 exception.
 
-MAC and HMAC-SHA1 are Rust (`crypto-backend/src/mac.rs`) over the product's
-canokey-crypto `sha1`/`sha256`/`sha512` functions, so products supply SHA,
-not HMAC. The Rust code reserves each SHA context on the stack: a product
-passes its exact context sizes and alignment as
-`CANOKEY_SHA{1,256,512}_CONTEXT_BYTES` and `CANOKEY_SHA_CONTEXT_ALIGN` to Cargo
-and as `CK_SHA*_CONTEXT_BYTES` and `CK_SHA_CONTEXT_ALIGN` to `c/mac_crypto.c`,
-which checks them against the C contexts. Without them both sides reserve
-`HASH_STATE_BYTES` with 8-byte alignment. `mac-crypto` tests the `mac-fixture`
-example against canokey-crypto's C HMAC and RFC vectors.
+[crypto-backend](../../crates/crypto-backend/Cargo.toml) maps applets to
+[shared Rust capabilities](../../third_party/canokey-crypto/rust/README.md)
+from the same checkout as the C library. The serialized backend owns one
+native token. PASS selects HMAC-SHA1. OATH selects all three HMACs. CTAP
+selects SHA-256 and HMAC-SHA256/512. Core maps MAC selectors and clears
+unused output bytes. `c/mac_crypto.c` checks native reservations against
+the ABI used by Rust.
+
+Key applets borrow the session workspace for ECC public-key export.
+The C adapters pass its fixed scratch size to the shared signer so LTO
+can discard the standalone path. Core retains streaming state, record
+codecs and authorization.
 
 `Crypto` methods have no default bodies and crypto-backend compiles each one
 under the trait's own applet condition. An applet enabled in platform-api

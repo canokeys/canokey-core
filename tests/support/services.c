@@ -175,10 +175,6 @@ int32_t ck_platform_stage(uint8_t operation, uint8_t id, const uint8_t *b, size_
 #endif
 
 #ifdef WITH_CTAP
-void ck_platform_sha256(const uint8_t *input, size_t n, uint8_t out[32]) {
-  unsigned length;
-  assert(EVP_Digest(input, n, out, &length, EVP_sha256(), NULL) && length == 32);
-}
 int32_t ck_platform_aes256(uint8_t encrypt, const uint8_t key[32], const uint8_t iv[16], uint8_t *data, size_t n) {
   EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
   if (!ctx) return -1;
