@@ -317,6 +317,9 @@ unsafe fn serve_usb<P: FirmwareProvider>(mode_at_boot: bool) -> Stop {
             if !mode_at_boot && detect_nfc(false) {
                 return Stop::Reset;
             }
+            // Resets and reconfiguration can recur after enumeration. Only
+            // the full service acknowledges the generation and rearms OUT.
+            service_usb::<P>();
             #[cfg(feature = "ctap")]
             P::sample_presence();
             #[cfg(feature = "usb-hid")]

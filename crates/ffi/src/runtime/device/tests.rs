@@ -290,10 +290,14 @@ pub(crate) mod transport {
             let mut b = board();
             assert_eq!(b.installed, 1);
             assert_eq!(b.usb, 1);
-            assert_eq!(b.clock, CLOCK_USB_STARTUP);
-            assert_eq!(b.checks, 0);
             assert_eq!(b.hid + b.ccid + b.webusb, 0);
             b.usb_services += 1;
+            if b.clock == CLOCK_USB_OPERATING {
+                assert_eq!(b.checks, usize::from(CRYPTO_CHECK_COUNT));
+                return;
+            }
+            assert_eq!(b.clock, CLOCK_USB_STARTUP);
+            assert_eq!(b.checks, 0);
             // Simulate a persisted ADMIN change delivered before the cable is removed.
             match b.scenario {
                 DisableNfc => b.flags &= !config::NFC,
@@ -454,7 +458,7 @@ fn device_boot_modes_failures_settings_and_loop() {
                 assert_eq!(b.usb, 1);
                 assert_eq!(b.checks, 3);
                 assert_eq!(b.irq, 0);
-                assert_eq!(b.usb_services, 1);
+                assert_eq!(b.usb_services, 2);
                 assert_eq!(b.ccid, 1);
                 assert_eq!(b.hid, 1);
                 assert_eq!(b.keyboard, 1);
@@ -631,7 +635,7 @@ fn device_samples_mode_once_and_keeps_it_until_reset() {
         assert_eq!(b.pin_reads, usize::from(scenario != NfcDisabled));
         assert_eq!(b.active, nfc);
         assert_eq!(b.nfc_loop, usize::from(nfc));
-        assert_eq!(b.usb_services, usize::from(!nfc));
+        assert_eq!(b.usb_services, if nfc { 0 } else { 2 });
         assert_eq!(b.ccid, usize::from(!nfc));
     }
 }

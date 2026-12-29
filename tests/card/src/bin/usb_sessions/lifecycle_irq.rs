@@ -52,7 +52,7 @@ impl Memory for InterruptibleMemory {
     }
 }
 
-fn reconfigure(reset: bool) {
+pub(super) fn reconfigure(reset: bool) {
     if reset {
         hw(|h| {
             h.address = 0;

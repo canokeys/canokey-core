@@ -13,11 +13,15 @@ The LittleFS storage runner is also Rust; C models flash faults and calls the
 runner through explicit test-only function pointers. `ffi-entry`
 checks invalid pointer/length pairs and overlapping certificate responses.
 `hid-core` and `usb-sessions` are Rust binaries using direct storage, device
-and staging fakes. The USB session fixture retains C imports only for the DCD
-and clock/timer boundary. It covers cross-transport ownership, immutable IN
+and staging fakes. The USB session fixture supplies board, DCD and timer
+callbacks in Rust. It covers cross-transport ownership, immutable IN
 packets, reset cleanup, IRQ arrival boundaries and CCID presence polling during
 HID execution. Its Provider also selects the presence-progress path; no
 platform storage/device/staging C callbacks are linked into these binaries.
+The `usb-device-bus-reset` and `usb-device-reconfigure` cases run the firmware
+entrypoint through initial enumeration and inject BUSRST or SET_CONFIGURATION
+0 → 1 between normal loop iterations. The host checks OUT rearming and a CCID
+slot-status round trip without calling USB service or class polls itself.
 The Rust `apdu-replay` binary uses the same composition and retains the existing
 line protocol, response draining, slot-power and fault-injection controls.
 The PC/SC driver is a Rust cdylib exposing the IFD handler v3 ABI. `pcsc-abi`

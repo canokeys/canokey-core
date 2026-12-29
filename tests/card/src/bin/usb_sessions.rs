@@ -10,6 +10,9 @@ use canokey_protocol::{ccid as ccid_wire, ctaphid as hid_wire, usb as usb_wire};
 use canokey_test_card::transport::{self, SCRATCH_BYTES};
 use lifecycle_irq::Fake;
 use std::cell::RefCell;
+#[cfg(not(feature = "transport-nfc"))]
+#[path = "usb_sessions/device_loop.rs"]
+mod device_loop;
 #[path = "usb_sessions/envelopes.rs"]
 mod envelopes;
 #[path = "usb_sessions/lifecycle_irq.rs"]
@@ -111,7 +114,7 @@ extern "C" fn ck_device_delay(ms: i32) {
     portable_webusb::drain_during_delay();
 }
 #[unsafe(no_mangle)]
-extern "C" fn ck_timer_set_timeout(_: Option<unsafe extern "C" fn()>, _: u16) {}
+extern "C" fn ck_timer_arm(_: u16) {}
 #[unsafe(no_mangle)]
 extern "C" fn ck_usb_dcd_lock() -> u32 {
     hw(|h| {
@@ -518,6 +521,12 @@ fn main() {
         return;
     }
     transport::device_hooks(now, progress);
+    #[cfg(not(feature = "transport-nfc"))]
+    match std::env::args().nth(1).as_deref() {
+        Some("--bus-reset") => device_loop::run(true),
+        Some("--reconfigure") => device_loop::run(false),
+        _ => (),
+    }
     assert_eq!(unsafe { engine::install::<Fake>() }, 0);
     configure();
     loops();
