@@ -311,7 +311,7 @@ def pin_regressions(c, wire, host):
     c.cmd("unauthorized_retry_policy", 0xf2, data=bytes([4, 5, 6]), status=0x6982)
     c.verify(0x81)
     c.cmd("short_pw1", 0x20, 0, 0x81, b"1234", status=0x6700)
-    for status in (0x6982, 0x6982, 0x6983):
+    for status in (0x63c2, 0x63c1, 0x6983):
         c.cmd("wrong_pw1", 0x20, 0, 0x81, b"123465", status=status)
     c.reset()
     c.verify(0x81)
@@ -320,7 +320,7 @@ def pin_regressions(c, wire, host):
     c.cmd("reselect_pw3", 0x20, 0, 0x83, le=None)
     c.cmd("change_invalid_p1", 0x24, 1, 0x81, b"123456", status=0x6a86)
     c.cmd("change_short_new_pin", 0x24, 0, 0x81, b"1234561234", status=0x6700)
-    c.cmd("change_wrong_old_pin", 0x24, 0, 0x81, b"1234651234", status=0x6982)
+    c.cmd("change_wrong_old_pin", 0x24, 0, 0x81, b"1234651234", status=0x63c2)
     c.cmd("change_valid_pin", 0x24, 0, 0x81, b"123456654321")
     c.verify(0x82, b"654321")
     c.put(0xd3, b"abcdefgh")
@@ -331,10 +331,13 @@ def pin_regressions(c, wire, host):
     c.reset() # Reset code is disabled for retry-policy status checks.
     c.cmd("retry_policy_short", 0xf2, data=bytes([4, 5]), status=0x6700)
     c.cmd("retry_policy_long", 0xf2, data=bytes([4, 5, 6, 7]), status=0x6700)
-    c.cmd("retry_policy", 0xf2, data=bytes([4, 5, 6]))
-    assert c.get(0xc4)[4:] == bytes([4, 0, 6])
+    c.cmd("retry_policy", 0xf2, data=bytes([4, 5, 15]))
+    assert c.get(0xc4)[4:] == bytes([4, 0, 15])
     c.cmd("pw1_policy_query", 0x20, 0, 0x81, le=None, status=0x63c4)
     c.verify(0x81)
+    c.verify()
+    c.cmd("wrong_pw3", 0x20, 0, 0x83, b"12345679", le=None, status=0x63ce)
+    c.cmd("wrong_pw3_revokes_grant", 0x20, 0, 0x83, le=None, status=0x63ce)
     c.verify()
     if host:
         wire.command("FAIL_WRITE 6") # PgpPw3, after PW1/reset-code updates.

@@ -230,8 +230,11 @@ fn reset_retry_counter_distinguishes_unset_and_blocked_code() {
         c.command(ins::PUT_DATA, reset_code_tag, b"abcdefgh"),
         Ok((0, Sw::SUCCESS))
     );
-    for _ in 1..pin::DEFAULT_RETRIES {
-        assert_eq!(c.command(reset, pw1_ref, b"wrong RC654321"), unauthorized);
+    for remaining in (1..pin::DEFAULT_RETRIES).rev() {
+        assert_eq!(
+            c.command(reset, pw1_ref, b"wrong RC654321"),
+            Err(Sw::retries(remaining))
+        );
     }
     assert_eq!(c.command(reset, pw1_ref, b"wrong RC654321"), blocked);
     assert_eq!(c.command(reset, pw1_ref, b"abcdefgh654321"), blocked);

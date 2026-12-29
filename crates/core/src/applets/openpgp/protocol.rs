@@ -497,6 +497,7 @@ impl From<super::domain::Error> for Sw {
             Error::Storage | Error::Crypto => Sw::UNABLE_TO_PROCESS,
             Error::Data => Sw::WRONG_DATA,
             Error::Length => Sw::WRONG_LENGTH,
+            Error::Retries(n) => Sw::retries(n),
             Error::Blocked => Sw::AUTHENTICATION_BLOCKED,
             Error::Unauthorized => Sw::SECURITY_STATUS_NOT_SATISFIED,
             Error::Missing => Sw::REFERENCE_NOT_FOUND,

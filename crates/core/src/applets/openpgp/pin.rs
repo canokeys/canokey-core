@@ -31,7 +31,7 @@ fn error(e: pin_mechanism::Error) -> Error {
         pin_mechanism::Error::Persistence => Error::Storage,
         pin_mechanism::Error::Length => Error::Length,
         pin_mechanism::Error::Blocked => Error::Blocked,
-        pin_mechanism::Error::Retries(_) => Error::Unauthorized,
+        pin_mechanism::Error::Retries(n) => Error::Retries(n),
     }
 }
 pub fn create(

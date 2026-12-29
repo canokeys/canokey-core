@@ -59,8 +59,12 @@ GET CHALLENGE, and CanoKey retry-limit command F2 (a vendor extension, not
 part of OpenPGP Card 3.4). ADMIN 03 resets OpenPGP after
 ADMIN authentication; the ADMIN factory-reset workflow also resets OpenPGP.
 
-`RESET RETRY COUNTER` with `P1=00` returns `6982` when RC is unset and
-`6983` when a configured RC is blocked. `P1=02` requires PW3 authorization.
+An incorrect PW1 or PW3 in `VERIFY` or `CHANGE REFERENCE DATA`, or an
+incorrect reset code in `RESET RETRY COUNTER` with `P1=00`, returns `63Cx`
+with the remaining attempts after the failed check. The last failed attempt
+and further checks of a blocked credential return `6983`. `RESET RETRY COUNTER`
+returns `6982` for an unset reset code with `P1=00` or missing PW3 authorization
+with `P1=02`.
 
 Supported algorithms remain RSA-2048/3072/4096, P-256, secp256k1, P-384, P-521,
 Ed25519/Ed448 for SIG and AUT, and X25519/X448 for DEC.

@@ -115,6 +115,7 @@ pub enum Error {
     Unauthorized,
     Missing,
     Presence,
+    Retries(u8),
 }
 
 pub(super) mod key_role {
