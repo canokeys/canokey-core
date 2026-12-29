@@ -105,7 +105,7 @@ def case(wire, stimulus):
         else:
             raise AssertionError('GetInfo response did not terminate')
         info = cbor.decode(bytes(payload))
-        assert info[5] == 1296 and info[9] == ['nfc', 'usb'], info
+        assert info[5] == 1296 and info[0x09] == info[0x1A] == ['nfc', 'usb'], info
         assert info[4]['rk'] is True and info[4]['clientPin'] is False, info[4]
         result['continuation_bytes'] = len(payload)
         # A fresh command also proves the same selected FIDO context survives.

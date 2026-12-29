@@ -44,6 +44,7 @@ def run(wire):
     info = call(4)
     assert info[3] == AAGUID
     assert info[5] == 1296
+    assert info[0x09] == info[0x1A] == ["usb"]
     assert "FIDO_2_3" in info[1]
     assert {"minPinLength", "thirdPartyPayment"} <= set(info[2])
     assert info[4] == {"rk": True, "alwaysUv": False,

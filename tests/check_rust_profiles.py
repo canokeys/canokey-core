@@ -38,7 +38,26 @@ def check(name, features, package="canokey-ffi"):
     )
 
 
+def check_ctap_transports():
+    # Standalone HID can coexist with NFC without the full USB device stack
+    # or the wired ADMIN settings. Check Cargo's resolved Core capabilities.
+    for interfaces, expected in (
+        ("nfc,ctap", {"ctap-nfc"}),
+        ("nfc,usb-hid", {"ctap-nfc", "ctap-usb"}),
+        ("nfc,usb-device,ctap", {"ctap-nfc", "ctap-usb", "usb"}),
+    ):
+        features = subprocess.check_output(
+            ["cargo", "tree", "-p", "canokey-ffi", "--no-default-features",
+             "--features", interfaces, "--edges", "normal", "--invert", "canokey-core",
+             "--depth", "0", "--format", "{f}"], cwd=ROOT, text=True,
+        )
+        actual = set(features.strip().split(",")) & {"ctap-nfc", "ctap-usb", "usb"}
+        if actual != expected:
+            raise SystemExit(f"{interfaces}: expected {sorted(expected)}, got {sorted(actual)}")
+
+
 def main():
+    check_ctap_transports()
     for name, applets in {**PROFILES, **CROSS_APPLET_PROFILES}.items():
         for backend in ("static-backend", "dynamic-backend"):
             check(f"{name}/{backend}", (backend, *applets))

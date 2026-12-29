@@ -24,7 +24,7 @@ usb-ccid = []
 usb-device = ["usb-ccid", "canokey-core/usb"]
 usb-webusb = ["usb-device"]
 # HID commands execute through the CTAP applet and its shared session.
-usb-hid = ["ctap"]
+usb-hid = ["ctap", "canokey-core/ctap-usb"]
 # Keyboard reports are produced by PASS credential output policy and sent
 # through the USB device runtime, arbitrating with CCID for shared scratch.
 usb-keyboard = ["pass", "usb-device"]

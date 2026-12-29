@@ -66,6 +66,7 @@ jobs:
         - { package: canokey-core, profile: openpgp, features: openpgp }
         - { package: canokey-core, profile: piv, features: piv }
         - { package: canokey-core, profile: ctap, features: ctap }
+        - { package: canokey-core, profile: ctap-nfc-only, features: "ctap,ctap-nfc" }
         - { package: canokey-core, profile: ndef, features: ndef }
         - { package: canokey-core, profile: full, features: "admin,pass,oath,openpgp,piv,ctap,ndef" }
         # Product capabilities: `touch` selects the five-gesture factory reset,

@@ -43,6 +43,11 @@ through its platform profile.
   changePIN, legacy getPinToken and getPinUvAuthTokenUsingPinWithPermissions.
   GetInfo reports the actual configured-PIN flag and protocols `[1, 2]`.
 - GetInfo's product capabilities are declared in `crates/core/codegen/ctap.rs`.
+  Both `transports` (0x09) and `transportsForReset` (0x1A) list the product's
+  interfaces. NFC-only builds report `["nfc"]`, wired builds report `["usb"]`
+  and dual-interface builds report `["nfc", "usb"]` on either connection.
+  Standalone HID enables `ctap-usb` independently of wired ADMIN settings.
+  CTAP builds without either transport feature retain the USB default.
   The host-only `canokey-ctap::schema::get_info` compiler owns standard field
   identifiers, map/array counts, PIN protocol order and algorithm envelopes.
   It coalesces fixed bytes into immutable Flash fragments; the shared runtime

@@ -3,7 +3,13 @@
 pub fn generate_info(firmware: u32) {
     use canokey_ctap::credential::Scheme;
     use canokey_ctap::schema::{Algorithm, Boolean, Field, get_info};
-    let nfc = std::env::var_os("CARGO_FEATURE_CTAP_NFC").is_some();
+    // Reset is available on every credential transport. Standalone CTAP
+    // builds without an NFC interface retain the wired default.
+    let transports: &[&str] = match (cfg!(feature = "ctap-nfc"), cfg!(feature = "ctap-usb")) {
+        (true, true) => &["nfc", "usb"],
+        (true, false) => &["nfc"],
+        (false, _) => &["usb"],
+    };
     let algorithms: Vec<_> = [
         Scheme::P256,
         Scheme::Ed25519,
@@ -52,7 +58,7 @@ pub fn generate_info(firmware: u32) {
         Field::PinUvAuthProtocols,
         Field::MaxCredentialCountInList(16),
         Field::MaxCredentialIdLength(34),
-        Field::Transports(if nfc { &["nfc", "usb"] } else { &["usb"] }),
+        Field::Transports(transports),
         Field::Algorithms(&algorithms),
         Field::MaxSerializedLargeBlobArray(4096),
         Field::ForcePinChange,
@@ -63,7 +69,7 @@ pub fn generate_info(firmware: u32) {
         Field::RemainingDiscoverableCredentials,
         Field::AttestationFormats(&["packed"]),
         Field::LongTouchForReset,
-        Field::TransportsForReset(&["nfc", "usb"]),
+        Field::TransportsForReset(transports),
         Field::MaxPinLength(63),
         Field::AuthenticatorConfigCommands(&[0x02, 0x03, 0x04]),
     ]);

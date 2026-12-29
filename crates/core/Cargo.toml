@@ -17,11 +17,13 @@ canokey-platform-api = { path = "../platform-api", default-features = false }
 canokey-protocol = { path = "../protocol" }
 cfg_aliases = "0.2.1"
 [features]
-# Declares the product NFC capability without installing the CTAP applet.
+# Transport capabilities do not install the CTAP applet. Standalone HID
+# advertises USB without enabling the wired ADMIN settings.
 ctap-nfc = []
+ctap-usb = []
 # USB enables wired ADMIN settings. The touch pad selects the five-gesture
 # factory reset policy independently of the available transports.
-usb = []
+usb = ["ctap-usb"]
 touch = []
 dynamic-backend = []
 static-backend = []

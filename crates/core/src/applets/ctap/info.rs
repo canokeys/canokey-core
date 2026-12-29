@@ -91,12 +91,18 @@ mod tests {
             e.u8(6).array(2).u8(1).u8(2);
             e.u8(7).u8(credential_request::MAX_LIST as u8);
             e.u8(8).u8(credential::ID_BYTES as u8);
-            e.u8(9);
-            if cfg!(feature = "ctap-nfc") {
-                e.array(2).str("nfc").str("usb");
-            } else {
-                e.array(1).str("usb");
-            }
+            let transports = |e: &mut Encoder<&mut [u8]>| {
+                let nfc = cfg!(feature = "ctap-nfc");
+                let usb = cfg!(feature = "ctap-usb") || !nfc;
+                e.array(u64::from(nfc) + u64::from(usb));
+                if nfc {
+                    e.str("nfc");
+                }
+                if usb {
+                    e.str("usb");
+                }
+            };
+            transports(e.u8(0x09));
             let algorithms = [-7, -8, -35, -53, -49, -48, -50, sm2_algorithm, -9, -51, -19];
             e.u8(10).array(algorithms.len() as u64);
             for algorithm in algorithms {
@@ -117,7 +123,7 @@ mod tests {
             e.u8(20).u8(Record::CTAP_CREDENTIALS - used);
             e.u8(22).array(1).str("packed");
             e.u8(24).bool(flags & pin::LONG_RESET != 0);
-            e.u8(26).array(2).str("nfc").str("usb");
+            transports(e.u8(0x1a));
             e.u8(29).u8(63);
             e.u8(31).array(3).u8(2).u8(3).u8(4);
             e.finish()
