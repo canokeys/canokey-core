@@ -282,22 +282,18 @@ impl Admin {
             };
         }
         if h.ins == INS_STORAGE_USAGE {
-            return if h.p1 > 1 || h.p2 != 0 {
-                Err(Sw::WRONG_P1P2)
-            } else if le
-                < if h.p1 == 0 {
-                    super::usage::SUMMARY_BYTES as u32
-                } else {
-                    super::usage::APPLET_BYTES as u32
-                }
-            {
-                Err(Sw::WRONG_LENGTH)
+            self.check_empty(h, 0x01)?;
+            let by_applet = h.p1 == 0x01;
+            let required = if by_applet {
+                super::usage::APPLET_BYTES
             } else {
-                super::usage::read(p.storage, h.p1 == 1, w.output).map(|n| {
-                    self.response_len = n;
-                    Action::Response(n as u32)
-                })
+                super::usage::SUMMARY_BYTES
             };
+            if le < required as u32 {
+                return Err(Sw::WRONG_LENGTH);
+            }
+            self.response_len = super::usage::read(p.storage, by_applet, w.output)?;
+            return Ok(Action::Response(self.response_len as u32));
         }
         if h.p1 == 0
             && h.p2 == 0
@@ -364,7 +360,7 @@ impl Admin {
                 if !grants.admin {
                     return Err(Sw::SECURITY_STATUS_NOT_SATISFIED);
                 }
-                self.check_empty(h)?;
+                self.check_empty(h, 0x00)?;
                 return Ok(action);
             }
         }
@@ -374,8 +370,10 @@ impl Admin {
                 return Err(Sw::SECURITY_STATUS_NOT_SATISFIED);
             }
             if h.ins == INS_RESET_NDEF {
+                self.check_empty(h, 0x00)?;
                 return Ok(Action::ResetNdef);
             }
+            self.check_empty(h, 0x01)?;
             crate::applets::ndef::configure_read_only(h.p1, p).map_err(ndef_error)?;
             return Ok(Action::Response(0));
         }
@@ -582,11 +580,9 @@ impl Admin {
         }
         Ok(self.response_len as u32)
     }
-    #[cfg(classic_presence)]
-    // Per-applet reset commands carry no options: P1/P2=00 and no data.
-    // The caller checks ADMIN authorization; this helper checks wire shape only.
-    pub fn check_empty(&self, h: Header) -> Result<(), Sw> {
-        if h.p1 != 0x00 || h.p2 != 0x00 {
+    // Bodyless commands with reserved P2 may use P1 as a selector.
+    fn check_empty(&self, h: Header, max_p1: u8) -> Result<(), Sw> {
+        if h.p1 > max_p1 || h.p2 != 0x00 {
             return Err(Sw::WRONG_P1P2);
         }
         if self.used != 0 {
@@ -604,9 +600,7 @@ impl Admin {
         use crate::runtime::config;
         let io = |_| Sw::UNABLE_TO_PROCESS;
         if h.ins == INS_READ_CONFIG {
-            if h.p1 != 0 || h.p2 != 0 {
-                return Err(Sw::WRONG_P1P2);
-            }
+            self.check_empty(h, 0x00)?;
             let flags = config::flags(p.storage).map_err(io)?;
             // Without USB the LED and WebUSB bytes read as zero: no LED is
             // driven in NFC mode and there is no landing page.
@@ -637,23 +631,23 @@ impl Admin {
             P1_CONFIG_NDEF => config::NDEF,
             #[cfg(feature = "usb")]
             P1_CONFIG_WEBUSB => config::WEBUSB,
-            P1_CONFIG_FEATURES => {
-                if self.used != 0 {
-                    return Err(Sw::WRONG_LENGTH);
-                }
-                if h.p2 & !config::FEATURE_MASK != 0 {
-                    return Err(Sw::WRONG_P1P2);
-                }
-                config::FEATURES
-            }
+            P1_CONFIG_FEATURES => config::FEATURES,
             _ => return Err(Sw::WRONG_P1P2),
         };
+        if self.used != 0 {
+            return Err(Sw::WRONG_LENGTH);
+        }
         let value = if h.p1 == P1_CONFIG_FEATURES {
+            if h.p2 & !config::FEATURE_MASK != 0 {
+                return Err(Sw::WRONG_P1P2);
+            }
             u32::from(h.p2) << config::FEATURE_SHIFT
-        } else if h.p2 & 1 != 0 {
-            mask
         } else {
-            0
+            match h.p2 {
+                0x00 => 0,
+                0x01 => mask,
+                _ => return Err(Sw::WRONG_P1P2),
+            }
         };
         let result = config::update(p.storage, mask, value);
         config::notify(p);

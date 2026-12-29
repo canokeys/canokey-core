@@ -56,7 +56,29 @@ def run(library):
                     return len(output)
                 admin();cmd(5,le=None);cmd(0x13,le=None);oath()
                 cmd(0xdd,sw=0x6d00)
+                # Re-select and prove the key again after a rejected clear.
+                access_key = bytes(range(16))
+                nonce = b'host'
+                def proof(challenge):
+                    return tlv(0x75, hmac.digest(access_key, challenge, 'sha1'))
+                def unlock():
+                    challenge = oath()[0x74]
+                    assert cmd(0xa3, data=proof(challenge) + tlv(0x74, nonce)) == proof(nonce)
+                cmd(3, data=tlv(0x73, b'\x01' + access_key) + tlv(0x74, nonce) + proof(nonce), le=None)
+                bad_clear = tlv(0x73, b'') + b'\x00'
+                cmd(3, data=bad_clear, sw=0x6982, le=None)
+                unlock()
+                cmd(3, data=bad_clear, sw=0x6700, le=None)
+                unlock()
+                cmd(3, le=None)
+                assert 0x74 not in oath()
                 put(b'FH'); put(b'FH',sw=0x6985)
+                cmd(0xa1, data=b'\x00', le=1, sw=0x6700)
+                cmd(0xa5, sw=0x6985)
+                cmd(0x55, 1, data=tlv(0x71, b'FH') + b'\x00', le=None, sw=0x6700)
+                admin()
+                assert cmd(0x43) == b'\x00\x00'
+                oath()
                 inject();calculate(b'FH',1,sw=0x6900);calculate(b'FH',1);calculate(b'FH',2)
                 put(b'FI',0x21,extra=b'\x78\x01')
                 inject();calculate(b'FI',2,0x21,sw=0x6900);calculate(b'FI',2,0x21)

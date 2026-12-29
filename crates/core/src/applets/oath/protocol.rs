@@ -300,7 +300,6 @@ impl State {
 
     fn execute_set_code(
         &mut self,
-        data: &[u8],
         mut c: &mut ByteCursor<'_>,
         store: &mut Store<
             '_,
@@ -313,12 +312,15 @@ impl State {
             impl crate::platform_api::Memory + ?Sized,
         >,
     ) -> Result<(), Sw> {
-        let key = if data.is_empty() {
+        let key = if c.is_empty() {
             &[][..]
         } else {
             field(&mut c, tag::KEY)?
         };
         if key.is_empty() {
+            if !c.is_empty() {
+                return Err(Sw::WRONG_LENGTH);
+            }
             self.session.clear_code(store, mac).map_err(status)?;
         } else {
             if key.len() != SET_CODE_KEY_BYTES {
@@ -432,6 +434,9 @@ impl State {
             return Err(Sw::WRONG_P1P2);
         }
         let name = name(&mut c)?;
+        if !c.is_empty() {
+            return Err(Sw::WRONG_LENGTH);
+        }
         oath_pass::bind(pass, SlotIndex::new(h.p1 - 1).unwrap(), name, h.p2, p)
             .map_err(workflow_status)
     }
@@ -460,11 +465,12 @@ impl State {
             return Err(Sw::SECURITY_STATUS_NOT_SATISFIED);
         }
         validate_parameters(h)?;
-        // SEND REMAINING has no parameter modes: P1/P2=00 continues the
-        // saved credential enumeration, rather than selecting a new page index.
-        if h.ins == INS_SEND_REMAINING {
+        if matches!(h.ins, INS_LIST | INS_SEND_REMAINING) {
             if !data.is_empty() {
                 return Err(Sw::WRONG_LENGTH);
+            }
+            if h.ins == INS_LIST {
+                self.page = Page::List;
             }
             return self.page(le, p);
         }
@@ -483,15 +489,10 @@ impl State {
                 self.execute_delete_rename(h, &mut c, pass, p)?;
             }
             INS_SET_CODE => {
-                self.execute_set_code(data, &mut c, &mut store, &mut mac)?;
+                self.execute_set_code(&mut c, &mut store, &mut mac)?;
             }
             INS_VALIDATE => {
                 self.execute_validate(&mut c, &mut store, &mut mac)?;
-            }
-            INS_LIST => {
-                // P1/P2=00 starts enumeration; continuation uses SEND REMAINING.
-                self.page = Page::List;
-                return self.page(le, p);
             }
             INS_CALCULATE_ALL => {
                 // P1=00; P2=00 returns full MACs, P2=01 dynamic truncation.

@@ -34,9 +34,13 @@ both set to `0x00`. The runtime handles SELECT and GET RESPONSE.
 
 | INS | P1 | Body | Preconditions and result |
 | --- | --- | --- | --- |
+| 07 | 0 | Empty | ADMIN grant, NDEF enabled in the build. Restore the default NDEF message and permissions |
+| 08 | 0 or 1 | Empty | ADMIN grant, NDEF enabled in the build. Allow writes (0) or make NDEF read-only (1) |
 | 20 | 0 | Empty | 9000 if authorized, otherwise 63Cx; does not revoke a grant |
 | 20 | 0 | PIN, 6–64 bytes | Verify, restore retry count durably, grant this session |
 | 21 | 0 | New PIN, 6–64 bytes | ADMIN grant; replace PIN/reset retries, revoke grant |
+| 41 | 0 or 1 | Empty | Return storage usage by volume (0) or by applet (1) |
+| 42 | 0 | Empty | Return the six configuration bytes |
 | 43 | 0 | Empty | ADMIN grant; return two slot descriptions without secrets |
 | 44 | 1 or 2 | `00`, `02 length password enter`, or `03 14 key20` | ADMIN grant; atomically replace slot configuration |
 | 13 | 0 | Empty | ADMIN grant; atomically clear both PASS slots |
@@ -189,6 +193,12 @@ CRC, loader-word exclusion and write-once serial at bytes 16..20. ADMIN `30 00 0
 requires authorization and four serial bytes; `32 00 00` reads four bytes with
 Le >= 4. Missing or invalid identity reads as zeros; a second serial write returns
 6985. Config updates preserve serial, keyboard and algorithm fields.
+
+Authenticated ADMIN `40 P1 P2` requires an empty body. For LED (`0x01`),
+NDEF (`0x04`) and WebUSB landing page (`0x05`), P2 must be `0x00` (off)
+or `0x01` (on). The applet switches (`0x06`) accept a six-bit mask
+(`0x00`–`0x3F`). Invalid parameters return `0x6A86`. Unexpected data
+returns `0x6700` before any configuration update.
 
 Authenticated ADMIN `45 00 <layout>` writes exactly 256 bytes, one
 `{modifier, usage}` pair per ASCII value. It accepts a short-APDU command chain,

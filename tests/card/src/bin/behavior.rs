@@ -310,6 +310,7 @@ fn admin_policy() {
     let mut f = Fixture::new();
     f.select(ADMIN_AID, Sw::SUCCESS);
     const INS_TOUCH: u8 = 0x14;
+    const INS_STORAGE_USAGE: u8 = 0x41;
     const INS_CONFIG_READ: u8 = 0x42;
     f.command(
         INS_TOUCH,
@@ -329,18 +330,33 @@ fn admin_policy() {
             Sw::SECURITY_STATUS_NOT_SATISFIED,
         );
     }
+    for (mode, le) in [(0x00, 2), (0x01, 48)] {
+        f.command(INS_STORAGE_USAGE, mode, 0, &[0], Some(le), Sw::WRONG_LENGTH);
+        assert_eq!(
+            f.command(INS_STORAGE_USAGE, mode, 0, &[], Some(le), Sw::SUCCESS),
+            usize::from(le)
+        );
+    }
+    f.command(INS_CONFIG_READ, 0, 0, &[0], Some(6), Sw::WRONG_LENGTH);
     f.command(INS_CONFIG_READ, 1, 0, &[], Some(6), Sw::WRONG_P1P2);
     f.command(INS_CONFIG_READ, 0, 0, &[], Some(5), Sw::WRONG_LENGTH);
     f.command(INS_CONFIG_READ, 0, 0, &[], Some(6), Sw::SUCCESS);
     assert_eq!(f.buffer[0], 1);
     assert_eq!(f.buffer[1], 0);
     assert_eq!(&f.buffer[3..6], &[1, 1, 0x3f]);
+    let initial_config = f.buffer[..6].to_vec();
     f.command(INS_TOUCH, 0, 0, &[], Some(1), Sw::SUCCESS);
     assert_eq!(f.buffer[0], 1);
     authenticate(&mut f);
     f.command(INS_CONFIG, 6, 0x80, &[], None, Sw::WRONG_P1P2);
     f.command(INS_CONFIG, 6, 0x3f, &[0], None, Sw::WRONG_LENGTH);
     f.command(INS_CONFIG, 0x7f, 0, &[], None, Sw::WRONG_P1P2);
+    for setting in [0x01, 0x04, 0x05] {
+        f.command(INS_CONFIG, setting, 0x02, &[], None, Sw::WRONG_P1P2);
+        f.command(INS_CONFIG, setting, 0, &[0], None, Sw::WRONG_LENGTH);
+    }
+    f.command(INS_CONFIG_READ, 0, 0, &[], Some(6), Sw::SUCCESS);
+    assert_eq!(&f.buffer[..6], initial_config);
     for setting in [1, 5, 6, 4] {
         f.command(INS_CONFIG, setting, 0, &[], None, Sw::SUCCESS);
     }
@@ -531,6 +547,12 @@ fn ndef() {
         authenticate(&mut f);
         f.command(READ_ONLY, 2, 0, &[], None, Sw::WRONG_P1P2);
         f.command(READ_ONLY, 1, 0, &[], None, Sw::SUCCESS);
+        f.command(RESET_NDEF, 1, 0, &[], None, Sw::WRONG_P1P2);
+        for ins in [READ_ONLY, RESET_NDEF] {
+            f.command(ins, 0, 1, &[], None, Sw::WRONG_P1P2);
+            f.command(ins, 0, 0, &[0], None, Sw::WRONG_LENGTH);
+        }
+        // Neither a malformed unlock nor a malformed reset may enable writes.
         f.select(NDEF_AID, Sw::SUCCESS);
         f.command(INS_SELECT, 0, 12, &[0, 1], None, Sw::SUCCESS);
         f.command(UPDATE, 0, 0, &[0], None, Sw::SECURITY_STATUS_NOT_SATISFIED);

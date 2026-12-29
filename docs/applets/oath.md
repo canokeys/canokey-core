@@ -27,15 +27,19 @@ access code requires successful OATH authentication; ADMIN PIN is separate.
 | PUT 01 | P1/P2=0, name/key, optional properties/counter | Create credential, reject duplicate names; SHA-1/256/512, HOTP/TOTP |
 | DELETE 02 | P1/P2=0, name | Clear PASS references before removing the record |
 | RENAME 05 | P1/P2=0, old/new names | Preserve logical ID and enumeration position |
-| SET CODE 03 | P1/P2=0, key/challenge/proof, or empty key | Existing 16-byte access-key proof/set/clear; no new KDF |
+| SET CODE 03 | P1/P2=0, key/challenge/proof to set, empty body or only `73 00` to clear | Set or clear the 16-byte access key |
 | VALIDATE A3 | P1/P2=0, proof/host challenge | Session grant and mutual HMAC-SHA1 proof |
-| LIST A1 | P1/P2=0 | Name/type metadata in insertion order |
+| LIST A1 | P1/P2=0, empty body | Name/type metadata in insertion order |
 | CALCULATE A2 | P1=0, P2=0/1, name/challenge | Full/truncated digest; durable HOTP preincrement; touch policy |
 | CALCULATE ALL A4 | P1=0, P2=0/1, challenge | Bounded pages, HOTP and touch markers; full/truncated TOTP |
 | SEND REMAINING A5 | Existing continuation | A5/61FF page cursor; no repeated completed calculation |
-| SET DEFAULT 55 | P1=1/2, P2=enter 0/1, name | Bind a HOTP stable ID to PASS |
+| SET DEFAULT 55 | P1=1/2, P2=enter 0/1, exactly one NAME | Bind a HOTP stable ID to PASS |
 | YubiKey 01 | P1=10/30/38, P2=0 | Serial / PASS HMAC slot 1/2, before OATH authentication gate |
 | ADMIN RESET OATH 05 | ADMIN selected and verified | Clear PASS OATH bindings, records and access code; regenerate handle |
+
+After authorization and parameter checks, extra bytes in SET CODE, SET DEFAULT
+or LIST return `0x6700` before changing the access key, binding a PASS slot or
+starting enumeration.
 
 Name/key lengths are 1–64 bytes, digits 4–8, TOTP challenge length 1–8.
 Properties use raw tag 78 plus flags, not a BER length. HOTP initial counter
