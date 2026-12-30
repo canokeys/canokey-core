@@ -5,8 +5,8 @@ use canokey_core::{Core, applets::ctap::Request, platform_api::*};
 mod support;
 
 struct DeviceState {
-    time: u32,
-    tick_step: u32,
+    time: u64,
+    tick_step: u64,
     step: usize,
     touches: &'static [bool],
     connected: bool,
@@ -32,7 +32,10 @@ impl DeviceState {
 }
 impl Device for DeviceState {
     fn now(&mut self) -> u32 {
-        self.time
+        self.time as u32
+    }
+    fn uptime_ms(&mut self) -> u32 {
+        self.time.try_into().unwrap_or(u32::MAX)
     }
     fn serial(&mut self, _: &mut [u8; 4]) {
         unreachable!()
@@ -46,7 +49,7 @@ impl Device for DeviceState {
     }
     fn progress(&mut self) -> bool {
         self.step += 1;
-        self.time = self.time.wrapping_add(self.tick_step);
+        self.time += self.tick_step;
         self.connected
     }
     fn led(&mut self, on: bool) {
@@ -116,7 +119,7 @@ fn selection_requires_fresh_touch_and_cleans_up_on_cancel_or_timeout() {
     assert_eq!(run(&mut core, &[0x0b], &mut device, &mut store), 0);
     assert_eq!(device.step, 3); // releasing a predating touch alone cannot authorize
     let mut device = DeviceState::new(&[]);
-    device.time = u32::MAX - 5000;
+    device.time = u64::from(u32::MAX) - 5000;
     assert_eq!(run(&mut core, &[0x0b], &mut device, &mut store), 0x2f);
     let mut device = DeviceState::new(&[]);
     device.connected = false;
