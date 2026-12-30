@@ -2,9 +2,8 @@
 //! Direct Rust capability fakes for tests of the shared transport composition.
 use crate::storage::Records;
 use canokey_ffi::entry::{Provider, Staging};
-use canokey_platform_api::{BackendTypes, Device, MemoryBackend, Platform};
+use canokey_platform_api::{BackendTypes, CIU_PKE_STAGING_BYTES, Device, MemoryBackend, Platform};
 use std::cell::{Cell, RefCell};
-pub const SCRATCH_BYTES: usize = 48 * 64;
 thread_local! {
     static RECORDS: RefCell<Records> = RefCell::new(Records::new());
     static NOW: Cell<fn() -> u64> = Cell::new(|| 0);
@@ -12,7 +11,8 @@ thread_local! {
     static TOUCH: Cell<fn() -> bool> = Cell::new(|| false);
     static PRESENCE: RefCell<canokey_platform_api::Wink> = const { RefCell::new(canokey_platform_api::Wink::new()) };
     static SCRATCH: RefCell<Scratch> = const { RefCell::new(Scratch {
-        bytes: [0; SCRATCH_BYTES], owner: 0, leases: 0, clears: 0,
+        bytes: [0; CIU_PKE_STAGING_BYTES], owner: 0, cleared: false,
+        attempts: 0, leases: 0, clears: 0,
     }) };
 }
 pub fn records<T>(run: impl FnOnce(&mut Records) -> T) -> T {
@@ -89,25 +89,46 @@ impl Provider for Fake {
     }
 }
 pub struct Scratch {
-    bytes: [u8; SCRATCH_BYTES],
+    bytes: [u8; CIU_PKE_STAGING_BYTES],
+    // Zero input still requires an explicit clear after the last write.
+    cleared: bool,
     pub owner: u8,
+    // A second transport can request the same owner without opening a new lease.
+    pub attempts: usize,
     pub leases: usize,
     pub clears: usize,
 }
 pub fn scratch<T>(run: impl FnOnce(&Scratch) -> T) -> T {
     SCRATCH.with(|scratch| run(&scratch.borrow()))
 }
+/// Normal transport flows acquire once per request that needs staging.
+pub fn clean_scratch() {
+    scratch(|s| {
+        assert_eq!(s.owner, 0);
+        assert_eq!(
+            s.attempts, s.leases,
+            "unexpected staging contention or reacquisition"
+        );
+        assert_eq!(s.leases, s.clears);
+    });
+}
 impl Staging for Scratch {
     fn capacity() -> usize {
-        SCRATCH_BYTES
+        scratch(|s| s.bytes.len())
     }
     fn acquire(owner: u8) -> bool {
         SCRATCH.with(|scratch| {
             let mut scratch = scratch.borrow_mut();
-            if owner == 0 || scratch.owner != 0 {
+            scratch.attempts += 1;
+            if owner == 0 {
                 return false;
             }
+            // CIU has one owner and no reference count.
+            if scratch.owner != 0 {
+                return scratch.owner == owner;
+            }
             scratch.owner = owner;
+            scratch.cleared = false;
             scratch.leases += 1;
             true
         })
@@ -115,8 +136,11 @@ impl Staging for Scratch {
     fn clear() -> bool {
         SCRATCH.with(|scratch| {
             let mut scratch = scratch.borrow_mut();
-            assert_ne!(scratch.owner, 0);
+            if scratch.owner == 0 {
+                return false;
+            }
             scratch.bytes.fill(0);
+            scratch.cleared = true;
             scratch.clears += 1;
             true
         })
@@ -124,8 +148,9 @@ impl Staging for Scratch {
     fn release(owner: u8) -> bool {
         SCRATCH.with(|scratch| {
             let mut scratch = scratch.borrow_mut();
-            assert_eq!(scratch.owner, owner);
-            assert_ne!(owner, 0);
+            if owner == 0 || scratch.owner != owner || !scratch.cleared {
+                return false;
+            }
             assert!(scratch.bytes.iter().all(|b| *b == 0));
             scratch.owner = 0;
             true
@@ -160,6 +185,7 @@ impl Staging for Scratch {
                 return false;
             };
             bytes.copy_from_slice(input);
+            scratch.cleared = false;
             true
         })
     }

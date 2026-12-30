@@ -165,19 +165,17 @@ support with `canokey_platform_api::unsupported_crypto!`.
 
 ## Product request limits
 
-`canokey-platform-api::RequestLimits` carries the static logical CTAP request budget. CanoKey defines its 1296-byte profile in `crates/core/src/config.rs`;
-`canokey_ctap::config::RequestConfig<L>` derives the GetInfo `u16` value, CBOR
-parser budget (one less than the command-plus-CBOR limit), and owned algorithm
-capacity. GetInfo code generation, CTAP parsing, PC/SC admission and transport
-fixtures consume that profile. HID scratch adapters select a profile through an associated
-type; available staging capacity is checked separately. This allocates no extra
-request buffers. The shared protocol crate retains only wire framing limits.
+CanoKey sets a 1296-byte logical CTAP request budget in `crates/core/src/config.rs`.
+`canokey_ctap::config::RequestConfig<L>` derives the GetInfo value, CBOR parser
+budget (one byte less for the command) and owned algorithm capacity from
+`canokey_platform_api::RequestLimits`. HID, PC/SC and APDU chain admission use
+the same profile. Other products can supply a different profile without
+changing wire framing. CCID still accepts only short APDUs with chaining.
 
-A different product may implement a 2048-byte profile without changing HID wire
-code. Derive parser and advertised limits through `RequestConfig` and use the
-same logical request budget for CTAP HID and APDU chain admission; physical
-staging capacity is checked separately. This does not authorize CCID extended
-APDUs. Response and application-specific native-message budgets remain separate.
+HID and standalone extended FIDO over NFC also check the staging provider's
+capacity before acquiring scratch. On CIU both use `PKE_LEASE_CTAP`. Acquiring
+again as the same owner retains one lease. The caller must clear it before
+a single matching release. Response and native-message limits are independent.
 
 The owned parser reserves one algorithm slot per conservative 20 wire bytes.
 A minimal complete public-key parameter map is 22 bytes, so that capacity cannot

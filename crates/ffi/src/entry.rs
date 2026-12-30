@@ -121,8 +121,9 @@ pub trait FirmwareProvider: Provider {
     unsafe fn sample_presence();
 }
 
-/// Serialized accelerator scratch, shared by HID and CCID request staging.
-/// No backend may expose a hardware slice or release another owner's lease.
+/// Serialized CTAP request staging for HID and NFC. Callers must clear the
+/// lease before releasing it. No backend may expose a hardware slice or
+/// release another owner's lease.
 #[cfg(feature = "ctap")]
 pub trait Staging {
     fn capacity() -> usize;

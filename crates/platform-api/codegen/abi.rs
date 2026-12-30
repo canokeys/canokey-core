@@ -70,6 +70,7 @@ fn header() -> String {
         ("CK_RSA_LIMB_BYTES", crypto::key_layout::RSA_LIMB_BYTES),
         ("CK_RSA_LIMBS", crypto::key_layout::RSA_LIMBS),
         ("CK_KEY_BYTES", crypto::key_layout::SIZE),
+        ("CK_CIU_PKE_STAGING_BYTES", device::CIU_PKE_STAGING_BYTES),
         ("CK_RSA_OUTPUT_BYTES", crypto::RSA_OUTPUT_BYTES),
         ("CK_CRYPTO_SCRATCH_BYTES", crypto::CRYPTO_SCRATCH_BYTES),
         ("CK_HASH_STATE_BYTES", crypto::HASH_STATE_BYTES),

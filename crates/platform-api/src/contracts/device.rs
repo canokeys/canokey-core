@@ -5,6 +5,9 @@ pub const CHIP_ID_BYTES: usize = 13;
 pub const NFC_UP_LIMIT_MS: u32 = 120_000;
 /// CTAP owner in the PKE staging ABI. Transport sessions use separate IDs.
 pub const PKE_LEASE_CTAP: u8 = 0x80;
+/// Bytes exposed by CIU's PKE buffer API. The target checks its native key
+/// layout against this value independently of the logical CTAP request limit.
+pub const CIU_PKE_STAGING_BYTES: usize = 1296;
 /// Stable kinds passed to the board-information C ABI and ADMIN read command.
 pub mod board_info_kind {
     pub const FIRMWARE: u8 = 0x00;

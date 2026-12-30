@@ -7,7 +7,7 @@ use canokey_ffi::{
 #[cfg(feature = "piv")]
 use canokey_platform_api::{Record, Storage};
 use canokey_protocol::{ccid as ccid_wire, ctaphid as hid_wire, usb as usb_wire};
-use canokey_test_card::transport::{self, SCRATCH_BYTES};
+use canokey_test_card::transport::{self, clean_scratch};
 use lifecycle_irq::Fake;
 use std::cell::RefCell;
 #[cfg(not(feature = "transport-nfc"))]
@@ -435,12 +435,6 @@ fn hid_read(cid: u32, command: u8) -> Vec<u8> {
 fn echo(cid: u32) {
     hid_send(cid, hid_wire::PING, NONCE);
     assert_eq!(hid_read(cid, hid_wire::PING), NONCE);
-}
-fn clean_scratch() {
-    transport::scratch(|s| {
-        assert_eq!(s.owner, 0);
-        assert_eq!(s.leases, s.clears);
-    });
 }
 fn progress() -> bool {
     advance(1);
@@ -1071,6 +1065,7 @@ fn power_and_irq(cid: u32) {
 }
 fn staging_and_presence(cid: u32) {
     use canokey_ffi::entry::Staging;
+    use canokey_platform_api::{CIU_PKE_STAGING_BYTES, PKE_LEASE_CTAP};
     use canokey_test_card::transport::Scratch;
     let fragmented = hid_packet(cid, hid_wire::PING, 193);
     for command in [
@@ -1083,15 +1078,18 @@ fn staging_and_presence(cid: u32) {
         assert_eq!(out(usb_wire::EP_HID, &fragmented), 0);
         hid_poll();
         let held = transport::scratch(|s| {
-            assert_ne!(s.owner, 0);
-            (s.owner, s.leases, s.clears)
+            assert_eq!(s.owner, PKE_LEASE_CTAP);
+            (s.owner, s.attempts, s.clears)
         });
-        let mut staged = [0; SCRATCH_BYTES];
+        let mut staged = [0; CIU_PKE_STAGING_BYTES];
         assert!(Scratch::read(0, &mut staged));
         ccid_send(command, &[]);
         assert!(pending(usb_wire::EP_CCID));
-        assert_eq!(transport::scratch(|s| (s.owner, s.leases, s.clears)), held);
-        let mut after = [0; SCRATCH_BYTES];
+        assert_eq!(
+            transport::scratch(|s| (s.owner, s.attempts, s.clears)),
+            held
+        );
+        let mut after = [0; CIU_PKE_STAGING_BYTES];
         assert!(Scratch::read(0, &mut after));
         assert_eq!(staged, after);
         hid_send(cid, hid_wire::INIT, NONCE);

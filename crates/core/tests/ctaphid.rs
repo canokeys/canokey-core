@@ -9,6 +9,7 @@ type Memory = ProfileMemory<canokey_core::config::CanoKeyLimits>;
 #[derive(Default)]
 struct ProfileMemory<L> {
     limits: core::marker::PhantomData<L>,
+    staging_bytes: Option<usize>,
     disabled: bool,
     bytes: Vec<u8>,
     response: Vec<u8>,
@@ -26,7 +27,7 @@ struct ProfileMemory<L> {
 impl<L: canokey_platform_api::RequestLimits> Scratch for ProfileMemory<L> {
     type Limits = L;
     fn capacity(&self) -> usize {
-        3072
+        self.staging_bytes.unwrap_or(wire::MAX_MESSAGE)
     }
     fn webauthn_enabled(&mut self) -> bool {
         !self.disabled
@@ -581,15 +582,22 @@ impl canokey_platform_api::RequestLimits for LargeRequests {
 }
 
 #[test]
-fn product_profile_controls_admission_independently_of_backing_capacity() {
-    // The same 3072-byte backing must not determine either protocol limit.
-    for (command, limit) in [(wire::CBOR, 2048)] {
+fn admission_checks_both_product_limit_and_staging_capacity() {
+    use canokey_platform_api::{CIU_PKE_STAGING_BYTES, RequestLimits};
+
+    for (staging_bytes, limit) in [
+        (None, LargeRequests::CTAP_REQUEST_MAX_BYTES),
+        (Some(CIU_PKE_STAGING_BYTES), CIU_PKE_STAGING_BYTES),
+    ] {
         for length in [limit - 1, limit, limit + 1] {
             let mut hid = Transport::new();
-            let mut memory = ProfileMemory::<LargeRequests>::default();
+            let mut memory = ProfileMemory::<LargeRequests> {
+                staging_bytes,
+                ..Default::default()
+            };
             let mut out = [0; 64];
             let rejected = hid.receive(
-                &initial(1, command, length, &[0xa5; 57]),
+                &initial(1, wire::CBOR, length, &[0xa5; 57]),
                 0,
                 &mut out,
                 &mut memory,

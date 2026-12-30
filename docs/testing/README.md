@@ -12,8 +12,11 @@ independent Python checks.
 The LittleFS storage runner is also Rust; C models flash faults and calls the
 runner through explicit test-only function pointers. `ffi-entry`
 checks invalid pointer/length pairs and overlapping certificate responses.
-`hid-core` and `usb-sessions` are Rust binaries using direct storage, device
-and staging fakes. The USB session fixture supplies board, DCD and timer
+`hid-core` and `usb-sessions` use Rust storage, device and staging fakes.
+The staging fake uses `CIU_PKE_STAGING_BYTES`. CIU firmware checks the generated
+C value against `sizeof(ck_key_t)` under the target ABI. The fake requires
+an explicit clear even for an all-zero request.
+The USB session fixture supplies board, DCD and timer
 callbacks in Rust. It covers cross-transport ownership, immutable IN
 packets, reset cleanup, IRQ arrival boundaries and CCID presence polling during
 HID execution. Its Provider also selects the presence-progress path; no
@@ -250,7 +253,8 @@ host APDU applet. These tests do not establish physical or release acceptance.
 
 `nfc-source-faults` is a separate CTest process of the NFC-enabled transport
 runner (`--nfc-source-faults`). It uses one fixed Provider, production NFC
-FIFO/IRQ and dispatch, actual Core and native key operations. The staging and
+FIFO/IRQ and dispatch, actual Core and native key operations. It checks that
+insufficient staging capacity rejects the body before acquisition. The staging and
 Memory capabilities inject failed reads and HALT/deselect before/after reads,
 at each reached 64-byte consumer erasure, and during clear/release. Per-case
 NFC_SOURCE_CASE markers record fault, source reads, single cleanup/release,

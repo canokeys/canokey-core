@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Full HID framing and applet execution with direct Rust capability fakes.
+use canokey_core::config::CTAP_MAX_REQUEST;
 use canokey_ffi::{
     ck_hid_executing, ck_hid_packet_reset, ck_hid_progress,
     entry::{engine, hid},
@@ -7,7 +8,7 @@ use canokey_ffi::{
 };
 use canokey_platform_api::{Record, Storage};
 use canokey_protocol::ctaphid as wire;
-use canokey_test_card::transport::{self, Fake, SCRATCH_BYTES};
+use canokey_test_card::transport::{self, Fake};
 use std::cell::RefCell;
 const REPORT_BYTES: usize = 64;
 const INITIAL_BYTES: usize = 57;
@@ -121,7 +122,7 @@ fn feed(report: &[u8; REPORT_BYTES]) {
 fn drain() {
     for _ in 0..100 {
         if unsafe { hid::active() } == 0 {
-            transport::scratch(|s| assert_eq!(s.owner, 0));
+            transport::clean_scratch();
             return;
         }
         poll();
@@ -155,7 +156,7 @@ fn response(cid: u32, command: u8) -> Vec<u8> {
             let offset = if total.is_none() {
                 assert_eq!(report[4], command);
                 let length = u16::from_be_bytes(report[5..7].try_into().unwrap()) as usize;
-                assert!(length > 0 && length <= SCRATCH_BYTES);
+                assert!(length > 0 && length <= wire::MAX_MESSAGE);
                 total = Some(length);
                 7
             } else {
@@ -233,6 +234,37 @@ fn mailbox(cid: u32) {
     }
     reset();
 }
+fn staging_contract() {
+    use canokey_ffi::entry::Staging;
+    use canokey_platform_api::{CIU_PKE_STAGING_BYTES, PKE_LEASE_CTAP};
+    use transport::Scratch;
+
+    const OTHER_OWNER: u8 = 0x01;
+    let leases = transport::scratch(|s| s.leases);
+    assert!(Scratch::acquire(PKE_LEASE_CTAP));
+    assert!(!Scratch::release(PKE_LEASE_CTAP)); // Fresh, already zero.
+    assert_eq!(Scratch::capacity(), CIU_PKE_STAGING_BYTES);
+    let last = Scratch::capacity() - 1;
+    assert!(Scratch::write(last, &[0xa5]));
+    assert!(!Scratch::write(last, &[0; 2]));
+    assert!(!Scratch::read(last, &mut [0; 2]));
+    assert!(Scratch::acquire(PKE_LEASE_CTAP));
+    assert!(!Scratch::acquire(OTHER_OWNER));
+    let mut byte = [0];
+    assert!(Scratch::read(last, &mut byte));
+    assert_eq!(byte, [0xa5]);
+    assert!(Scratch::clear());
+    assert!(!Scratch::release(OTHER_OWNER));
+    assert!(Scratch::release(PKE_LEASE_CTAP));
+    transport::scratch(|s| assert_eq!((s.owner, s.leases), (0, leases + 1)));
+
+    assert!(Scratch::acquire(OTHER_OWNER));
+    assert!(Scratch::clear());
+    assert!(Scratch::write(0, &[0]));
+    assert!(!Scratch::release(OTHER_OWNER));
+    assert!(Scratch::clear());
+    assert!(Scratch::release(OTHER_OWNER));
+}
 fn main() {
     transport::device_hooks(|| u64::from(ck_platform_now()), progress);
     assert_eq!(unsafe { engine::install::<Fake>() }, 0);
@@ -246,37 +278,22 @@ fn main() {
     let cid = u32::from_be_bytes(init[8..12].try_into().unwrap());
     assert!(!matches!(cid, 0 | wire::BROADCAST));
     mailbox(cid);
-    let data: Vec<_> = (0..SCRATCH_BYTES).map(|i| i as u8).collect();
-    for length in [
-        192,
-        193,
-        1024,
-        1033,
-        1288,
-        canokey_core::config::CTAP_MAX_REQUEST,
-    ] {
+    let data: Vec<_> = (0..CTAP_MAX_REQUEST).map(|i| i as u8).collect();
+    for length in [192, 193, 1024, 1033, 1288, CTAP_MAX_REQUEST] {
         clear_output();
         let leases = transport::scratch(|s| s.leases);
         command(cid, wire::PING, &data[..length]);
         assert_eq!(response(cid, wire::PING), data[..length]);
         transport::scratch(|s| {
             assert_eq!(s.leases, leases + usize::from(length > INLINE_BYTES));
-            assert_eq!(s.clears, s.leases);
         });
     }
     clear_output();
-    let leases = transport::scratch(|s| s.leases);
-    feed(&packet(
-        cid,
-        wire::PING,
-        canokey_core::config::CTAP_MAX_REQUEST + 1,
-    ));
+    let attempts = transport::scratch(|s| s.attempts);
+    feed(&packet(cid, wire::PING, CTAP_MAX_REQUEST + 1));
     drain();
-    assert_eq!(response(cid, wire::ERROR), [3]);
-    transport::scratch(|s| {
-        assert_eq!(s.leases, leases);
-        assert_eq!(s.owner, 0);
-    });
+    assert_eq!(response(cid, wire::ERROR), [wire::Error::Length as u8]);
+    assert_eq!(transport::scratch(|s| s.attempts), attempts);
     clear_output();
     command(cid, wire::CBOR, &[4]);
     let info = response(cid, wire::CBOR);
@@ -335,10 +352,7 @@ fn main() {
             }
             _ => reset(),
         }
-        transport::scratch(|s| {
-            assert_eq!(s.owner, 0);
-            assert_eq!(s.leases, s.clears);
-        });
+        transport::clean_scratch();
         clear_output();
         command(cid, wire::PING, &data[..193]);
         assert_eq!(response(cid, wire::PING), data[..193]);
@@ -377,6 +391,8 @@ fn main() {
     reset();
     command(cid, wire::CBOR, &[4]);
     assert_eq!(response(cid, wire::CBOR), info);
+    // Deliberate contention and extra clears fall outside normal HID accounting.
+    staging_contract();
     println!(
         "Rust HID core: mailbox, framing, staging, continuations, cancel/resync/disconnect passed"
     );

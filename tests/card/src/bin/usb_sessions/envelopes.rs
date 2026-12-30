@@ -8,9 +8,11 @@ use canokey_core::runtime::{
         Event, Link,
         request::{Backend, Rejection, Request},
     },
+    owners::OWNER_NFC,
 };
 use canokey_ffi::entry::Staging;
-use canokey_protocol::{apdu, nfc as wire};
+use canokey_platform_api::PKE_LEASE_CTAP;
+use canokey_protocol::{apdu, nfc as wire, response::StatusWord};
 use canokey_test_card::transport::Scratch;
 
 const SELECT_OPENPGP: &[u8] = b"\x00\xa4\x04\x00\x06\xd2\x76\x00\x01\x24\x01";
@@ -42,7 +44,9 @@ impl Backend for Stage {
         if length > limit as usize {
             return Err(Rejection::TooLarge);
         }
-        assert!(Scratch::acquire(4));
+        if length > Scratch::capacity() || !Scratch::acquire(PKE_LEASE_CTAP) {
+            return Err(Rejection::Status(StatusWord::UNABLE_TO_PROCESS));
+        }
         Ok(())
     }
     fn write(&mut self, offset: usize, bytes: &[u8]) -> bool {
@@ -56,7 +60,7 @@ impl Backend for Stage {
     fn close(&mut self) {
         assert!(self.fido);
         assert!(Scratch::clear());
-        assert!(Scratch::release(4));
+        assert!(Scratch::release(PKE_LEASE_CTAP));
     }
 }
 
@@ -98,7 +102,7 @@ fn nfc_receive(bytes: &[u8], fido: bool) -> Vec<u8> {
     let reply = unsafe {
         engine::with_core::<Fake, _>(|core, p| {
             let mut error = match result {
-                Ok(()) => core.begin_frame(4, request.len(), p).err(),
+                Ok(()) => core.begin_frame(OWNER_NFC, request.len(), p).err(),
                 Err(Rejection::Status(sw)) => Some(sw),
                 Err(Rejection::TooLarge) => {
                     request.reset(&mut stage);
@@ -118,7 +122,7 @@ fn nfc_receive(bytes: &[u8], fido: bool) -> Vec<u8> {
             clean_scratch(); // Parsing must release PKE before execution.
             let reply = if let Some(sw) = error {
                 if result.is_ok() || malformed {
-                    core.abort_request(4, p);
+                    core.abort_request(OWNER_NFC, p);
                 }
                 Reply::Status(sw)
             } else {

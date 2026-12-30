@@ -13,6 +13,7 @@ const AGREEMENT: &[u8] = &[0x80, 0x10, 0, 0, 6, 6, 0xa2, 1, 1, 2, 2];
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Fault {
     None,
+    ShortCapacity,
     Read(usize),
     Before(usize),
     After(usize),
@@ -125,9 +126,15 @@ impl Memory for Erasure {
 }
 impl Staging for Stage {
     fn capacity() -> usize {
-        transport::Scratch::capacity()
+        if FAULT.get() == Fault::ShortCapacity {
+            canokey_core::config::CTAP_MAX_REQUEST - 1
+        } else {
+            transport::Scratch::capacity()
+        }
     }
     fn acquire(owner: u8) -> bool {
+        assert_eq!(owner, canokey_platform_api::PKE_LEASE_CTAP);
+        assert_eq!(transport::scratch(|s| s.owner), 0, "overlapping NFC input");
         transport::Scratch::acquire(owner)
     }
     fn clear() -> bool {
@@ -231,8 +238,6 @@ pub(super) fn run() {
     hw(|h| h.masked = 0);
     transport::device_hooks(elapsed, || true);
     assert_eq!(unsafe { engine::install::<Fake>() }, 0);
-    // Exercise the minimal staged case and the actual CanoKey request ceiling.
-    // No product limit is enlarged to impersonate the vLEI 2048-byte profile.
     for body_bytes in [291, canokey_core::config::CTAP_MAX_REQUEST] {
         run_length(body_bytes);
     }
@@ -247,6 +252,14 @@ fn run_length(body_bytes: usize) {
     bytes.extend_from_slice(&[0x06, 0xa3, 0x01, 0x01, 0x02, 0x02, 0x18, 0x63, 0x59]);
     bytes.extend_from_slice(&(padding_bytes as u16).to_be_bytes());
     bytes.extend(std::iter::repeat_n(0x37, padding_bytes));
+    if body_bytes == canokey_core::config::CTAP_MAX_REQUEST {
+        // A legal request can still exceed the accelerator's advertised capacity.
+        let mut number = reset();
+        let attempts = transport::scratch(|s| s.attempts);
+        FAULT.set(Fault::ShortCapacity);
+        sw(&exchange(&bytes, &mut number), 0x6900);
+        assert_eq!(transport::scratch(|s| s.attempts), attempts);
+    }
     let mut number = reset();
     let reply = exchange(&bytes, &mut number);
     sw(&reply, 0x9000);
