@@ -14,6 +14,10 @@ pub fn public_key_text() -> &'static [u8] {
 pub mod cose;
 // CTAP 2.1 credential-management response labels; byte keys in canonical order.
 pub mod management {
+    // MANAGEMENT_METADATA_HEADER and MANAGEMENT_RP_ID carry labels 0x01 and 0x03.
+    pub const REMAINING_CREDENTIALS: u8 = 0x02;
+    pub const RP_ID_HASH: u8 = 0x04;
+    pub const TOTAL_RPS: u8 = 0x05;
     pub const USER: u8 = 0x06;
     pub const DESCRIPTOR: u8 = 0x07;
     pub const PUBLIC_KEY: u8 = 0x08;

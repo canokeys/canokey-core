@@ -69,15 +69,15 @@ impl Session {
         let pin_set = policy[pin::PIN_LENGTH] != 0;
         let always_uv = policy[pin::FLAGS] & pin::ALWAYS_UV != 0;
 
-        let mut rp = [0; 32];
+        let mut rp = [0; resident::RP_HASH_BYTES];
         let hash_result = p.crypto.sha256(&params.rp[..params.rp_len], &mut rp);
+        let rp_count = usize::from(policy[pin::FLAGS] >> pin::RP_HASH_COUNT_SHIFT);
+        let (allowed, _) = policy[pin::RP_HASHES..].as_chunks::<{ resident::RP_HASH_BYTES }>();
         let min_pin_length = (params.make
             && params.min_pin_length
-            && policy[pin::RP_HASHES
-                ..pin::RP_HASHES
-                    + usize::from(policy[pin::FLAGS] >> pin::RP_HASH_COUNT_SHIFT) * 32]
-                .chunks_exact(32)
-                .any(|allowed| allowed == rp))
+            && allowed[..rp_count]
+                .iter()
+                .any(|hash| super::crypto::equal(hash, &rp)))
         .then_some(policy[pin::MIN_PIN_LENGTH]);
         p.memory.wipe(&mut policy);
         hash_result.map_err(|_| Status::Other)?;
@@ -412,7 +412,7 @@ impl<B: crate::platform_api::Backends> canokey_ctap::signing::Primitive
                 .key_operation(
                     KeyOperation::Sm2MessageDigest,
                     alg::SM2,
-                    &mut w.key,
+                    w.key,
                     &w.input[..self.message_end],
                     w.output,
                 )
@@ -441,7 +441,7 @@ impl<B: crate::platform_api::Backends> canokey_ctap::signing::Primitive
                     KeyOperation::EcSign
                 },
                 self.algorithm,
-                &mut w.key,
+                w.key,
                 message,
                 w.output,
             )

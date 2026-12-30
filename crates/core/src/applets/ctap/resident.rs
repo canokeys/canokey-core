@@ -344,12 +344,12 @@ pub(super) fn count(
         .record_sizes(Record::CTAP_GROUP_BASE, &mut sizes)
         .map_err(|_| Status::Other)?;
     let mut count = 0;
-    for index in 0..sizes.len() {
-        let size = sizes[index];
+    for index in 0..Record::CTAP_GROUPS {
+        let size = sizes[usize::from(index)];
         if size == canokey_platform_api::RECORD_ABSENT {
             continue;
         }
-        let record = Record::ctap_group(index as u8).ok_or(Status::Other)?;
+        let record = Record::ctap_group(index).ok_or(Status::Other)?;
         let size = size as usize;
         if !(GROUP_HEADER..=group::MAX_GROUP_BYTES).contains(&size) {
             return Err(Status::Other);

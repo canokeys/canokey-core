@@ -370,6 +370,12 @@ pub(super) fn decapsulate(
         },
     )
 }
+
+pub(super) struct Authorization {
+    pub permission: u8,
+    pub scope: AuthorizationScope,
+}
+
 /// Authorization commits usage only once the request has its final RP scope.
 #[derive(Clone, Copy)]
 pub(super) enum AuthorizationScope {
@@ -467,9 +473,11 @@ impl Session {
             protocol,
             auth,
             message,
-            permission,
+            Authorization {
+                permission,
+                scope: AuthorizationScope::SuppliedRp,
+            },
             rp,
-            AuthorizationScope::SuppliedRp,
             p,
         )
         .map(|_| ())
@@ -479,9 +487,8 @@ impl Session {
         protocol: u8,
         auth: &[u8],
         message: &[u8],
-        permission: u8,
+        authorization: Authorization,
         rp: Option<&[u8; 32]>,
-        scope: AuthorizationScope,
         p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<token::VerifiedRequest, Status> {
         self.expire_token(p.device.now(), p.memory);
@@ -491,6 +498,7 @@ impl Session {
         if !matches!(protocol, wire::V1 | wire::V2) || auth.len() != wire::auth_bytes(protocol) {
             return Err(Status::PinAuthInvalid);
         }
+        let Authorization { permission, scope } = authorization;
         let verified = self
             .pin
             .token()

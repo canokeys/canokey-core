@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Authenticator policy updates use one compact atomic PIN/policy record.
-use super::{Session, Status, envelope::Parameters, pin};
+use super::{Session, Status, envelope::Parameters, pin, resident};
 use crate::config::authenticator_config as wire;
 use crate::{platform_api::Platform, runtime::workspace::Workspace};
 use canokey_platform_api::{Crypto as _, Memory as _};
@@ -54,15 +54,12 @@ impl Session {
                         record[pin::RP_HASHES..].fill(0);
                         record[pin::FLAGS] = (record[pin::FLAGS] & pin::RETRY_MASK)
                             | ((count as u8) << pin::RP_HASH_COUNT_SHIFT);
-                        for (&(offset, len), out) in params.rps[..count]
-                            .iter()
-                            .zip(record[pin::RP_HASHES..].chunks_exact_mut(32))
-                        {
+                        let (hashes, _) =
+                            record[pin::RP_HASHES..].as_chunks_mut::<{ resident::RP_HASH_BYTES }>();
+                        for (&(offset, len), out) in params.rps[..count].iter().zip(hashes) {
                             let rp =
                                 &params.message[usize::from(offset)..usize::from(offset + len)];
-                            p.crypto
-                                .sha256(rp, out.try_into().unwrap())
-                                .map_err(|_| Status::Other)?;
+                            p.crypto.sha256(rp, out).map_err(|_| Status::Other)?;
                         }
                     }
                 }

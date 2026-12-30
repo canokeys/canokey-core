@@ -10,6 +10,9 @@ use crate::{
     runtime::workspace::Workspace,
 };
 use canokey_ctap::resident::{rp, scan};
+use canokey_ctap::response::encoding::{
+    MANAGEMENT_METADATA_HEADER, MANAGEMENT_RP_ID, management as label,
+};
 use canokey_platform_api::{Crypto as _, Memory as _};
 use canokey_protocol::cbor::Encoder;
 #[cfg(test)]
@@ -288,20 +291,23 @@ impl<B: crate::platform_api::Backends> canokey_ctap::management::Backend
         Ok(())
     }
     fn authorize(&mut self, deferred_rp: bool) -> Result<Self::Authenticated, Status> {
+        use super::pin::{Authorization, AuthorizationScope};
         self.session.authorize_scoped(
             self.params.protocol,
             &self.params.auth[..self.params.auth_len],
             &self.params.message[self.params.start + PREFIX - 1..self.params.len],
-            CREDENTIAL_MANAGEMENT_PERMISSION,
+            Authorization {
+                permission: CREDENTIAL_MANAGEMENT_PERMISSION,
+                scope: if deferred_rp {
+                    AuthorizationScope::DeferredRp
+                } else {
+                    AuthorizationScope::Global
+                },
+            },
             if self.params.subcommand == cm::CREDENTIAL_BEGIN {
                 self.fields.rp
             } else {
                 None
-            },
-            if deferred_rp {
-                super::pin::AuthorizationScope::DeferredRp
-            } else {
-                super::pin::AuthorizationScope::Global
             },
             self.p,
         )
@@ -309,46 +315,42 @@ impl<B: crate::platform_api::Backends> canokey_ctap::management::Backend
     fn metadata(&mut self) -> Result<usize, Status> {
         let w = &mut *self.w;
         let p = &mut *self.p;
-        w.output[0] = 0;
+        w.output[0] = 0x00;
         let count = credential_count(None, w.input, p)?;
         let mut e = Encoder::new(&mut w.output[1..]);
-        e.map(2)
-            .u8(1)
+        e.encoded(MANAGEMENT_METADATA_HEADER)
             .u8(count)
-            .u8(2)
+            .u8(label::REMAINING_CREDENTIALS)
             .u8(Record::CTAP_CREDENTIALS - count)
             .finish()
             .map_err(|_| Status::Other)?;
-        return Ok(crate::runtime::workspace::OUTPUT_BYTES - e.writer().len());
+        Ok(crate::runtime::workspace::OUTPUT_BYTES - e.writer().len())
     }
     fn rps(&mut self, first: bool) -> Result<usize, Status> {
         let w = &mut *self.w;
         let p = &mut *self.p;
         w.output[0] = 0x00;
 
-        let mut total = 0;
-        if first {
-            total = collect_rps(&mut self.session.management, w.input, &mut w.key.bytes, p)?;
-        }
+        let total = if first {
+            collect_rps(&mut self.session.management, w.input, &mut w.key.bytes, p)?
+        } else {
+            0
+        };
         let (_, n) = next_rp(&mut self.session.management, w.input, p)?
             .ok_or(canokey_ctap::management::exhausted::<Status>(first))?;
         self.session.management.mode = cm::RP_NEXT;
         let entry = resident::decode(&w.input[..n])?;
         let mut e = Encoder::new(&mut w.output[1..]);
-        let result = (|| {
-            e.map(if first { 3 } else { 2 })
-                .u8(3)
-                .map(1)
-                .str("id")
-                .str(entry.rp);
-            e.u8(4).bytes(entry.rp_hash);
-            if first {
-                e.u8(5).u8(total);
-            }
-            e.finish()
-        })();
-        result.map_err(|_| Status::Other)?;
-        return Ok(crate::runtime::workspace::OUTPUT_BYTES - e.writer().len());
+        e.map(2 + u64::from(first))
+            .encoded(MANAGEMENT_RP_ID)
+            .str(entry.rp)
+            .u8(label::RP_ID_HASH)
+            .bytes(entry.rp_hash);
+        if first {
+            e.u8(label::TOTAL_RPS).u8(total);
+        }
+        e.finish().map_err(|_| Status::Other)?;
+        Ok(crate::runtime::workspace::OUTPUT_BYTES - e.writer().len())
     }
     fn credentials(&mut self, first: bool) -> Result<usize, Status> {
         let w = &mut *self.w;
@@ -388,7 +390,7 @@ impl<B: crate::platform_api::Backends> canokey_ctap::management::Backend
                 } else {
                     let n = p
                         .crypto
-                        .key_operation(KeyOperation::Public, algorithm, &mut w.key, &[], w.output)
+                        .key_operation(KeyOperation::Public, algorithm, w.key, &[], w.output)
                         .map_err(|_| Status::Other)?;
                     if n != credential::public_length(algorithm) {
                         return Err(Status::Other);

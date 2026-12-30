@@ -635,28 +635,28 @@ applets! {
         mask: config::WEBAUTHN,
         primary: [ctap: ctap::Applet = ctap::Applet::new()],
         install_first: self.ctap.install(platform),
-        reset_owned: self.ctap.reset(&mut self.workspace, platform),
+        reset_owned: self.ctap.reset(self.workspace, platform),
         zero_le: 0,
         retain_nfc_input: false,
         owned_presence: self.ctap.take_presence_attempt(),
-        abort_command: self.ctap.cancel_command(&mut self.workspace),
-        begin_command: self.ctap.begin(header, &mut self.workspace, platform),
-        consume: self.ctap.consume(bytes, &mut self.workspace),
+        abort_command: self.ctap.cancel_command(self.workspace),
+        begin_command: self.ctap.begin(header, self.workspace, platform),
+        consume: self.ctap.consume(bytes, self.workspace),
         finish: self
             .ctap
-            .finish(header, &mut self.workspace, platform)
+            .finish(header, self.workspace, platform)
             .map(|n| (n, Sw::SUCCESS)),
         read_response: {
             self.ctap
-                .read_apdu(offset as usize, out, &mut self.workspace, platform)
+                .read_apdu(offset as usize, out, self.workspace, platform)
         },
         close_response: {
             // Release the primitive before erasing its backing. Response
             // completion ends this workspace lease, not the FIDO session.
-            self.ctap.close(&mut self.workspace, platform);
+            self.ctap.close(self.workspace, platform);
             self.workspace.wipe_active(platform.memory);
         },
-        select: Ok(self.ctap.select(&mut self.workspace, p)),
+        select: Ok(self.ctap.select(self.workspace, p)),
     }
     #[cfg(feature = "pass")]
     Pass {

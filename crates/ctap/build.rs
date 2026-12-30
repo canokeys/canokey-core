@@ -40,6 +40,15 @@ fn main() {
         e.str("x5c")?.array(1)?;
         Ok(())
     });
+    // CTAP credential management, existingResidentCredentialsCount and rp.id.
+    fragment(&mut out, "MANAGEMENT_METADATA_HEADER", |e| {
+        e.map(2)?.u8(0x01)?;
+        Ok(())
+    });
+    fragment(&mut out, "MANAGEMENT_RP_ID", |e| {
+        e.u8(0x03)?.map(1)?.str("id")?;
+        Ok(())
+    });
     fragment(&mut out, "DESCRIPTOR", |e| {
         e.map(2)?.str("id")?;
         Ok(())

@@ -232,10 +232,9 @@ impl<B: crate::platform_api::Backends> canokey_ctap::registration::Backend
                 .unwrap(),
             p,
         )?;
-        super::super::registration::publication(record).map_err(|error| {
+        super::super::registration::publication(record).inspect_err(|_| {
             use canokey_platform_api::Storage as _;
             p.storage.stage_abort();
-            error
         })
     }
     #[inline(always)]

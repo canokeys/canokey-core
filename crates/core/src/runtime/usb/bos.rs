@@ -79,10 +79,11 @@ impl Descriptor {
         {
             out[BOS_LANDING_PAGE_OFFSET - offset] = 0;
         }
-        if let Self::Microsoft { interface } = self {
-            if offset <= MS_FIRST_INTERFACE_OFFSET && MS_FIRST_INTERFACE_OFFSET - offset < n {
-                out[MS_FIRST_INTERFACE_OFFSET - offset] = interface;
-            }
+        if let Self::Microsoft { interface } = self
+            && offset <= MS_FIRST_INTERFACE_OFFSET
+            && MS_FIRST_INTERFACE_OFFSET - offset < n
+        {
+            out[MS_FIRST_INTERFACE_OFFSET - offset] = interface;
         }
         n
     }

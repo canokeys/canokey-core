@@ -84,6 +84,10 @@ impl Response {
             Self::Blob { length, prefix, .. } => length + prefix,
         }
     }
+    /// Pending responses also have no bytes ready to read.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
     // Share this decision across ISO/native output; outlining saves product ROM.
     #[inline(never)]
     fn source_backed(&self) -> bool {
@@ -219,6 +223,11 @@ pub struct Session {
     assertion: resident::Assertion,
     auth_response: Option<Response>,
     pending_registration: registration::Pending,
+}
+impl Default for Session {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 impl Session {
     pub const fn new() -> Self {
@@ -431,7 +440,7 @@ impl Session {
             self.agreement_key(w, p)?;
             let n = p
                 .crypto
-                .key_operation(KeyOperation::Public, alg::P256, &mut w.key, &[], w.input)
+                .key_operation(KeyOperation::Public, alg::P256, w.key, &[], w.input)
                 .map_err(|_| Status::Other)?;
             if n != 64 {
                 return Err(Status::Other);
@@ -451,6 +460,8 @@ impl Session {
     }
 }
 
+// Commands share one fixed reservation. Boxing a variant would require a heap.
+#[allow(clippy::large_enum_variant)]
 pub enum Command {
     Wink,
     LargeBlob(large_blob::Parameters),
@@ -507,6 +518,11 @@ pub struct Request {
     command: Option<u8>,
     extra: bool,
     parser: Parser,
+}
+impl Default for Request {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 impl Request {
     pub const fn new() -> Self {
@@ -570,6 +586,7 @@ impl Request {
 }
 
 // Command schemas alias the single session workspace, never parallel buffers.
+#[allow(clippy::large_enum_variant)]
 enum Parser {
     None,
     ClientPin(client_pin::Parser),

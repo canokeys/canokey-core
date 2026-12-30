@@ -114,13 +114,12 @@ impl Parser {
             } else if p.length_seen {
                 return Err(Status::InvalidParameter);
             }
-            if let Some(length) = p.params.auth_len {
-                if p.params.protocol != 0
-                    && usize::from(length.get())
-                        != super::wire::pin_protocol::auth_bytes(p.params.protocol)
-                {
-                    return Err(Status::InvalidParameter);
-                }
+            if let Some(length) = p.params.auth_len
+                && p.params.protocol != 0
+                && usize::from(length.get())
+                    != super::wire::pin_protocol::auth_bytes(p.params.protocol)
+            {
+                return Err(Status::InvalidParameter);
             }
         }
         // The validated offset belongs to the command moved out below.
