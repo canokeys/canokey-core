@@ -133,7 +133,9 @@ product extensions below.
   power-on, the grant CTAP uses (120 s on the device clock). The holder
   removes the card and presents it again, then sends the reset before any
   other operation that needs UP. Failure returns 6982.
-  After authorization, Core revokes sessions and atomically publishes record
+  After authorization, Core revokes sessions and checks the PIV F9 key
+  metadata if present. Unreadable or malformed metadata returns `6900`
+  before any user data is erased. Core then atomically publishes record
   `0x6F`. The nine bytes are the four serial bytes, a validity byte (0 or 1)
   and the native-endian CKCF CRC of the first five bytes. An unset serial
   remains writable. A personalized all-zero serial stays write-once.

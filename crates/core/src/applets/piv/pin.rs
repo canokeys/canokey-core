@@ -116,7 +116,6 @@ impl Pins {
     fn load(
         &mut self,
         bytes: &mut [u8; STATE_LEN],
-        installing: bool,
         p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Sw> {
         match p.storage.load(Record::PivState, bytes) {
@@ -130,9 +129,6 @@ impl Pins {
                 self.refresh(bytes);
                 Ok(())
             }
-            Err(crate::platform_api::StorageError::Missing) if installing => {
-                self.defaults(RETRIES, RETRIES, p)
-            }
             _ => Err(self.invalidate()),
         }
     }
@@ -143,7 +139,7 @@ impl Pins {
     ) -> Result<(), Sw> {
         self.reset();
         let mut record = Secret::new(p.memory);
-        self.load(&mut record.bytes, true, p)
+        self.load(&mut record.bytes, p)
     }
 
     pub(super) fn ready(&self) -> Result<(), Sw> {
@@ -180,7 +176,7 @@ impl Pins {
         };
         let mut record = Secret::new(p.memory);
         let bytes = &mut record.bytes;
-        self.load(bytes, false, p)?;
+        self.load(bytes, p)?;
         let limit = bytes[limit_index];
         let result = Credential::new(bytes, value, counter, limit).and_then(|mut credential| {
             credential.verify(input, &mut |record| {

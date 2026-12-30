@@ -63,7 +63,7 @@ pub fn run(
     p: &mut Platform<'_, impl crate::platform_api::Backends>,
 ) -> Result<(), Error> {
     // Reclaim resident groups, largeBlob and ordinary PIV keys and objects
-    // before replacing defaults. Standalone resets keep their algorithm IDs.
+    // before replacing defaults.
     #[cfg(feature = "ctap")]
     {
         self::ctap(ctap, workspace, p)?;

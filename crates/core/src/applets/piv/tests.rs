@@ -116,7 +116,8 @@ fn command(piv: &mut Pins, store: &mut Store, ins: u8, p1: u8, p2: u8, data: &[u
 fn installed() -> (Pins, Store) {
     let mut piv = Pins::new();
     let mut store = Store::default();
-    piv.install(&mut platform!(&mut store)).unwrap();
+    piv.defaults(RETRIES, RETRIES, &mut platform!(&mut store))
+        .unwrap();
     (piv, store)
 }
 #[test]
@@ -424,12 +425,16 @@ fn credential_operations_wipe_loaded_bytes_even_on_read_or_write_failure() {
 }
 
 #[test]
-fn missing_record_during_verification_cannot_restore_default_credentials() {
+fn missing_record_cannot_restore_default_credentials() {
     let (mut pins, mut store) = installed();
     store.bytes = None;
     assert_eq!(
         command(&mut pins, &mut store, 0x20, 0, 0x80, PIN),
         Sw::UNABLE_TO_PROCESS
+    );
+    assert_eq!(
+        pins.install(&mut platform!(&mut store)),
+        Err(Sw::UNABLE_TO_PROCESS)
     );
     assert!(store.bytes.is_none());
 }

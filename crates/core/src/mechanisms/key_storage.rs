@@ -26,9 +26,12 @@ pub fn read_footer<const N: usize>(
     footer: &mut [u8; N],
     validate: impl FnOnce(&[u8; N], u32) -> bool,
 ) -> Result<bool, StorageError> {
+    if total < (RECORD_HEADER_BYTES + N) as u32 {
+        return Ok(false);
+    }
     let mut discriminator = [0];
     storage.read_at(record, 0, &mut discriminator)?;
-    if discriminator[0] != version || total < (RECORD_HEADER_BYTES + N) as u32 {
+    if discriminator[0] != version {
         return Ok(false);
     }
     storage.read_at(record, total - N as u32, footer)?;

@@ -177,19 +177,16 @@ fn truncated_seed_and_invalid_key_types_never_reach_crypto() {
 }
 
 #[test]
-fn absent_keys_and_stale_origin_zero_records_never_load_material() {
-    for size in [None, Some(0), Some(1 + 32 + repo::FIXED_META)] {
+fn missing_and_invalid_key_records_never_load_material() {
+    for (size, status) in [
+        (None, Sw::REFERENCE_NOT_FOUND),
+        (Some(0), Sw::UNABLE_TO_PROCESS),
+        (Some(1 + 32 + repo::FIXED_META), Sw::UNABLE_TO_PROCESS),
+    ] {
         let mut store = Store::key(alg::P256);
         store.bytes[1 + 32 + repo::ORIGIN - repo::META_VERSION] = 0;
         store.size = size;
-        rejected(
-            &mut store,
-            if size == Some(39) {
-                Sw::UNABLE_TO_PROCESS
-            } else {
-                Sw::REFERENCE_NOT_FOUND
-            },
-        );
+        rejected(&mut store, status);
         assert_eq!(store.material_reads, 0);
     }
 }

@@ -122,6 +122,7 @@ pub struct Piv {
     auth_mode: AuthMode,
     challenge: [u8; 16],
     config: [u8; repo::CONFIG_BYTES],
+    needs_reload: bool,
     request: Request,
     response: ResponseBacking,
     used: usize,
@@ -173,6 +174,7 @@ impl Piv {
             auth_mode: AuthMode::None,
             challenge: [0; 16],
             config: repo::DEFAULT_CONFIG,
+            needs_reload: false,
             request: Request::None,
             response: ResponseBacking::Memory,
             used: 0,
@@ -603,7 +605,12 @@ impl Piv {
                 self.admin = false;
                 self.pins.reset();
                 self.last_touch = None;
-                self.reset_persistent(p)?;
+                // A failed reset can leave credentials and mapping from different commits.
+                if let Err(error) = Self::reset_persistent(&mut self.pins, p) {
+                    self.needs_reload = true;
+                    return Err(error);
+                }
+                self.config = repo::DEFAULT_CONFIG;
                 Ok(0)
             }
             INS_CONFIG => {

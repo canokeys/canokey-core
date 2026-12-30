@@ -1,37 +1,42 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Persistent initialization and reset, preserving the F9 attestation identity.
+use super::super::pin::RETRIES;
 use super::*;
 
-// Durable restart marker. Write the pending operation before erasing records;
-// publish COMPLETE only after every write succeeds. Installation can then resume
-// the same operation without mistaking a damaged existing card for a new one.
-const RESET_PENDING: u8 = 0;
+// First installation and PIV reset publish the same defaults. Commit PENDING
+// before the first mutation and COMPLETE only after all records are durable.
+const PENDING: u8 = 0;
 const COMPLETE: u8 = 1;
-const INSTALL_PENDING: u8 = 2;
 // Offsets in the complete stored TLVs below, excluding tag/length bytes from
 // the mutable ranges: CCC F0 card identifier (21 bytes), CHUID 34 GUID (16 bytes).
 const CCC_CARD_ID: core::ops::Range<usize> = 4..25;
 const CHUID_GUID: core::ops::Range<usize> = 31..47;
 
 impl Piv {
-    pub(crate) fn reset_persistent(
-        &mut self,
+    pub(super) fn reset_persistent(
+        pins: &mut Pins,
         p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Sw> {
-        Self::provision(&mut self.pins, &mut self.config, RESET_PENDING, p)
+        p.storage
+            .replace(Record::PivProvision, &[PENDING])
+            .map_err(repo::space)?;
+        Self::defaults(pins, p)
     }
 
     #[cfg(feature = "admin")]
     pub(crate) fn admin_reset(
         p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Sw> {
-        // ADMIN has already closed the selected session. No PIV session is needed.
-        Self::provision(
-            &mut Pins::new(),
-            &mut [0; repo::CONFIG_BYTES],
-            RESET_PENDING,
-            p,
-        )
+        Self::reset_persistent(&mut Pins::new(), p)
+    }
+
+    #[cfg(feature = "admin")]
+    pub(crate) fn check_factory_reset(
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
+    ) -> Result<(), Sw> {
+        // F9 survives reset. A malformed record would prevent every replay
+        // from clearing the device reset marker.
+        repo::read_meta(repo::ATTESTATION_KEY, p, &mut [0; repo::META])
     }
 
     #[cfg(feature = "admin")]
@@ -39,15 +44,14 @@ impl Piv {
         workspace: &mut SessionWorkspace,
         p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Sw> {
-        // The device reset record already guarantees replay, even if the
-        // previous algorithm mapping or PIV provision marker was damaged.
-        Self::defaults(Some(&mut Pins::new()), true, p)?;
-
-        // The F9 label and policies share a record with the issuer key.
-        // Republish only if needed, using the atomic label-change path.
         let id = repo::ATTESTATION_KEY;
         let mut m = [0; repo::META];
         repo::read_meta(id, p, &mut m)?;
+        // The device reset record already guarantees replay.
+        Self::defaults(&mut Pins::new(), p)?;
+
+        // The F9 label and policies share a record with the issuer key.
+        // Republish only if needed, using the atomic label-change path.
         let defaults = [policy::PIN_NEVER, policy::TOUCH_NEVER, 0];
         if m[repo::PIN_POLICY..] != defaults {
             m[repo::PIN_POLICY..].copy_from_slice(&defaults);
@@ -68,7 +72,9 @@ impl Piv {
         &mut self,
         p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Sw> {
-        Self::load_state(&mut self.pins, &mut self.config, p)
+        Self::load_state(&mut self.pins, &mut self.config, p)?;
+        self.needs_reload = false;
+        Ok(())
     }
 
     fn load_state(
@@ -76,14 +82,18 @@ impl Piv {
         config: &mut [u8; repo::CONFIG_BYTES],
         p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Sw> {
-        pins.install(p)?;
         let mut status = [0; 1];
-        let state = match p.storage.load(Record::PivProvision, &mut status) {
-            Ok(1) if matches!(status[0], COMPLETE | RESET_PENDING | INSTALL_PENDING) => status[0],
+        match p.storage.load(Record::PivProvision, &mut status) {
+            Ok(1) if status[0] == COMPLETE => {
+                return match p.storage.load(Record::PivConfig, config) {
+                    Ok(repo::CONFIG_BYTES) if repo::config_valid(config) => pins.install(p),
+                    _ => Err(Sw::UNABLE_TO_PROCESS),
+                };
+            }
+            Ok(1) if status[0] == PENDING => Self::defaults(pins, p)?,
             Err(StorageError::Missing) => {
-                // Missing completion metadata must not erase an established card.
-                // Management, mapping, keys and objects are contiguous.
-                for id in Record::PivManagement.id()..Record::PivProvision.id() {
+                // Only an empty PIV namespace authorizes first installation.
+                for id in Record::PivState.id()..Record::PivProvision.id() {
                     if !matches!(
                         p.storage.size(Record::from_id(id).unwrap()),
                         Err(StorageError::Missing)
@@ -91,40 +101,16 @@ impl Piv {
                         return Err(Sw::UNABLE_TO_PROCESS);
                     }
                 }
-                INSTALL_PENDING
+                Self::reset_persistent(pins, p)?;
             }
             _ => return Err(Sw::UNABLE_TO_PROCESS),
-        };
-        Self::provision(pins, config, state, p)
-    }
-
-    fn provision(
-        pins: &mut Pins,
-        config: &mut [u8; repo::CONFIG_BYTES],
-        state: u8,
-        p: &mut Platform<'_, impl crate::platform_api::Backends>,
-    ) -> Result<(), Sw> {
-        // PIV-only resets require and retain the stored mapping.
-        let create_config = match p.storage.load(Record::PivConfig, config) {
-            Ok(repo::CONFIG_BYTES) if repo::config_valid(config) => false,
-            Err(StorageError::Missing) if state == INSTALL_PENDING => true,
-            _ => return Err(Sw::UNABLE_TO_PROCESS),
-        };
-        if state == COMPLETE {
-            return Ok(());
         }
-        p.storage
-            .replace(Record::PivProvision, &[state])
-            .map_err(repo::space)?;
-        if create_config {
-            *config = repo::DEFAULT_CONFIG;
-        }
-        Self::defaults((state == RESET_PENDING).then_some(pins), create_config, p)
+        *config = repo::DEFAULT_CONFIG;
+        Ok(())
     }
 
     fn defaults(
-        reset_pins: Option<&mut Pins>,
-        create_config: bool,
+        pins: &mut Pins,
         p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Sw> {
         // Skip F9 and replace CCC and CHUID in place. Removing the default
@@ -172,14 +158,10 @@ impl Piv {
             .random(&mut chuid[CHUID_GUID])
             .map_err(|_| Sw::UNABLE_TO_PROCESS)?;
         p.storage.replace(CHUID, &chuid).map_err(repo::space)?;
-        if let Some(pins) = reset_pins {
-            pins.defaults(super::super::pin::RETRIES, super::super::pin::RETRIES, p)?;
-        }
-        if create_config {
-            p.storage
-                .replace(Record::PivConfig, &repo::DEFAULT_CONFIG)
-                .map_err(repo::space)?;
-        }
+        pins.defaults(RETRIES, RETRIES, p)?;
+        p.storage
+            .replace(Record::PivConfig, &repo::DEFAULT_CONFIG)
+            .map_err(repo::space)?;
         p.storage
             .replace(Record::PivProvision, &[COMPLETE])
             .map_err(repo::space)

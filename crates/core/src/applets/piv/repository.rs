@@ -193,21 +193,20 @@ pub fn read_meta(
 ) -> Result<(), Sw> {
     m.fill(0);
     let n = match p.storage.size(KEYS[id]) {
-        Err(StorageError::Missing) => 0,
+        Err(StorageError::Missing) => {
+            m[META_VERSION] = META_FORMAT_VERSION;
+            m[ALGORITHM] = NO_ALGORITHM;
+            m[PIN_POLICY] = match SLOTS[id] {
+                slot::SIGNATURE => policy::PIN_ALWAYS,
+                slot::CARD_AUTHENTICATION | slot::ATTESTATION => policy::PIN_NEVER,
+                _ => policy::PIN_ONCE,
+            };
+            m[TOUCH_POLICY] = policy::TOUCH_NEVER;
+            return Ok(());
+        }
         Ok(n) => n,
         Err(e) => return Err(io(e)),
     };
-    if n == 0 {
-        m[META_VERSION] = META_FORMAT_VERSION;
-        m[ALGORITHM] = NO_ALGORITHM;
-        m[PIN_POLICY] = match SLOTS[id] {
-            slot::SIGNATURE => policy::PIN_ALWAYS,
-            slot::CARD_AUTHENTICATION | slot::ATTESTATION => policy::PIN_NEVER,
-            _ => policy::PIN_ONCE,
-        };
-        m[TOUCH_POLICY] = policy::TOUCH_NEVER;
-        return Ok(());
-    }
     let fixed: &mut [u8; FIXED_META] = (&mut m[META_VERSION..]).try_into().unwrap();
     let valid =
         key_storage::read_footer(p.storage, KEYS[id], n, KEY_FORMAT_VERSION, fixed, |f, n| {
