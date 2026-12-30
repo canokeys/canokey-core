@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //! OpenPGP key roles and algorithm attributes; no transport or platform calls.
 use super::wire::reference;
-use crate::platform_api::{alg, curve448};
+use crate::{mechanisms::key_algorithm, platform_api::alg};
 // Largest current attribute is X25519 (11 bytes); capacity 12 leaves one spare.
 pub const ATTRIBUTE_BYTES: usize = 12;
-const EC_P256_BYTES: usize = 32;
-const EC_P384_BYTES: usize = 48;
-const EC_P521_BYTES: usize = 66;
-const RSA2048_COMPONENT_BYTES: usize = 128;
-const RSA3072_COMPONENT_BYTES: usize = 192;
-const RSA4096_COMPONENT_BYTES: usize = 256;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Algorithm(pub u8);
 impl Algorithm {
@@ -19,23 +13,17 @@ impl Algorithm {
             .map(Self)
     }
     pub fn raw_point(self) -> bool {
-        matches!(self.0, alg::X25519 | alg::ED25519 | alg::X448 | alg::ED448)
+        key_algorithm::edwards(self.0) || key_algorithm::montgomery(self.0)
     }
     pub fn rsa(self) -> bool {
-        self.0 >= alg::RSA2048 && self.0 <= alg::RSA4096
+        key_algorithm::rsa(self.0)
     }
     /// Active bytes in one private component: EC scalar/seed or RSA prime.
     #[inline(never)]
     pub fn private_component_bytes(self) -> usize {
+        // Records naming an algorithm outside the OpenPGP set have no width.
         match self.0 {
-            alg::P256 | alg::SECP256K1 | alg::ED25519 | alg::X25519 => EC_P256_BYTES,
-            alg::ED448 => curve448::ED448_BYTES,
-            alg::X448 => curve448::X448_BYTES,
-            alg::P384 => EC_P384_BYTES,
-            alg::RSA2048 => RSA2048_COMPONENT_BYTES,
-            alg::RSA3072 => RSA3072_COMPONENT_BYTES,
-            alg::RSA4096 => RSA4096_COMPONENT_BYTES,
-            alg::P521 => EC_P521_BYTES,
+            alg::P256..=alg::P521 | alg::ED448 | alg::X448 => key_algorithm::width(self.0),
             _ => 0,
         }
     }
@@ -80,9 +68,9 @@ impl Algorithm {
     pub fn allowed(self, role: usize) -> bool {
         let decipher = role == key_role::DECIPHER;
         if decipher {
-            !matches!(self.0, alg::ED25519 | alg::ED448)
+            !key_algorithm::edwards(self.0)
         } else {
-            !matches!(self.0, alg::X25519 | alg::X448)
+            !key_algorithm::montgomery(self.0)
         }
     }
     pub fn parse(bytes: &[u8], role: usize) -> Option<Self> {
@@ -134,4 +122,35 @@ pub(super) mod touch_policy {
     pub const DISABLED: u8 = 0;
     pub const FIXED: u8 = 0x02;
     pub const BUTTON_INPUT: u8 = 0x20; // UIF input method: physical button.
+}
+
+#[test]
+fn algorithm_shapes_cover_every_identifier() {
+    for id in 0..=u8::MAX {
+        // Component bytes, public bytes, RSA, raw point. SM2 and post-quantum
+        // identifiers have no OpenPGP shape, so records naming them are rejected.
+        let expected = match id {
+            alg::P256 | alg::SECP256K1 => (32, 64, false, false),
+            alg::P384 => (48, 96, false, false),
+            alg::P521 => (66, 132, false, false),
+            alg::RSA2048 => (128, 256, true, false),
+            alg::RSA3072 => (192, 384, true, false),
+            alg::RSA4096 => (256, 512, true, false),
+            alg::ED25519 | alg::X25519 => (32, 32, false, true),
+            alg::ED448 => (57, 57, false, true),
+            alg::X448 => (56, 56, false, true),
+            _ => (0, 0, false, false),
+        };
+        let a = Algorithm(id);
+        assert_eq!(
+            (
+                a.private_component_bytes(),
+                a.public_value_bytes(),
+                a.rsa(),
+                a.raw_point()
+            ),
+            expected,
+            "algorithm {id}"
+        );
+    }
 }

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::wire::{key_tag, limits, object_tag, policy, slot, wire_alg};
+pub use crate::mechanisms::key_algorithm::{EC_MAX_BYTES, edwards, montgomery, rsa, width};
 use crate::mechanisms::key_storage;
-use crate::platform_api::{alg, curve448};
+use crate::platform_api::alg;
 use crate::{
     Platform,
     platform_api::{Record, StorageError},
@@ -75,13 +76,6 @@ pub const NAME_END: usize = NAME_MAX;
 pub const FIXED_META: usize = 6;
 pub const META: usize = NAME_END + FIXED_META;
 pub const META_VERSION: usize = NAME_END;
-const P256_BYTES: usize = 32;
-const P384_BYTES: usize = 48;
-const P521_BYTES: usize = 66;
-const RSA2048_COMPONENT_BYTES: usize = 128;
-const RSA3072_COMPONENT_BYTES: usize = 192;
-const RSA4096_COMPONENT_BYTES: usize = 256;
-const MLKEM_SEED_BYTES: usize = crate::platform_api::mlkem::SEED_BYTES;
 pub const ALGORITHM: usize = META_VERSION + 1;
 pub const ORIGIN: usize = META_VERSION + 2;
 pub const PIN_POLICY: usize = META_VERSION + 3;
@@ -115,38 +109,6 @@ pub fn space(error: StorageError) -> Sw {
 }
 pub fn slot(id: u8) -> Result<usize, Sw> {
     SLOTS.iter().position(|s| *s == id).ok_or(Sw::WRONG_P1P2)
-}
-// Private component size in bytes, indexed by platform_api::alg: EC scalar, one RSA
-// prime/CRT component (half the modulus width), or a persisted PQ seed.
-pub fn width(a: u8) -> usize {
-    match a {
-        alg::P256
-        | alg::SECP256K1
-        | alg::ED25519
-        | alg::X25519
-        | alg::SM2
-        | alg::MLDSA65
-        | alg::MLDSA44
-        | alg::MLDSA87 => P256_BYTES,
-        alg::P384 => P384_BYTES,
-        alg::RSA2048 => RSA2048_COMPONENT_BYTES,
-        alg::RSA3072 => RSA3072_COMPONENT_BYTES,
-        alg::RSA4096 => RSA4096_COMPONENT_BYTES,
-        alg::P521 => P521_BYTES,
-        alg::ED448 => curve448::ED448_BYTES,
-        alg::X448 => curve448::X448_BYTES,
-        alg::MLKEM768 | alg::MLKEM512 | alg::MLKEM1024 => MLKEM_SEED_BYTES,
-        _ => 0,
-    }
-}
-pub fn edwards(a: u8) -> bool {
-    matches!(a, alg::ED25519 | alg::ED448)
-}
-pub fn montgomery(a: u8) -> bool {
-    matches!(a, alg::X25519 | alg::X448)
-}
-pub fn rsa(a: u8) -> bool {
-    matches!(a, alg::RSA2048..=alg::RSA4096)
 }
 pub fn material(a: u8) -> usize {
     key_storage::length(rsa(a), width(a))
@@ -519,4 +481,30 @@ fn budget_rejection_maps_to_not_enough_memory() {
     assert_eq!(space(StorageError::NoSpace).value(), 0x6a84);
     assert_eq!(space(StorageError::Uncertain), Sw::UNABLE_TO_PROCESS);
     assert_eq!(io(StorageError::NoSpace), Sw::UNABLE_TO_PROCESS);
+}
+
+#[test]
+fn algorithm_shapes_cover_every_identifier() {
+    for id in 0..=u8::MAX {
+        let expected = match id {
+            alg::P256 | alg::SECP256K1 | alg::SM2 => (32, false, false, false),
+            alg::MLDSA44 | alg::MLDSA65 | alg::MLDSA87 => (32, false, false, false),
+            alg::MLKEM512 | alg::MLKEM768 | alg::MLKEM1024 => (64, false, false, false),
+            alg::P384 => (48, false, false, false),
+            alg::P521 => (66, false, false, false),
+            alg::RSA2048 => (128, true, false, false),
+            alg::RSA3072 => (192, true, false, false),
+            alg::RSA4096 => (256, true, false, false),
+            alg::ED25519 => (32, false, true, false),
+            alg::ED448 => (57, false, true, false),
+            alg::X25519 => (32, false, false, true),
+            alg::X448 => (56, false, false, true),
+            _ => (0, false, false, false),
+        };
+        assert_eq!(
+            (width(id), rsa(id), edwards(id), montgomery(id)),
+            expected,
+            "algorithm {id}"
+        );
+    }
 }

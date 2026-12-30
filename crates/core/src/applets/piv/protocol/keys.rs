@@ -304,8 +304,7 @@ impl Piv {
         repo::load(id, &m, &mut w.key.bytes, p)?;
         // C PIV left-pads digest integers to the curve width. The native
         // primitive requires that exact width (including P-521's leading byte).
-        const P521_BYTES: usize = 66;
-        let mut padded = [0; P521_BYTES];
+        let mut padded = [0; repo::EC_MAX_BYTES];
         let data = if matches!(op, KeyOperation::EcSign) && !repo::edwards(a) {
             let width = repo::width(a);
             padded[width - data.len()..width].copy_from_slice(data);

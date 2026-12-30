@@ -3,6 +3,8 @@
 pub(crate) mod pin;
 
 #[cfg(any(feature = "openpgp", feature = "piv"))]
+pub(crate) mod key_algorithm;
+#[cfg(any(feature = "openpgp", feature = "piv"))]
 pub(crate) mod key_storage;
 #[cfg(any(feature = "admin", feature = "openpgp", feature = "ctap"))]
 pub(crate) mod storage;
