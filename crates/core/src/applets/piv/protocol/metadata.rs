@@ -93,19 +93,11 @@ impl Piv {
         }
         if matches!(h.p2, reference::PIN | reference::PUK) {
             self.pins.ready()?;
-            let s = &self.pins.state;
+            let s = &self.pins;
             let (default, limit, remaining) = if h.p2 == reference::PIN {
-                (
-                    s.pin == *crate::applets::piv::pin::PIN,
-                    s.pin_limit,
-                    s.pin_tries,
-                )
+                (s.pin_default, s.pin_limit, s.pin_tries)
             } else {
-                (
-                    s.puk == *crate::applets::piv::pin::PUK,
-                    s.puk_limit,
-                    s.puk_tries,
-                )
+                (s.puk_default, s.puk_limit, s.puk_tries)
             };
             // TLVs: algorithm FF (PIN/PUK), factory-default flag, then
             // retry limit and remaining attempts (in that order).

@@ -14,13 +14,13 @@ OATH challenge-response remains a separate authentication mechanism.
 | `mechanisms/pin/record.rs` | ADMIN/OpenPGP four-byte header plus actual PIN bytes; record validation, creation, update, counter configuration, scoped loading and wiping |
 | `applets/admin/pin.rs` | ADMIN record/default, 6–64 byte policy, fixed three retries, length-first error precedence |
 | `applets/openpgp/pin.rs` | PW1/PW3/reset-code record selection, role lengths, configurable limits, domain-error mapping |
-| PIV credential adapter in `applets/piv/pin.rs` | Eight-byte PIN/PUK policy, 21-byte atomic pair record, cached-state invalidation and APDU error mapping |
+| PIV credential adapter in `applets/piv/pin.rs` | Eight-byte PIN/PUK policy, 21-byte atomic pair record, metadata invalidation and APDU error mapping |
 | Applet service/session | Revoke old grants before verification; issue a scoped grant only after success; reset/change/unblock and operation-specific consumption |
 
 `Credential` borrows a mutable encoded record, a secret byte range, a counter
 offset and a retry limit. Construction rejects invalid ranges, overlapping
 counter/secret bytes, zero limits and counters above the limit. A synchronous
-commit callback publishes the complete record atomically. No heap, global
+commit callback persists the retry transition atomically. No heap, global
 buffer or extra persistent file is introduced. Input and record bytes must be
 stable for the synchronous call; callbacks are storage-only and cannot re-enter
 the session. PIV materializes just its existing 21-byte credential record.
@@ -49,12 +49,11 @@ retry-limit changes. Credential replacement resets its retry count in the same
 atomic write. Low-level creation rejects oversized values and zero retry limits
 before writing, rather than risking a slice panic or an unreadable record.
 
-PIV uses a compact 21-byte combined PIN/PUK record. The verification
-adapter serializes it, borrows only the selected credential and counter, then
-wipes the encoding on every result. A failed commit invalidates its cache and
-revokes both grants; recovery requires reload. The shared record adapter keeps
-no cached credentials and wipes its local encoding after successful and failed
-loads, verification and mutations. Session authorization is never serialized.
+PIV reloads its [21-byte PIN/PUK record](../applets/piv.md) for each
+credential operation. Verification patches only the selected retry byte.
+A change or unblock updates the same borrowed record after verification and
+publishes it atomically. All three adapters wipe their local record on success
+and failure, including partial reads. Session authorization is never serialized.
 
 ## Validation
 

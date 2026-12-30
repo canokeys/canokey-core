@@ -131,7 +131,7 @@ impl Piv {
         }
         let descriptor = repo::object(tag).ok_or(Sw::FILE_NOT_FOUND)?;
         let i = descriptor.index;
-        if descriptor.requires_pin && !self.pins.state.pin_ok {
+        if descriptor.requires_pin && !self.pins.pin_ok {
             return Err(Sw::SECURITY_STATUS_NOT_SATISFIED);
         }
         let n = match p.storage.size(repo::OBJECTS[i]) {

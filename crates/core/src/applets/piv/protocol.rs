@@ -388,7 +388,7 @@ impl Piv {
                         .key_operation(
                             KeyOperation::Validate,
                             self.import.meta[repo::ALGORITHM],
-                            &mut w.key,
+                            w.key,
                             &[],
                             w.output,
                         )
@@ -445,8 +445,7 @@ impl Piv {
     #[inline(never)]
     fn check_private(&self, pin_policy: u8) -> Result<(), Sw> {
         if pin_policy != policy::PIN_NEVER
-            && (!self.pins.state.pin_ok
-                || (pin_policy == policy::PIN_ALWAYS && self.pin_grant_consumed))
+            && (!self.pins.pin_ok || (pin_policy == policy::PIN_ALWAYS && self.pin_grant_consumed))
         {
             return Err(Sw::SECURITY_STATUS_NOT_SATISFIED);
         }
@@ -498,8 +497,9 @@ impl Piv {
                 }
                 r
             }
-            INS_CHANGE_REFERENCE_DATA => self.pins.change(h, &w.input[..self.used], p),
-            INS_RESET_RETRY_COUNTER => self.pins.reset_retry(h, &w.input[..self.used], p),
+            INS_CHANGE_REFERENCE_DATA | INS_RESET_RETRY_COUNTER => {
+                self.pins.change(h, &w.input[..self.used], p)
+            }
             INS_GET_CHALLENGE | INS_GET_VERSION | INS_GET_SERIAL => {
                 // These queries have no P1/P2 options; GET CHALLENGE takes its
                 // requested byte count from Le, not either parameter byte.
@@ -580,7 +580,7 @@ impl Piv {
                     return Err(Sw::WRONG_P1P2);
                 }
                 self.authorized()?;
-                if !self.pins.state.pin_ok {
+                if !self.pins.pin_ok {
                     return Err(Sw::SECURITY_STATUS_NOT_SATISFIED);
                 }
                 self.admin = false;
@@ -597,7 +597,7 @@ impl Piv {
                     return Err(Sw::WRONG_LENGTH);
                 }
                 self.pins.ready()?;
-                if self.pins.state.pin_tries != 0 || self.pins.state.puk_tries != 0 {
+                if self.pins.pin_tries != 0 || self.pins.puk_tries != 0 {
                     return Err(Sw::SECURITY_STATUS_NOT_SATISFIED);
                 }
                 self.admin = false;

@@ -6,6 +6,7 @@ use crate::platform_api::*;
 struct Store {
     bytes: Option<[u8; STATE_LEN]>,
     fail: bool,
+    partial_read: bool,
     fail_at: Option<usize>,
     commit_on_error: bool,
     writes: usize,
@@ -20,7 +21,12 @@ impl Storage for Store {
         self.replace(id, &bytes)
     }
     fn load(&mut self, _: Record, out: &mut [u8]) -> Result<usize, StorageError> {
-        out.copy_from_slice(self.bytes.as_ref().ok_or(StorageError::Missing)?);
+        let bytes = self.bytes.as_ref().ok_or(StorageError::Missing)?;
+        if self.partial_read {
+            out[..PUK_VALUE].copy_from_slice(&bytes[..PUK_VALUE]);
+            return Err(StorageError::Unavailable);
+        }
+        out.copy_from_slice(bytes);
         Ok(STATE_LEN)
     }
     fn replace(&mut self, _: Record, input: &[u8]) -> Result<(), StorageError> {
@@ -101,8 +107,7 @@ fn command(piv: &mut Pins, store: &mut Store, ins: u8, p1: u8, p2: u8, data: &[u
     let mut p = platform!(store);
     match ins {
         0x20 => piv.verify(h, data, &mut p),
-        0x24 => piv.change(h, data, &mut p),
-        0x2c => piv.reset_retry(h, data, &mut p),
+        0x24 | 0x2c => piv.change(h, data, &mut p),
         _ => Err(Sw::INS_NOT_SUPPORTED),
     }
     .map(|_| Sw::SUCCESS)
@@ -129,7 +134,7 @@ fn verify_status_retries_logout_and_restart() {
         command(&mut piv, &mut store, 0x20, 0, 0x80, PIN),
         Sw::SUCCESS
     );
-    assert_eq!(piv.state.pin_tries, 3);
+    assert_eq!(piv.pin_tries, 3);
     assert_eq!(&store.bytes.unwrap()[3..5], &[3; 2]);
     let writes = store.writes;
     assert_eq!(
@@ -147,7 +152,7 @@ fn verify_status_retries_logout_and_restart() {
     );
     // Authorization is session-only and must not survive reinstallation.
     piv.install(&mut platform!(&mut store)).unwrap();
-    assert!(!piv.state.pin_ok);
+    assert!(!piv.pin_ok);
 }
 #[test]
 fn failed_verify_revokes_session_and_block_survives_restart() {
@@ -165,7 +170,7 @@ fn failed_verify_revokes_session_and_block_survives_restart() {
             command(&mut piv, &mut store, 0x20, 0, 0x80, b"00000000"),
             sw
         );
-        assert!(!piv.state.pin_ok);
+        assert!(!piv.pin_ok);
     }
     piv.install(&mut platform!(&mut store)).unwrap();
     assert_eq!(
@@ -191,7 +196,7 @@ fn change_pin_and_puk_then_unblock_with_new_pin() {
         ),
         Sw::SUCCESS
     );
-    assert!(!piv.state.pin_ok);
+    assert!(!piv.pin_ok);
     assert_eq!(
         command(&mut piv, &mut store, 0x24, 0, 0x81, b"1234567887654321"),
         Sw::SUCCESS
@@ -221,8 +226,8 @@ fn change_pin_and_puk_then_unblock_with_new_pin() {
         ),
         Sw::SUCCESS
     );
-    assert_eq!(piv.state.puk_tries, 3);
-    assert!(!piv.state.pin_ok);
+    assert_eq!(piv.puk_tries, 3);
+    assert!(!piv.pin_ok);
     piv.install(&mut platform!(&mut store)).unwrap();
     assert_eq!(
         command(&mut piv, &mut store, 0x20, 0, 0x80, b"111111\xff\xff"),
@@ -245,7 +250,7 @@ fn malformed_commands_do_not_consume_retries() {
     assert_eq!(writes, store.writes);
 }
 #[test]
-fn uncertain_storage_never_authorizes_or_uses_cached_credentials() {
+fn uncertain_storage_blocks_verification_until_reinstall() {
     for commit_on_error in [false, true] {
         let (mut piv, mut store) = installed();
         command(&mut piv, &mut store, 0x20, 0, 0x80, b"00000000");
@@ -256,7 +261,7 @@ fn uncertain_storage_never_authorizes_or_uses_cached_credentials() {
             Sw::UNABLE_TO_PROCESS
         );
         assert!(!piv.available);
-        assert!(!piv.state.pin_ok);
+        assert!(!piv.pin_ok);
         store.fail = false;
         assert_eq!(
             command(&mut piv, &mut store, 0x20, 0, 0x80, PIN),
@@ -322,7 +327,7 @@ fn uncertain_pin_change_requires_reload_of_actual_committed_value() {
             ),
             Sw::UNABLE_TO_PROCESS
         );
-        assert!(!piv.state.pin_ok);
+        assert!(!piv.pin_ok);
         piv.reset();
         assert_eq!(
             command(&mut piv, &mut store, 0x20, 0, 0x80, b"99999999"),
@@ -352,11 +357,79 @@ fn uncertain_puk_decrement_revokes_pin_grant_and_reloads_durable_retries() {
             Sw::UNABLE_TO_PROCESS
         );
         assert!(!piv.available);
-        assert!(!piv.state.pin_ok);
+        assert!(!piv.pin_ok);
         store.fail = false;
         piv.install(&mut platform!(&mut store)).unwrap();
         let durable = store.bytes.unwrap()[PUK_REMAINING];
         assert_eq!(durable, if commit_on_error { 2 } else { 3 });
-        assert_eq!(piv.state.puk_tries, durable);
+        assert_eq!(piv.puk_tries, durable);
     }
+}
+
+#[test]
+fn credential_operations_wipe_loaded_bytes_even_on_read_or_write_failure() {
+    use core::cell::Cell;
+    struct RecordWipe(Cell<bool>);
+    impl Memory for RecordWipe {
+        fn wipe(&self, bytes: &mut [u8]) {
+            if bytes.len() == STATE_LEN && bytes[PIN_VALUE..PUK_VALUE] == *b"65432100" {
+                self.0.set(true);
+            }
+            bytes.fill(0);
+        }
+    }
+
+    let (mut pins, mut store) = installed();
+    let memory = RecordWipe(Cell::new(false));
+    let mut crypto = CryptoBackend;
+    let mut device = DeviceBackend;
+    let mut p = Platform::new(&mut store, &mut crypto, &mut device, &memory);
+    let change = Header {
+        cla: 0,
+        ins: 0x24,
+        p1: 0,
+        p2: 0x80,
+    };
+    let verify = Header {
+        ins: 0x20,
+        ..change
+    };
+    pins.change(change, b"123456\xff\xff65432100", &mut p)
+        .unwrap();
+    assert!(memory.0.replace(false));
+    pins.install(&mut p).unwrap();
+    assert!(memory.0.replace(false));
+    pins.verify(verify, b"65432100", &mut p).unwrap();
+    assert!(memory.0.replace(false));
+
+    // A partial read must revoke a previous grant without charging a retry.
+    let writes = p.storage.writes;
+    p.storage.partial_read = true;
+    assert_eq!(
+        pins.verify(verify, b"65432100", &mut p),
+        Err(Sw::UNABLE_TO_PROCESS)
+    );
+    assert!(!pins.pin_ok && !pins.available);
+    assert_eq!(p.storage.writes, writes);
+    assert!(memory.0.replace(false));
+    p.storage.partial_read = false;
+    pins.install(&mut p).unwrap();
+    memory.0.set(false);
+    p.storage.fail = true;
+    assert_eq!(
+        pins.verify(verify, b"65432100", &mut p),
+        Err(Sw::UNABLE_TO_PROCESS)
+    );
+    assert!(memory.0.get());
+}
+
+#[test]
+fn missing_record_during_verification_cannot_restore_default_credentials() {
+    let (mut pins, mut store) = installed();
+    store.bytes = None;
+    assert_eq!(
+        command(&mut pins, &mut store, 0x20, 0, 0x80, PIN),
+        Sw::UNABLE_TO_PROCESS
+    );
+    assert!(store.bytes.is_none());
 }

@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
-use super::wire::reference;
+use super::{
+    Secret,
+    wire::{ins::INS_RESET_RETRY_COUNTER, reference},
+};
 use crate::mechanisms::pin::{self as mechanism, VerifyMode};
 use crate::{Platform, platform_api::Record};
-use canokey_platform_api::{Memory as _, Storage as _};
+use canokey_platform_api::Storage as _;
 use canokey_protocol::{apdu::Header, response::StatusWord as Sw};
 // One atomic disk record contains both secrets and their retry counters.
 // Authorization grants (pin_ok) are session-only and never serialized.
@@ -19,129 +22,130 @@ const PUK_VALUE: usize = PIN_VALUE + VALUE_BYTES;
 const STATE_LEN: usize = PUK_VALUE + VALUE_BYTES;
 pub(super) const MAX_RETRIES: u8 = 0x0f;
 pub(super) const RETRIES: u8 = 3;
-pub(super) const PIN: &[u8; VALUE_BYTES] = b"123456\xff\xff";
-pub(super) const PUK: &[u8; VALUE_BYTES] = b"12345678";
-#[derive(Clone, Copy)]
-pub(super) struct State {
+const PIN: &[u8; VALUE_BYTES] = b"123456\xff\xff";
+const PUK: &[u8; VALUE_BYTES] = b"12345678";
+
+// Only GET METADATA fields and authorization survive a command.
+pub(super) struct Pins {
+    pub pin_ok: bool,
     pub pin_tries: u8,
     pub puk_tries: u8,
-    pub pin_ok: bool,
-    pub pin: [u8; VALUE_BYTES],
     pub pin_limit: u8,
     pub puk_limit: u8,
-    pub puk: [u8; VALUE_BYTES],
-}
-impl State {
-    const fn fresh() -> Self {
-        Self {
-            pin_tries: RETRIES,
-            puk_tries: RETRIES,
-            pin_ok: false,
-            pin: *PIN,
-            pin_limit: RETRIES,
-            puk_limit: RETRIES,
-            puk: *PUK,
-        }
-    }
-    fn encode(self, out: &mut [u8; STATE_LEN]) {
-        out.fill(0);
-        out[VERSION] = FORMAT_VERSION;
-        out[PIN_REMAINING] = self.pin_tries;
-        out[PUK_REMAINING] = self.puk_tries;
-        out[PIN_LIMIT] = self.pin_limit;
-        out[PUK_LIMIT] = self.puk_limit;
-        out[PIN_VALUE..PUK_VALUE].copy_from_slice(&self.pin);
-        out[PUK_VALUE..STATE_LEN].copy_from_slice(&self.puk);
-    }
-    fn decode(input: &[u8; STATE_LEN]) -> Option<Self> {
-        let pin_limit = input[PIN_LIMIT];
-        let puk_limit = input[PUK_LIMIT];
-        if input[VERSION] != FORMAT_VERSION
-            || !matches!(pin_limit, 1..=MAX_RETRIES)
-            || !matches!(puk_limit, 1..=MAX_RETRIES)
-            || input[PIN_REMAINING] > pin_limit
-            || input[PUK_REMAINING] > puk_limit
-        {
-            return None;
-        }
-        Some(Self {
-            pin_tries: input[PIN_REMAINING],
-            puk_tries: input[PUK_REMAINING],
-            pin_ok: false,
-            pin_limit,
-            puk_limit,
-            pin: input[PIN_VALUE..PUK_VALUE].try_into().ok()?,
-            puk: input[PUK_VALUE..STATE_LEN].try_into().ok()?,
-        })
-    }
+    pub pin_default: bool,
+    pub puk_default: bool,
+    available: bool,
 }
 
-pub(super) struct Pins {
-    pub state: State,
-    pub available: bool,
+enum Operation<'a> {
+    Verify,
+    ChangePin(&'a [u8]),
+    ChangePuk(&'a [u8]),
+    ResetRetry(&'a [u8]),
 }
+
 impl Pins {
     pub const fn new() -> Self {
         Self {
-            state: State::fresh(),
+            pin_ok: false,
+            pin_tries: 0,
+            puk_tries: 0,
+            pin_limit: 0,
+            puk_limit: 0,
+            pin_default: false,
+            puk_default: false,
             available: false,
         }
     }
+
     pub fn reset(&mut self) {
-        self.state.pin_ok = false;
+        self.pin_ok = false;
     }
+
+    fn invalidate(&mut self) -> Sw {
+        self.available = false;
+        self.pin_ok = false;
+        Sw::UNABLE_TO_PROCESS
+    }
+
+    fn refresh(&mut self, bytes: &[u8; STATE_LEN]) {
+        self.pin_tries = bytes[PIN_REMAINING];
+        self.puk_tries = bytes[PUK_REMAINING];
+        self.pin_limit = bytes[PIN_LIMIT];
+        self.puk_limit = bytes[PUK_LIMIT];
+        self.pin_default = crate::mechanisms::equal(&bytes[PIN_VALUE..PUK_VALUE], PIN);
+        self.puk_default = crate::mechanisms::equal(&bytes[PUK_VALUE..], PUK);
+        self.available = true;
+    }
+
+    fn save(
+        &mut self,
+        bytes: &[u8; STATE_LEN],
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
+    ) -> Result<(), Sw> {
+        if let Err(error) = p.storage.replace(Record::PivState, bytes) {
+            // An uncertain write may have committed. Require reinstallation.
+            self.invalidate();
+            return Err(super::repository::space(error));
+        }
+        self.refresh(bytes);
+        Ok(())
+    }
+
     pub fn defaults(
         &mut self,
         pin_limit: u8,
         puk_limit: u8,
         p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Sw> {
-        self.state = State::fresh();
-        self.state.pin_limit = pin_limit;
-        self.state.puk_limit = puk_limit;
-        self.state.pin_tries = pin_limit;
-        self.state.puk_tries = puk_limit;
-        self.save(p)?;
-        self.available = true;
-        Ok(())
+        self.reset();
+        let mut record = Secret::new(p.memory);
+        let bytes = &mut record.bytes;
+        bytes[..PIN_VALUE].copy_from_slice(&[
+            FORMAT_VERSION,
+            pin_limit,
+            puk_limit,
+            pin_limit,
+            puk_limit,
+        ]);
+        bytes[PIN_VALUE..PUK_VALUE].copy_from_slice(PIN);
+        bytes[PUK_VALUE..].copy_from_slice(PUK);
+        self.save(bytes, p)
     }
+
+    fn load(
+        &mut self,
+        bytes: &mut [u8; STATE_LEN],
+        installing: bool,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
+    ) -> Result<(), Sw> {
+        match p.storage.load(Record::PivState, bytes) {
+            Ok(STATE_LEN)
+                if bytes[VERSION] == FORMAT_VERSION
+                    && matches!(bytes[PIN_LIMIT], 1..=MAX_RETRIES)
+                    && matches!(bytes[PUK_LIMIT], 1..=MAX_RETRIES)
+                    && bytes[PIN_REMAINING] <= bytes[PIN_LIMIT]
+                    && bytes[PUK_REMAINING] <= bytes[PUK_LIMIT] =>
+            {
+                self.refresh(bytes);
+                Ok(())
+            }
+            Err(crate::platform_api::StorageError::Missing) if installing => {
+                self.defaults(RETRIES, RETRIES, p)
+            }
+            _ => Err(self.invalidate()),
+        }
+    }
+
     pub fn install(
         &mut self,
         p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Sw> {
-        self.available = false;
-        self.state.pin_ok = false;
-        let mut bytes = [0; STATE_LEN];
-        let result = match p.storage.load(Record::PivState, &mut bytes) {
-            Ok(STATE_LEN) => State::decode(&bytes)
-                .ok_or(Sw::UNABLE_TO_PROCESS)
-                .map(|state| {
-                    self.state = state;
-                    self.available = true;
-                }),
-            Err(crate::platform_api::StorageError::Missing) => self.defaults(RETRIES, RETRIES, p),
-            _ => Err(Sw::UNABLE_TO_PROCESS),
-        };
-        p.memory.wipe(&mut bytes);
-        result
+        self.reset();
+        let mut record = Secret::new(p.memory);
+        self.load(&mut record.bytes, true, p)
     }
-    pub(super) fn save(
-        &mut self,
-        p: &mut Platform<'_, impl crate::platform_api::Backends>,
-    ) -> Result<(), Sw> {
-        let mut bytes = [0; STATE_LEN];
-        self.state.encode(&mut bytes);
-        let result = p.storage.replace(Record::PivState, &bytes);
-        p.memory.wipe(&mut bytes);
-        if let Err(error) = result {
-            // A failed commit may have taken effect. Reload before any further
-            // credential operation; never authorize from the speculative cache.
-            self.available = false;
-            self.state.pin_ok = false;
-            return Err(super::repository::space(error));
-        }
-        Ok(())
-    }
+
     pub(super) fn ready(&self) -> Result<(), Sw> {
         if self.available {
             Ok(())
@@ -149,43 +153,37 @@ impl Pins {
             Err(Sw::UNABLE_TO_PROCESS)
         }
     }
+
     fn reference(h: Header, allow_puk: bool) -> Result<bool, Sw> {
         mechanism::reference(h.p2, reference::PIN, reference::PUK)
             .filter(|puk| !*puk || allow_puk)
             .ok_or(Sw::REFERENCE_NOT_FOUND)
     }
+
+    #[inline(never)]
     fn authenticate(
         &mut self,
-        puk: bool,
-        data: &[u8],
+        op: Operation<'_>,
+        input: &[u8],
         p: &mut Platform<'_, impl crate::platform_api::Backends>,
-    ) -> Result<(), Sw> {
-        self.ready()?;
+    ) -> Result<u32, Sw> {
         use crate::mechanisms::pin::{Credential, Error};
-        if !puk {
-            self.state.pin_ok = false;
-        }
-        // Keep the PIN/PUK pair in its existing atomic record. The shared
-        // mechanism borrows this short encoding; it never owns session flags.
-        let mut bytes = [0; STATE_LEN];
-        self.state.encode(&mut bytes);
-        let (value, counter) = if puk {
-            (PUK_VALUE..STATE_LEN, PUK_REMAINING)
-        } else {
-            (PIN_VALUE..PUK_VALUE, PIN_REMAINING)
+        self.ready()?;
+        let (value, counter, limit_index) = match op {
+            Operation::ChangePuk(_) | Operation::ResetRetry(_) => {
+                (PUK_VALUE..STATE_LEN, PUK_REMAINING, PUK_LIMIT)
+            }
+            Operation::Verify | Operation::ChangePin(_) => {
+                self.reset();
+                (PIN_VALUE..PUK_VALUE, PIN_REMAINING, PIN_LIMIT)
+            }
         };
-        let result = Credential::new(
-            &mut bytes,
-            value,
-            counter,
-            if puk {
-                self.state.puk_limit
-            } else {
-                self.state.pin_limit
-            },
-        )
-        .and_then(|mut credential| {
-            credential.verify(&data[..VALUE_BYTES], &mut |record| {
+        let mut record = Secret::new(p.memory);
+        let bytes = &mut record.bytes;
+        self.load(bytes, false, p)?;
+        let limit = bytes[limit_index];
+        let result = Credential::new(bytes, value, counter, limit).and_then(|mut credential| {
+            credential.verify(input, &mut |record| {
                 p.storage
                     .replace_at(
                         Record::PivState,
@@ -195,26 +193,34 @@ impl Pins {
                     .map_err(|_| Error::Persistence)
             })
         });
-        self.state.pin_tries = bytes[PIN_REMAINING];
-        self.state.puk_tries = bytes[PUK_REMAINING];
-        p.memory.wipe(&mut bytes);
+        self.pin_tries = bytes[PIN_REMAINING];
+        self.puk_tries = bytes[PUK_REMAINING];
         result.map_err(|error| match error {
-            Error::Persistence => {
-                self.available = false;
-                self.state.pin_ok = false;
-                Sw::UNABLE_TO_PROCESS
-            }
+            Error::Persistence => self.invalidate(),
             #[cfg(any(feature = "admin", feature = "openpgp"))]
             Error::NoSpace => Sw::NOT_ENOUGH_MEMORY,
             Error::Length => Sw::WRONG_LENGTH,
             Error::Blocked => Sw::AUTHENTICATION_BLOCKED,
             Error::Retries(n) => Sw::retries(n),
         })?;
-        if !puk {
-            self.state.pin_ok = true;
+
+        // Mutate the same validated record only after both retry commits.
+        match op {
+            Operation::Verify => {
+                self.pin_ok = true;
+                return Ok(0);
+            }
+            Operation::ChangePuk(new) => bytes[PUK_VALUE..].copy_from_slice(new),
+            Operation::ChangePin(new) | Operation::ResetRetry(new) => {
+                self.reset();
+                bytes[PIN_REMAINING] = self.pin_limit;
+                bytes[PIN_VALUE..PUK_VALUE].copy_from_slice(new);
+            }
         }
-        Ok(())
+        self.save(bytes, p)?;
+        Ok(0)
     }
+
     #[inline(never)]
     pub(super) fn verify(
         &mut self,
@@ -231,22 +237,22 @@ impl Pins {
             if !data.is_empty() {
                 return Err(Sw::WRONG_LENGTH);
             }
-            self.state.pin_ok = false;
+            self.reset();
             return Ok(0);
         }
         if data.is_empty() {
-            return if self.state.pin_ok {
+            return if self.pin_ok {
                 Ok(0)
             } else {
-                Err(Sw::retries(self.state.pin_tries))
+                Err(Sw::retries(self.pin_tries))
             };
         }
         if data.len() != VALUE_BYTES {
             return Err(Sw::WRONG_LENGTH);
         }
-        self.authenticate(false, data, p)?;
-        Ok(0)
+        self.authenticate(Operation::Verify, data, p)
     }
+
     #[inline(never)]
     pub(super) fn change(
         &mut self,
@@ -257,42 +263,20 @@ impl Pins {
         if h.p1 != 0x00 {
             return Err(Sw::WRONG_P1P2);
         }
-        // CHANGE REFERENCE DATA: P1=00, P2=80 PIN / 81 PUK. The body
-        // concatenates the old and new eight-byte values.
-        let puk = Self::reference(h, true)?;
+        // CHANGE selects the credential to verify and replace. RESET RETRY
+        // targets the PIN but authenticates the first eight bytes as the PUK.
+        let reset = h.ins == INS_RESET_RETRY_COUNTER;
+        let puk = Self::reference(h, !reset)?;
         let (old, new) = mechanism::split_change(data, VALUE_BYTES, Some(VALUE_BYTES))
             .ok_or(Sw::WRONG_LENGTH)?;
-        self.authenticate(puk, old, p)?;
-        if puk {
-            self.state.puk.copy_from_slice(new);
+        let op = if reset {
+            Operation::ResetRetry(new)
+        } else if puk {
+            Operation::ChangePuk(new)
         } else {
-            self.state.pin_ok = false;
-            self.state.pin.copy_from_slice(new);
-        }
-        self.save(p)?;
-        Ok(0)
-    }
-    #[inline(never)]
-    pub(super) fn reset_retry(
-        &mut self,
-        h: Header,
-        data: &[u8],
-        p: &mut Platform<'_, impl crate::platform_api::Backends>,
-    ) -> Result<u32, Sw> {
-        if h.p1 != 0x00 {
-            return Err(Sw::WRONG_P1P2);
-        }
-        Self::reference(h, false)?;
-        let (old, new) = mechanism::split_change(data, VALUE_BYTES, Some(VALUE_BYTES))
-            .ok_or(Sw::WRONG_LENGTH)?;
-        // RESET RETRY COUNTER: P1=00, P2=80 selects the PIN being reset;
-        // authentication uses the PUK supplied before the replacement PIN.
-        self.authenticate(true, old, p)?;
-        self.state.pin_tries = self.state.pin_limit;
-        self.state.pin_ok = false;
-        self.state.pin.copy_from_slice(new);
-        self.save(p)?;
-        Ok(0)
+            Operation::ChangePin(new)
+        };
+        self.authenticate(op, old, p)
     }
 }
 

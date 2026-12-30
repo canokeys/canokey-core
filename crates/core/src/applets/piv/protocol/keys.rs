@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Key generation, public-key encoding and private operations.
+use super::super::Secret;
 use super::*;
 use crate::mechanisms::public_key;
 use crate::platform_api::EC_POINT_UNCOMPRESSED;
@@ -16,6 +17,8 @@ const SM2_POINT_END: usize = 2 + SM2_POINT_BYTES;
 
 // The caller supplies a zeroed packet so unused identity bytes and the scalar
 // start empty. Filling it in place avoids returning a second packet aggregate.
+// Keep the TLV decoder frame off the native exchange call path.
+#[inline(never)]
 fn parse_sm2_packet(
     exp: &mut &[u8],
     own: Option<&[u8]>,
@@ -29,28 +32,23 @@ fn parse_sm2_packet(
         if t != tag || v.len() != SM2_POINT_BYTES || v[0] != EC_POINT_UNCOMPRESSED {
             return Err(Sw::WRONG_DATA);
         }
-        packet[at..at + 64].copy_from_slice(&v[1..]);
+        packet[at..at + agreement::PUBLIC_BYTES].copy_from_slice(&v[1..]);
     }
-    packet[sm2_packet::PEER_ID] = SM2_DEFAULT_ID.len() as u8;
-    packet[sm2_packet::PEER_ID + 1..sm2_packet::PEER_ID + 1 + SM2_DEFAULT_ID.len()]
-        .copy_from_slice(SM2_DEFAULT_ID);
-    if exp.first() == Some(&ga_tag::PEER_ID) {
+    let peer = if exp.first() == Some(&ga_tag::PEER_ID) {
         let (_, v) = codec::take(exp)?;
         if v.is_empty() || v.len() > limits::SM2_ID_MAX {
             return Err(Sw::WRONG_DATA);
         }
-        packet[sm2_packet::PEER_ID] = v.len() as u8;
-        packet[sm2_packet::PEER_ID + 1..sm2_packet::PEER_ID + 1 + v.len()].copy_from_slice(v);
-    }
-    packet[sm2_packet::OWN_ID] = SM2_DEFAULT_ID.len() as u8;
-    packet[sm2_packet::OWN_ID + 1..sm2_packet::OWN_ID + 1 + SM2_DEFAULT_ID.len()]
-        .copy_from_slice(SM2_DEFAULT_ID);
-    if let Some(v) = own {
-        if v.len() > limits::SM2_ID_MAX {
-            return Err(Sw::WRONG_DATA);
-        }
-        packet[sm2_packet::OWN_ID] = v.len() as u8;
-        packet[sm2_packet::OWN_ID + 1..sm2_packet::OWN_ID + 1 + v.len()].copy_from_slice(v);
+        v
+    } else {
+        SM2_DEFAULT_ID
+    };
+    for (offset, id) in [
+        (sm2_packet::PEER_ID, peer),
+        (sm2_packet::OWN_ID, own.unwrap_or(SM2_DEFAULT_ID)),
+    ] {
+        packet[offset] = id.len() as u8;
+        packet[offset + 1..offset + 1 + id.len()].copy_from_slice(id);
     }
     let mut klen = limits::SM2_KDF_DEFAULT_BYTES;
     if !exp.is_empty() {
@@ -99,7 +97,7 @@ impl Piv {
         repo::load(id, m, &mut w.key.bytes, p)?;
         let n = p
             .crypto
-            .key_operation(KeyOperation::Public, a, &mut w.key, &[], w.output)
+            .key_operation(KeyOperation::Public, a, w.key, &[], w.output)
             .map_err(|_| Sw::UNABLE_TO_PROCESS)?;
         self.classic_public_response(m, metadata, n, w)
     }
@@ -184,7 +182,7 @@ impl Piv {
         } else {
             let n = p
                 .crypto
-                .key_operation(KeyOperation::GeneratePublic, a, &mut w.key, &[], w.output)
+                .key_operation(KeyOperation::GeneratePublic, a, w.key, &[], w.output)
                 .map_err(|_| Sw::UNABLE_TO_PROCESS)?;
             repo::save(id, &m, &w.key.bytes, p)?;
             self.classic_public_response(&m, false, n, w)
@@ -288,7 +286,7 @@ impl Piv {
         };
         let mut n = p
             .crypto
-            .key_operation(op, a, &mut w.key, data, w.output)
+            .key_operation(op, a, w.key, data, w.output)
             .map_err(|_| Sw::UNABLE_TO_PROCESS)?;
         if matches!(op, KeyOperation::EcSign) && !repo::edwards(a) && a != alg::SM2 {
             n = der_signature(w.output, n)?;
@@ -303,22 +301,23 @@ impl Piv {
     ) -> Result<(), Sw> {
         sm2_key(KeyOperation::Public, w, p)?;
         if !codec::equal(
-            &w.output[..64],
+            &w.output[..agreement::PUBLIC_BYTES],
             &w.agreement[agreement::STATIC_PUBLIC..agreement::ID_LENGTH],
         ) {
             return Err(Sw::CONDITIONS_NOT_SATISFIED);
         }
-        packet[..32].copy_from_slice(&w.agreement[agreement::SCALAR..agreement::EPHEMERAL_PUBLIC]);
+        packet[..agreement::SCALAR_BYTES]
+            .copy_from_slice(&w.agreement[agreement::SCALAR..agreement::EPHEMERAL_PUBLIC]);
         let n = w.agreement[agreement::ID_LENGTH] as usize;
         if n > 0 {
             packet[sm2_packet::OWN_ID] = n as u8;
             packet[sm2_packet::OWN_ID + 1..sm2_packet::OWN_ID + 1 + n]
                 .copy_from_slice(&w.agreement[agreement::ID..agreement::ID + n]);
         }
-        w.key.bytes[..32].copy_from_slice(&packet[..32]);
+        w.key.bytes[..agreement::SCALAR_BYTES].copy_from_slice(&packet[..agreement::SCALAR_BYTES]);
         sm2_key(KeyOperation::Public, w, p)?;
         if !codec::equal(
-            &w.output[..64],
+            &w.output[..agreement::PUBLIC_BYTES],
             &w.agreement[agreement::EPHEMERAL_PUBLIC..agreement::STATIC_PUBLIC],
         ) {
             return Err(Sw::CONDITIONS_NOT_SATISFIED);
@@ -333,7 +332,7 @@ impl Piv {
         p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Sw> {
         sm2_key(KeyOperation::Generate, w, p)?;
-        packet[..32].copy_from_slice(&w.key.bytes[..32]);
+        packet[..agreement::SCALAR_BYTES].copy_from_slice(&w.key.bytes[..agreement::SCALAR_BYTES]);
         sm2_key(KeyOperation::Public, w, p)?;
         // The peer template and IDs now belong to packet; GA no longer reads
         // w.input. Preserve any other slot's initiator state in w.agreement.
@@ -344,123 +343,103 @@ impl Piv {
     }
 
     #[inline(never)]
-    pub(super) fn sm2_agree(
+    fn sm2_agree(
         &mut self,
         id: usize,
         m: &[u8; repo::META],
         w: &mut Workspace,
         p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<u32, Sw> {
-        let result = (|| {
-            let field = |i: usize| self.ga.field(i, w.input);
-            if field(ga_field::RESPONSE) != Some(&[][..]) {
-                return Err(Sw::WRONG_DATA);
+        // finish_classic clears retained agreement and workspace on any GA error.
+        let field = |i: usize| self.ga.field(i, w.input);
+        let own = field(ga_field::WITNESS);
+        if own.is_some_and(|v| v.is_empty() || v.len() > limits::SM2_ID_MAX) {
+            return Err(Sw::WRONG_DATA);
+        }
+        let exp = field(ga_field::EXPONENTIATION);
+        self.check_private(m[repo::PIN_POLICY])?;
+        repo::load(id, m, &mut w.key.bytes, p)?;
+        // No peer template (85): initiator step 1 generates an ephemeral
+        // key and retains it for a later request on this same key slot.
+        let Some(mut exp) = exp else {
+            self.touch(m[repo::TOUCH_POLICY], p)?;
+            // Consume the one-use PIN grant only after the gesture
+            // succeeds, matching the classic sign/decipher path.
+            self.authorize_private(m[repo::PIN_POLICY])?;
+            if self.agreement.is_some() {
+                return Err(Sw::CONDITIONS_NOT_SATISFIED);
             }
-            let own = field(ga_field::WITNESS);
-            if own.is_some_and(|v| v.is_empty() || v.len() > limits::SM2_ID_MAX) {
-                return Err(Sw::WRONG_DATA);
-            }
-            let exp = field(ga_field::EXPONENTIATION);
-            self.check_private(m[repo::PIN_POLICY])?;
-            repo::load(id, m, &mut w.key.bytes, p)?;
-            // No peer template (85): initiator step 1 generates an ephemeral
-            // key and retains it for a later request on this same key slot.
-            if exp.is_none() {
-                let mut identity = [0; limits::SM2_ID_MAX];
-                let identity_len = own.map_or(0, |v| {
-                    identity[..v.len()].copy_from_slice(v);
-                    v.len()
-                });
-                self.touch(m[repo::TOUCH_POLICY], p)?;
-                // Consume the one-use PIN grant only after the gesture
-                // succeeds, matching the classic sign/decipher path.
-                self.authorize_private(m[repo::PIN_POLICY])?;
-                return self.sm2_start(id, Some(&identity[..identity_len]), w, p);
-            }
-            let mut exp = exp.unwrap();
+            let identity = own.unwrap_or_default();
+            w.agreement[agreement::ID_LENGTH] = identity.len() as u8;
+            w.agreement[agreement::ID..agreement::ID + identity.len()].copy_from_slice(identity);
+            return self.sm2_start(id, w, p);
+        };
+        let step2 = self.agreement == Some(id);
+        let n = {
+            let mut secret = Secret::new(p.memory);
+            let packet = &mut secret.bytes;
             // A bare 04||X||Y would be plain ECDH. SM2 expects a nested
             // template with both static and ephemeral peer points instead.
             if exp.first() == Some(&EC_POINT_UNCOMPRESSED) {
                 return Err(Sw::WRONG_DATA);
             }
-            let mut packet = [0; sm2_packet::SIZE];
-            let klen = parse_sm2_packet(&mut exp, own, &mut packet)?;
+            let klen = parse_sm2_packet(&mut exp, own, packet)?;
             // Same-slot retained state means initiator step 2; otherwise this
             // is the responder path. Step 2 must reuse its original own ID,
             // so a new witness/identity field is forbidden.
-            let step2 = self.agreement == Some(id);
             if step2 && own.is_some() {
                 return Err(Sw::WRONG_DATA);
             }
             self.touch(m[repo::TOUCH_POLICY], p)?;
             self.authorize_private(m[repo::PIN_POLICY])?;
             if step2 {
-                self.sm2_step2(&mut packet, w, p)?;
+                self.sm2_step2(packet, w, p)?;
             } else {
-                Self::sm2_responder(&mut packet, w, p)?;
+                Self::sm2_responder(packet, w, p)?;
             }
             repo::load(id, m, &mut w.key.bytes, p)?;
             packet[sm2_packet::ROLE] = u8::from(!step2);
             packet[sm2_packet::OUTPUT_LENGTH] = klen as u8;
-            let result = p
+            let n = p
                 .crypto
-                .key_operation(
-                    KeyOperation::Sm2Exchange,
-                    alg::SM2,
-                    &mut w.key,
-                    &packet,
-                    w.output,
-                )
-                .map_err(|_| Sw::WRONG_DATA);
-            p.memory.wipe(&mut packet);
-            let n = result?;
+                .key_operation(KeyOperation::Sm2Exchange, alg::SM2, w.key, packet, w.output)
+                .map_err(|_| Sw::WRONG_DATA)?;
             if n != klen {
                 return Err(Sw::UNABLE_TO_PROCESS);
             }
-            if step2 {
-                return self.wrapped(n);
-            }
-            let mut h = [0; 4];
-            let hl = codec::header(&mut h, &[ga_tag::EXPONENTIATION], n)?;
-            w.output.copy_within(0..n, SM2_POINT_END + hl);
-            // 82 carries the ephemeral point, 85 the derived key; 7C wraps both.
-            w.output[..2].copy_from_slice(&[ga_tag::RESPONSE, SM2_POINT_BYTES as u8]);
-            w.output[2..SM2_POINT_END].copy_from_slice(&w.input[..SM2_POINT_BYTES]);
-            w.output[SM2_POINT_END..SM2_POINT_END + hl].copy_from_slice(&h[..hl]);
-            self.memory(SM2_POINT_END + hl + n);
-            self.header_len = codec::header(&mut self.header, &[ga_tag::TEMPLATE], self.body_len)?;
-            Ok((self.header_len + self.body_len) as u32)
-        })();
-        if result.is_err() {
-            self.clear_agreement(w, p);
+            n
+        };
+        if step2 {
+            return self.wrapped(n);
         }
-        result
+        let mut h = [0; 4];
+        let hl = codec::header(&mut h, &[ga_tag::EXPONENTIATION], n)?;
+        w.output.copy_within(0..n, SM2_POINT_END + hl);
+        // 82 carries the ephemeral point, 85 the derived key; 7C wraps both.
+        w.output[..2].copy_from_slice(&[ga_tag::RESPONSE, SM2_POINT_BYTES as u8]);
+        w.output[2..SM2_POINT_END].copy_from_slice(&w.input[..SM2_POINT_BYTES]);
+        w.output[SM2_POINT_END..SM2_POINT_END + hl].copy_from_slice(&h[..hl]);
+        self.memory(SM2_POINT_END + hl + n);
+        self.header_len = codec::header(&mut self.header, &[ga_tag::TEMPLATE], self.body_len)?;
+        Ok((self.header_len + self.body_len) as u32)
     }
 
     fn sm2_start(
         &mut self,
         id: usize,
-        own: Option<&[u8]>,
         w: &mut Workspace,
         p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<u32, Sw> {
-        if self.agreement.is_some() {
-            return Err(Sw::CONDITIONS_NOT_SATISFIED);
-        }
         sm2_key(KeyOperation::Public, w, p)?;
         w.agreement[agreement::STATIC_PUBLIC..agreement::ID_LENGTH]
-            .copy_from_slice(&w.output[..64]);
+            .copy_from_slice(&w.output[..agreement::PUBLIC_BYTES]);
         sm2_key(KeyOperation::Generate, w, p)?;
         w.agreement[agreement::SCALAR..agreement::EPHEMERAL_PUBLIC]
-            .copy_from_slice(&w.key.bytes[..32]);
+            .copy_from_slice(&w.key.bytes[..agreement::SCALAR_BYTES]);
         sm2_key(KeyOperation::Public, w, p)?;
         w.agreement[agreement::EPHEMERAL_PUBLIC..agreement::STATIC_PUBLIC]
-            .copy_from_slice(&w.output[..64]);
-        w.agreement[agreement::ID_LENGTH] = own.map_or(0, |v| v.len() as u8);
-        if let Some(v) = own {
-            w.agreement[agreement::ID..agreement::ID + v.len()].copy_from_slice(v);
-        }
-        w.output.copy_within(0..64, 1);
+            .copy_from_slice(&w.output[..agreement::PUBLIC_BYTES]);
+        w.output.copy_within(0..agreement::PUBLIC_BYTES, 1);
         w.output[0] = EC_POINT_UNCOMPRESSED;
         self.agreement = Some(id);
         self.wrapped(SM2_POINT_BYTES)
@@ -468,7 +447,7 @@ impl Piv {
 }
 
 /// SM2 public/generate primitive on the loaded workspace key; the output
-/// stays in `w.output` and any failure maps to the shared 6F00 status.
+/// stays in `w.output` and any failure maps to the shared processing error.
 // Keep the native adapter out of line across the seven agreement call sites.
 #[inline(never)]
 fn sm2_key(
@@ -477,7 +456,7 @@ fn sm2_key(
     p: &mut Platform<'_, impl crate::platform_api::Backends>,
 ) -> Result<(), Sw> {
     p.crypto
-        .key_operation(op, alg::SM2, &mut w.key, &[], w.output)
+        .key_operation(op, alg::SM2, w.key, &[], w.output)
         .map(|_| ())
         .map_err(|_| Sw::UNABLE_TO_PROCESS)
 }

@@ -9,7 +9,7 @@ The native adapters in `crates/crypto-backend/c/` provide cryptographic primitiv
 
 | Command | Shape / authorization / effects |
 |---|---|
-| SELECT | Full 11-byte AID, nine-byte right-truncated AID, or legacy five-byte RID; other prefix lengths are rejected; repeated selection preserves PIN/PUK and management authorization, abandons transient streams and challenges. |
+| SELECT | Full 11-byte AID, nine-byte right-truncated AID, or legacy five-byte RID; other prefix lengths are rejected; repeated selection preserves PIN and management authorization and abandons transient streams and challenges. |
 | VERIFY / logout | `20 00 80` with eight bytes verifies PIN; empty queries status. `20 FF 80` revokes PIN authorization. |
 | CHANGE REFERENCE DATA | `24 00 80/81`, old and new eight-byte PIN/PUK. |
 | RESET RETRY COUNTER | `2C 00 80`, eight-byte PUK and new PIN; does not grant PIN authorization. |
@@ -86,6 +86,9 @@ agreement roles, custom identity binding and 125..128-byte BER transitions.
 Plain ECDH is rejected for SM2. Initiator ephemeral material lives in the shared
 workspace, is checked against its public key and current slot key before use,
 and is cleared on failure, signing GA, non-GA commands, selection and reset.
+The 228-byte exchange packet has its own wipe on scope exit. Both roles erase
+it even if public-key derivation, point comparison or the static-key reload
+fails before the native exchange.
 While an initiator exchange retains shared scratch, native HID CBOR and
 staged requests return channel-busy. Inline PING/WINK preserve that state.
 Management challenges live in applet-owned fields, so native execution may
@@ -178,9 +181,12 @@ after issuer signing can overwrite PKE.
 ADMIN, OpenPGP and PIV use the [shared PIN mechanism](../architecture/pin-mechanism.md).
 Applet adapters retain retry-charging and authorization semantics. PIV's
 21-byte PIN/PUK record contains a version, two retry counters, two retry limits,
-and two eight-byte credentials. Authorization is never persisted.
-Failed credential writes invalidate the cache and revoke both grants; reset
-alone cannot make an uncertain cache authoritative.
+and two eight-byte credentials. The session retains retry counts, limits,
+factory-default flags and the PIN grant. Installation and credential operations
+load the pair into a scoped buffer and wipe it on every return. Neither secret
+is cached across commands. A read or commit failure invalidates the metadata
+and revokes PIN authorization until the applet reloads the record. Only
+installation may create a missing record.
 Verification persistently decrements the selected PIN/PUK counter before
 comparison so that cutting power cannot bypass the charge. A match restores
 the retry limit before granting authorization. The prepaid decrement costs
