@@ -64,7 +64,8 @@ through its platform profile.
   requires a fresh gesture before deleting PIN/policy, master, counter, resident credentials and largeBlob records. With long-touch
   reset enabled, short gestures are ignored; a fresh hold of at least 500 ms and
   release is required, matching the CIU C touch classifier.
-  Transport resets cannot restart the power-on window. A failed deletion revokes
+  The admission check uses saturating uptime. Neither a transport reset nor
+  rollover of the interval clock reopens the window. A failed deletion revokes
   cached authorization but does not restore retry counters. Future CTAP records
   must join this reset path when their owning commands are added.
 
@@ -280,10 +281,12 @@ storage/integrity errors must map to Internal or revoke in their adapter.
 
 Key agreement and token state live in one shared CTAP session across HID commands;
 APDU preemption clears that authorization session. Token permissions/RP binding
-are retained in RAM, never in transport/PKE storage. Each command expires tokens after 30 seconds without successful authentication
-or ten minutes from issuance, using the shared `client_pin::token::lifetime_remaining`
-engine over wrapping tick differences. The limits live in the shared CTAP crate;
-the common PIN session owns agreement/token material and clock origins, while
+are retained in RAM, never in transport/PKE storage. The issuing transport fixes
+the initial and rolling use limits at 19.8 seconds for NFC and 30 seconds for USB
+([CTAP 2.3 §6.5.2.1](https://fidoalliance.org/specs/fido-v2.3-ps-20260226/fido-client-to-authenticator-protocol-v2.3-ps-20260226.html#authnrClientPin-globalState-puat)).
+Each command checks `Token::remaining_ms` using wrapping tick differences.
+The token expires at the idle deadline or 600 seconds from issuance, whichever
+comes first. The common PIN session owns agreement/token material and clock origins, while
 products supply erasure and optional native metadata. The power-cycle retry
 allowance has its own common owner outside connection reset. Ordinary queries
 never refresh these deadlines. The shared authorization helper requires a

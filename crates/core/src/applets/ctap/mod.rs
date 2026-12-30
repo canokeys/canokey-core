@@ -330,8 +330,9 @@ impl Session {
         w: &mut crate::runtime::workspace::Workspace,
         p: &mut crate::platform_api::Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<usize, Status> {
-        // Match the C power-on window; transport resets must not restart it.
-        if p.device.now() > 10_000 {
+        // CTAP 2.3 §6.6 measures request admission from power-on.
+        const RESET_WINDOW_MS: u32 = 10_000;
+        if p.device.uptime_ms() > RESET_WINDOW_MS {
             return Err(Status::NotAllowed);
         }
         let long = pin::policy(p)?.flags & pin::LONG_RESET != 0;

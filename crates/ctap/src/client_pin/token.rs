@@ -72,17 +72,23 @@ pub fn authorize<E>(
     verify().map_err(Error::Mac)
 }
 
-/// Standard CTAP token limits, measured from issuance and the last successful
-/// authenticated use. Queries and failed authentication refresh neither clock.
+/// USB initial and rolling use limit (CTAP 2.3 §6.5.2.1).
 pub const IDLE_MS: u32 = 30_000;
+/// NFC initial and rolling use limit, selected at issuance.
+pub const NFC_IDLE_MS: u32 = 19_800;
+/// Maximum time since issuance, independent of successful use.
 pub const LIFETIME_MS: u32 = 600_000;
 
-/// Standard tokens expire at either exact boundary, including across tick wrap.
-/// Issuance initializes both origins; a successful use changes last_used only.
-/// The owner retains all clock metadata and revokes/wipes expired token state.
+/// Remaining time with the USB idle limit. For a session-owned token use
+/// [Token::remaining_ms] to honor the issuing transport across clock wrap.
 #[inline]
 pub fn lifetime_remaining(now: u32, issued: u32, last_used: u32) -> Option<u32> {
-    let idle = remaining_ms(now, last_used, IDLE_MS)?;
+    remaining_with_idle(now, issued, last_used, IDLE_MS)
+}
+
+#[inline]
+fn remaining_with_idle(now: u32, issued: u32, last_used: u32, idle_ms: u32) -> Option<u32> {
+    let idle = remaining_ms(now, last_used, idle_ms)?;
     let absolute = remaining_ms(now, issued, LIFETIME_MS)?;
     Some(idle.min(absolute))
 }

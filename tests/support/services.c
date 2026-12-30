@@ -110,8 +110,9 @@ void ck_platform_serial(uint8_t out[4]) { memset(out, 0, 4); }
 #endif
 
 #ifndef WITH_HID
-static uint32_t ticks;
-uint32_t ck_platform_now(void) { return ticks; }
+static uint64_t ticks;
+uint32_t ck_platform_now(void) { return (uint32_t)ticks; }
+uint32_t ck_platform_uptime_ms(void) { return ticks > UINT32_MAX ? UINT32_MAX : (uint32_t)ticks; }
 uint8_t ck_platform_touched(void) { return (ticks % 100) >= 20 && (ticks % 100) < 60; }
 uint8_t ck_platform_progress(void) {
   ticks++;

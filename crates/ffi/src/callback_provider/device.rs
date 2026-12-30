@@ -53,6 +53,8 @@ use crate::transport::nfc::is_nfc;
 #[cfg(feature = "platform-device")]
 unsafe extern "C" {
     fn ck_platform_now() -> u32;
+    #[cfg(feature = "ctap")]
+    fn ck_platform_uptime_ms() -> u32;
     fn ck_platform_touched() -> u8;
     #[cfg(not(feature = "device-runtime"))]
     fn ck_platform_progress() -> u8;
@@ -205,6 +207,11 @@ impl<R: DeviceRuntime> Device for DeviceBackend<R> {
             // fallback remains untouched because this infallible ABI has no status.
             let _ = out;
         }
+    }
+    #[cfg(all(feature = "ctap", feature = "platform-device"))]
+    fn uptime_ms(&mut self) -> u32 {
+        // SAFETY: A read-only sample of the board's boot clock.
+        unsafe { ck_platform_uptime_ms() }
     }
     fn now(&mut self) -> u32 {
         #[cfg(feature = "platform-device")]

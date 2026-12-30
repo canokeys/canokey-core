@@ -57,6 +57,7 @@ fn header() -> String {
     text.push_str("#include <stdint.h>\n\n");
     text.push_str("void ck_device_delay(int32_t milliseconds);\n");
     text.push_str("uint32_t ck_platform_now(void);\n");
+    text.push_str("uint32_t ck_platform_uptime_ms(void);\n");
     text.push_str("void ck_platform_led(uint8_t on);\n");
     text.push_str("void ck_timer_set_timeout(void (*callback)(void), uint16_t milliseconds);\n\n");
     text.push_str("enum ck_crypto_workspace {\n");

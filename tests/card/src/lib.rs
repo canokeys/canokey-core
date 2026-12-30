@@ -7,7 +7,7 @@ pub mod storage;
 pub mod transport;
 pub const CCID_OWNER: u8 = 1;
 pub struct Clock {
-    ticks: u32,
+    ticks: u64,
     #[cfg(feature = "ctap")]
     polling: canokey_platform_api::Wink,
 }
@@ -17,7 +17,7 @@ impl Clock {
     }
     #[cfg(feature = "ctap")]
     pub fn sample(&mut self) {
-        self.polling.sample(self.ticks);
+        self.polling.sample(self.ticks as u32);
     }
 }
 impl Device for Clock {
@@ -37,7 +37,10 @@ impl Device for Clock {
         out.fill(0);
     }
     fn now(&mut self) -> u32 {
-        self.ticks
+        self.ticks as u32
+    }
+    fn uptime_ms(&mut self) -> u32 {
+        self.ticks.try_into().unwrap_or(u32::MAX)
     }
     fn touched(&mut self) -> bool {
         #[cfg(feature = "ctap")]
@@ -45,13 +48,13 @@ impl Device for Clock {
         self.pressed()
     }
     fn progress(&mut self) -> bool {
-        self.ticks = self.ticks.wrapping_add(1);
+        self.ticks += 1;
         true
     }
     fn led(&mut self, _: bool) {}
     #[cfg(feature = "ctap")]
     fn wink(&mut self) {
-        self.polling.start(self.ticks);
+        self.polling.start(self.ticks as u32);
     }
 }
 pub type Backend = canokey_platform_api::BackendTypes<

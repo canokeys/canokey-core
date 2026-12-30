@@ -7,7 +7,9 @@ use std::{cell::RefCell, vec, vec::Vec};
 
 #[derive(Default)]
 struct Backend {
-    now: u32,
+    now: u64,
+    contactless: bool,
+    cancel: bool,
     mac_calls: usize,
     generated: usize,
     exported: usize,
@@ -389,8 +391,14 @@ fn change_refunds_before_new_pin_policy_and_stops_at_each_uncertain_write() {
     }
 }
 impl Device for Backend {
+    fn contactless(&mut self) -> bool {
+        self.contactless
+    }
     fn now(&mut self) -> u32 {
-        self.now
+        self.now as u32
+    }
+    fn uptime_ms(&mut self) -> u32 {
+        self.now.try_into().unwrap_or(u32::MAX)
     }
     fn serial(&mut self, _: &mut [u8; 4]) {
         unreachable!()
@@ -399,7 +407,7 @@ impl Device for Backend {
         false
     }
     fn progress(&mut self) -> bool {
-        true
+        !self.cancel
     }
     fn led(&mut self, _: bool) {}
 }
@@ -668,7 +676,10 @@ fn cbc_and_rng_failures_preserve_durable_charge_and_erase_session_outputs() {
                 ..Backend::default()
             };
             let memory = Backend::default();
-            let mut device = Backend::default();
+            let mut device = Backend {
+                contactless: true,
+                ..Backend::default()
+            };
             let mut session = Session::new();
             session
                 .pin
@@ -701,6 +712,8 @@ fn cbc_and_rng_failures_preserve_durable_charge_and_erase_session_outputs() {
             let response = session.execute(&mut command, &mut backing, &mut p);
             let w = backing.classic_with(&memory);
             if fault == Fault::None {
+                // Issuance on NFC replaces the prior wired token's idle limit.
+                assert_eq!(session.pin.token().remaining_ms(0), Some(19_800));
                 let length = if protocol == wire::V1 { 32 } else { 48 };
                 assert!(matches!(response, super::super::Response::Prepared(n) if n == 5 + length));
                 assert_eq!(&w.output[..5], &[0x00, 0xa1, 0x02, 0x58, length as u8]);
@@ -1316,5 +1329,45 @@ fn wrong_pin_retains_standard_token_but_third_mismatch_blocks_its_use() {
             assert_eq!(platform.crypto.agreed, agreed);
             assert_eq!(platform.storage.retries_written.len(), charged);
         }
+    }
+}
+
+#[test]
+fn reset_window_stays_closed_after_tick_wrap_and_session_reset() {
+    use super::super::{Command, Response};
+    let mut storage = Backend::default();
+    let mut crypto = Backend::default();
+    let memory = Backend::default();
+    let mut device = Backend {
+        cancel: true,
+        ..Backend::default()
+    };
+    let mut session = Session::new();
+    let mut workspace = SessionWorkspace::new();
+    // Cancel the presence prompt to distinguish an admitted request from
+    // rejection before any PIN policy read, without performing a reset.
+    for now in [10_000, 10_001, 1u64 << 32, (1u64 << 32) + 1] {
+        device.now = now;
+        session.reset(&memory);
+        let response = session.execute(
+            &mut Ok(Command::Reset),
+            &mut workspace,
+            &mut Platform::<canokey_platform_api::BackendTypes<_, _, _, _>>::new(
+                &mut storage,
+                &mut crypto,
+                &mut device,
+                &memory,
+            ),
+        );
+        let expected = if now == 10_000 {
+            Status::Cancelled
+        } else {
+            Status::NotAllowed
+        };
+        assert!(
+            matches!(response, Response::Error(status) if status == expected),
+            "{now}"
+        );
+        assert_eq!(storage.reads, 1);
     }
 }

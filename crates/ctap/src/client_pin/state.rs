@@ -34,9 +34,17 @@ impl<P: Copy> Session<P> {
     pub fn token(&self) -> &token::Token<P> {
         &self.token
     }
+    /// Issue a token with the default USB timeout.
     #[inline]
     pub fn start_token(&mut self, permissions: P, now: u32) {
         self.token.start(permissions, now);
+    }
+    /// Fix the initial and rolling use limit at issuance. Only successful
+    /// authenticated use may move the idle deadline.
+    #[inline]
+    pub fn start_token_for_transport(&mut self, permissions: P, now: u32, contactless: bool) {
+        self.token
+            .start_for_transport(permissions, now, contactless);
     }
     #[inline]
     pub fn mark_token_used(&mut self, now: u32) {

@@ -130,10 +130,9 @@ product extensions below.
   press/release gestures, each within a two-second blinking window, separated
   by two seconds. C supplies only raw LED/input/time and CCID keepalive.
   Without `touch`, strong presence consumes the one-time UP of the current NFC
-  power-on, the grant CTAP uses (120 s on the device clock, which pauses
-  during Air Standby). The holder removes the
-  card and presents it again, then sends the reset before any other operation
-  that needs UP. Failure returns 6982.
+  power-on, the grant CTAP uses (120 s on the device clock). The holder
+  removes the card and presents it again, then sends the reset before any
+  other operation that needs UP. Failure returns 6982.
   After authorization, Core revokes sessions and atomically publishes record
   `0x6F`. The nine bytes are the four serial bytes, a validity byte (0 or 1)
   and the native-endian CKCF CRC of the first five bytes. An unset serial

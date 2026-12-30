@@ -8,6 +8,9 @@ use super::{Error, MissingRp, Scope};
 const RP_OFFSET: usize = KEY_BYTES;
 const MATERIAL_BYTES: usize = KEY_BYTES + KEY_BYTES;
 
+// Both limits fit in the two bytes before the CIU token's clock fields.
+const _: () = assert!(super::IDLE_MS <= u16::MAX as u32 && super::NFC_IDLE_MS <= u16::MAX as u32);
+
 /// No Clone/Copy/Debug or raw-secret getter. Synchronous crypto loans cannot
 /// return a borrowed token. The outer owner must clear on failed publication,
 /// reset and expiry; a product with automatic erasure calls clear from Drop.
@@ -24,6 +27,7 @@ const MATERIAL_BYTES: usize = KEY_BYTES + KEY_BYTES;
 pub struct Token<Permissions = u16> {
     pub(crate) permissions: Permissions,
     rp_bound: bool,
+    idle_ms: u16,
     pub(crate) issued: u32,
     pub(crate) last_used: u32,
     material: [u8; MATERIAL_BYTES],
@@ -39,6 +43,7 @@ impl<P: Copy> Token<P> {
             issued: now,
             last_used: now,
             rp_bound: false,
+            idle_ms: super::IDLE_MS as u16,
         }
     }
     #[inline]
@@ -61,10 +66,23 @@ impl<P: Copy> Token<P> {
     {
         self.permissions = self.permissions & permissions;
     }
-    /// Issuance fixes both clock origins; re-agreement must never call this.
+    /// Issue a wired token. Re-agreement must never restart its clocks.
     /// The caller publishes the complete grant only after crypto/IO succeeds.
     pub fn start(&mut self, permissions: P, now: u32) {
+        self.start_for_transport(permissions, now, false);
+    }
+    pub(in crate::client_pin) fn start_for_transport(
+        &mut self,
+        permissions: P,
+        now: u32,
+        contactless: bool,
+    ) {
         self.permissions = permissions;
+        self.idle_ms = if contactless {
+            super::NFC_IDLE_MS
+        } else {
+            super::IDLE_MS
+        } as u16;
         self.issued = now;
         self.last_used = now;
     }
@@ -72,7 +90,7 @@ impl<P: Copy> Token<P> {
         self.last_used = now;
     }
     pub fn remaining_ms(&self, now: u32) -> Option<u32> {
-        super::lifetime_remaining(now, self.issued, self.last_used)
+        super::remaining_with_idle(now, self.issued, self.last_used, self.idle_ms.into())
     }
     pub fn rp_id(&self) -> Option<&[u8; KEY_BYTES]> {
         self.rp_bound
@@ -122,6 +140,7 @@ impl<P: Copy + From<u8>> Token<P> {
         wipe(&mut self.material);
         self.rp_bound = false;
         self.permissions = P::from(0x00);
+        self.idle_ms = 0;
         self.issued = 0;
         self.last_used = 0;
     }

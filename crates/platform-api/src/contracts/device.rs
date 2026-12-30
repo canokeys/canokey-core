@@ -46,6 +46,12 @@ pub trait Device {
         None
     }
     fn now(&mut self) -> u32;
+    /// Milliseconds since power-on, saturating at u32::MAX. Unlike now(),
+    /// this must never wrap or restart on session or transport reset.
+    /// Platforms without a boot clock cannot admit time-limited reset.
+    fn uptime_ms(&mut self) -> u32 {
+        u32::MAX
+    }
     fn touched(&mut self) -> bool;
     /// Whether the device is operating in contactless mode.
     fn contactless(&mut self) -> bool {

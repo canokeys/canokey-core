@@ -19,6 +19,7 @@
 
 void ck_device_delay(int32_t milliseconds);
 uint32_t ck_platform_now(void);
+uint32_t ck_platform_uptime_ms(void);
 void ck_platform_led(uint8_t on);
 void ck_timer_set_timeout(void (*callback)(void), uint16_t milliseconds);
 

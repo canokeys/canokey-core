@@ -569,19 +569,27 @@ mod tests {
     #[test]
     fn token_expiry_checks_idle_and_absolute_limits_across_clock_wrap() {
         for start in [0, u32::MAX - 1000] {
-            for (last_used, elapsed, expired) in [
-                (0, 29_999, false),
-                (0, 30_000, true),
-                (590_000, 599_999, false),
-                (590_000, 600_000, true),
+            for (contactless, last_used, elapsed, expired) in [
+                (false, 0, 29_999, false),
+                (false, 0, 30_000, true),
+                (true, 0, 19_799, false),
+                (true, 0, 19_800, true),
+                (true, 18_000, 37_799, false),
+                (true, 18_000, 37_800, true),
+                (true, 590_000, 599_999, false),
+                (true, 590_000, 600_000, true),
             ] {
                 let mut session = Session::new();
                 session
                     .pin
                     .with_token_secret_mut(|secret| secret.fill(0xa5));
-                session.pin.start_token(PERMISSION_CONFIG, start);
+                session
+                    .pin
+                    .start_token_for_transport(PERMISSION_CONFIG, start, contactless);
                 session.pin.bind_token_rp(Some([0x5a; 32]));
-                session.pin.mark_token_used(start.wrapping_add(last_used));
+                if last_used != 0 {
+                    session.pin.mark_token_used(start.wrapping_add(last_used));
+                }
                 session.pin_attempts.rejected(7);
                 session.pin_attempts.rejected(6);
                 session.expire_token(start.wrapping_add(elapsed), &Wipe);

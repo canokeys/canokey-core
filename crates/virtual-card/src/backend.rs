@@ -177,6 +177,9 @@ impl Device for Clock {
         out[..n].copy_from_slice(&bytes[..n]);
         n
     }
+    fn uptime_ms(&mut self) -> u32 {
+        host(|h| h.boot.elapsed().as_millis().try_into().unwrap_or(u32::MAX))
+    }
     fn now(&mut self) -> u32 {
         ck_platform_now()
     }

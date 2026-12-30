@@ -160,7 +160,9 @@ impl<B: crate::platform_api::Backends> operation::Backend for Operation<'_, '_, 
         } else {
             cp.permissions
         };
-        self.session.pin.start_token(permissions, issued);
+        self.session
+            .pin
+            .start_token_for_transport(permissions, issued, p.device.contactless());
         Ok(TOKEN_RESPONSE_HEADER_BYTES + n)
     }
 }
