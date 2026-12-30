@@ -26,7 +26,8 @@ pub fn lose_pin_agreement(owner: &mut impl PinAgreement) {
     owner.retain_permissions(owner.permissions() & STANDARD_PERMISSION_MASK);
 }
 
-/// Products retain their established acceptance of the exact timeout instant.
+/// CTAP 2.3 §6.3 permits the exact idle limit for GetNextAssertion.
+/// Token expiry is checked separately by the session owner.
 #[derive(Clone, Copy)]
 pub enum Boundary {
     AtLimit,

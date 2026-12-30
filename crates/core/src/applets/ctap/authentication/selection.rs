@@ -92,7 +92,9 @@ impl<B: crate::platform_api::Backends> selection::Backend for Operation<'_, '_, 
             .pin
             .retain_token_permissions(pin::PERMISSION_LARGE_BLOB_WRITE);
         if self.session.pin.token().permissions() == 0 {
-            self.session.clear_token(self.platform.memory);
+            self.session
+                .pin
+                .consume_token(|bytes| self.platform.memory.wipe(bytes));
         }
     }
     #[inline(always)]

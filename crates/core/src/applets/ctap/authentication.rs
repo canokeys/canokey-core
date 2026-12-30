@@ -29,7 +29,7 @@ impl Session {
             None => self.next_assertion(&mut w.classic_with(p.memory), p),
         };
         if result.is_err() || self.assertion.remaining == 0 {
-            self.assertion.hmac.clear(p.memory);
+            self.assertion.clear(p.memory);
         }
         if result.is_err() {
             if let Some(mut stream) = w.ctap_stream() {
@@ -37,7 +37,6 @@ impl Session {
             }
             w.wipe_active(p.memory);
             self.auth_response = None;
-            self.assertion.remaining = 0;
         } else {
             w.wipe_classic_key(p.memory);
         }

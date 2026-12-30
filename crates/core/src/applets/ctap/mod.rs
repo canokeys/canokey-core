@@ -234,11 +234,10 @@ impl Session {
             pending_registration: registration::Pending::empty(),
         }
     }
+    #[inline(never)]
     pub fn reset(&mut self, memory: &(impl crate::platform_api::Memory + ?Sized)) {
-        self.assertion.remaining = 0;
-        self.assertion.hmac.clear(memory);
+        self.assertion.clear(memory);
         self.management = management::Cursor::new();
-        memory.wipe(&mut self.assertion.client_hash);
         self.pin.clear(|bytes| memory.wipe(bytes));
     }
     pub fn execute(
@@ -251,23 +250,23 @@ impl Session {
             workspace.wipe_active(p.memory);
         }
         let mut classic = workspace.classic_with(p.memory);
-        self.expire_token(p.device.now(), p.memory);
+        let expired = self.expire_token(p.device.now(), p.memory);
         self.auth_response = None;
-        // Classify once. Parse failures invalidate every continuation too.
         const ASSERTION: u8 = 1;
         const MANAGEMENT: u8 = 2;
         const BLOB: u8 = 4;
         const SM2: u8 = 8;
+        // CTAP 2.3 §6 ties state to the token that initialized it. Both CM
+        // enumerations require a token. Only token verification sets GA's UV.
         let policy = match command {
-            Ok(Command::NextAssertion) => ASSERTION,
-            Ok(Command::Management(_)) => MANAGEMENT | SM2,
-            Ok(Command::LargeBlob(_)) => BLOB,
+            Ok(Command::NextAssertion) if !expired || !self.assertion.uv => ASSERTION,
+            Ok(Command::Management(_)) => SM2 | if expired { 0 } else { MANAGEMENT },
+            Ok(Command::LargeBlob(_)) if !expired || !self.upload.token_bound() => BLOB,
             Ok(Command::Credential(_) | Command::GetInfo) => SM2,
             _ => 0,
         };
         if policy & ASSERTION == 0 {
-            self.assertion.remaining = 0;
-            self.assertion.hmac.clear(p.memory);
+            self.assertion.clear(p.memory);
         }
         if policy & MANAGEMENT == 0 {
             self.management = management::Cursor::new();

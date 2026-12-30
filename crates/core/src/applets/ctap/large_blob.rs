@@ -226,8 +226,15 @@ impl Fields {
     }
 }
 
+#[derive(PartialEq, Eq)]
+enum UploadState {
+    Idle,
+    Unauthenticated,
+    TokenBound,
+}
+
 pub(super) struct Upload {
-    active: bool,
+    state: UploadState,
     length: u16,
     next: u16,
     checksum: [u8; 16],
@@ -236,7 +243,7 @@ pub(super) struct Upload {
 impl Upload {
     pub const fn new() -> Self {
         Self {
-            active: false,
+            state: UploadState::Idle,
             length: 0,
             next: 0,
             checksum: [0; 16],
@@ -245,15 +252,19 @@ impl Upload {
             },
         }
     }
+
+    pub(super) fn token_bound(&self) -> bool {
+        self.state == UploadState::TokenBound
+    }
 }
 impl Session {
     pub(super) fn abort_blob(&mut self, p: &mut Platform<'_, impl crate::platform_api::Backends>) {
-        if self.upload.active {
+        if self.upload.state != UploadState::Idle {
             let _ = p
                 .crypto
                 .digest(DigestOperation::Abort, &mut self.upload.hash, &[], &mut []);
             p.storage.stage_abort();
-            self.upload.active = false;
+            self.upload.state = UploadState::Idle;
         }
     }
     #[inline(never)]
@@ -313,7 +324,9 @@ impl Session {
             }
             Operation::Set(fragment_len) => usize::from(fragment_len),
         };
-        if offset != 0 && (!self.upload.active || offset != usize::from(self.upload.next)) {
+        if offset != 0
+            && (self.upload.state == UploadState::Idle || offset != usize::from(self.upload.next))
+        {
             return Err(Status::InvalidSequence);
         }
         let policy = pin::policy(p)?;
@@ -355,7 +368,11 @@ impl Session {
             p.storage
                 .stage_target(Record::CtapLargeBlob, Some(u32::from(length.get())))
                 .map_err(stage_status)?;
-            self.upload.active = true;
+            self.upload.state = if required {
+                UploadState::TokenBound
+            } else {
+                UploadState::Unauthenticated
+            };
             p.crypto
                 .digest(DigestOperation::Init, &mut self.upload.hash, &[], &mut [])
                 .map_err(|_| Status::Other)?;
@@ -406,7 +423,7 @@ impl Session {
             p.storage
                 .stage_commit(Record::CtapLargeBlob)
                 .map_err(stage_status)?;
-            self.upload.active = false;
+            self.upload.state = UploadState::Idle;
         }
         w.output[0] = 0;
         Ok(1)
@@ -470,7 +487,7 @@ mod tests {
             .unwrap();
         storage.stage_append(b"abc").unwrap();
         let mut session = Session::new();
-        session.upload.active = true;
+        session.upload.state = UploadState::TokenBound;
         session.upload.length = 17;
         session.upload.next = 3;
         let memory = canokey_platform_api::default_memory();
@@ -486,7 +503,7 @@ mod tests {
             session.large_blob(&mut params, &mut workspace, &mut p),
             Err(Status::InvalidSequence)
         );
-        assert!(session.upload.active);
+        assert!(session.upload.token_bound());
         assert_eq!(session.upload.next, 3);
         assert_eq!(storage.stage, b"abc");
     }

@@ -111,7 +111,7 @@ fn lifetime_windows_preserve_exact_boundary_and_wrapping_origins() {
 }
 
 #[test]
-fn standard_clocks_intersect_idle_and_absolute_windows_without_refreshing_queries() {
+fn usb_token_expires_at_the_earlier_idle_or_absolute_limit() {
     for origin in [0u32, 1000, u32::MAX - 1000] {
         for (last_used, elapsed, expected) in [
             (0, 0, Some(30_000)),
@@ -124,7 +124,6 @@ fn standard_clocks_intersect_idle_and_absolute_windows_without_refreshing_querie
         ] {
             let used = origin.wrapping_add(last_used);
             let now = origin.wrapping_add(elapsed);
-            assert_eq!(token::lifetime_remaining(now, origin, used), expected);
             assert_eq!(token::lifetime_remaining(now, origin, used), expected);
         }
     }

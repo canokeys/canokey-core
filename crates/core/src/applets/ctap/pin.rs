@@ -539,18 +539,19 @@ impl Session {
         self.pin.mark_token_used(p.device.now());
         Ok(())
     }
-    // Reuse the expiry/erasure paths across applet admission and reset entrypoints.
+    // UP can consume the grant before the first assertion is signed. Its clocks
+    // still bound the sequence, and GetNextAssertion never refreshes them.
     #[inline(never)]
     pub(super) fn expire_token(
         &mut self,
         now: u32,
         memory: &(impl crate::platform_api::Memory + ?Sized),
-    ) {
-        // Successful authorization refreshes the idle window only. Issuance
-        // fixes the absolute lifetime; unauthenticated requests refresh neither.
-        if self.pin.token().permissions() != 0 && self.pin.token().remaining_ms(now).is_none() {
+    ) -> bool {
+        let expired = self.pin.token().remaining_ms(now).is_none();
+        if expired && self.pin.token().permissions() != 0 {
             self.clear_token(memory);
         }
+        expired
     }
     pub(super) fn clear_token(&mut self, memory: &(impl crate::platform_api::Memory + ?Sized)) {
         self.pin.clear_token(|bytes| memory.wipe(bytes));

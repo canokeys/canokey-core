@@ -9,7 +9,8 @@ const RP_OFFSET: usize = KEY_BYTES;
 const MATERIAL_BYTES: usize = KEY_BYTES + KEY_BYTES;
 
 // Both limits fit in the two bytes before the CIU token's clock fields.
-const _: () = assert!(super::IDLE_MS <= u16::MAX as u32 && super::NFC_IDLE_MS <= u16::MAX as u32);
+const _: () = assert!(super::IDLE_MS <= u16::MAX as u32);
+const _: () = assert!(super::NFC_IDLE_MS <= u16::MAX as u32);
 
 /// No Clone/Copy/Debug or raw-secret getter. Synchronous crypto loans cannot
 /// return a borrowed token. The outer owner must clear on failed publication,
@@ -134,12 +135,14 @@ impl<P: Copy> Token<P> {
 }
 
 impl<P: Copy + From<u8>> Token<P> {
-    // Whole-session reset and token-only revocation share the same erasure body.
-    #[inline(never)]
-    pub fn clear(&mut self, mut wipe: impl FnMut(&mut [u8])) {
+    pub(in crate::client_pin) fn clear_grant(&mut self, mut wipe: impl FnMut(&mut [u8])) {
         wipe(&mut self.material);
         self.rp_bound = false;
         self.permissions = P::from(0x00);
+    }
+    #[inline(never)]
+    pub fn clear(&mut self, wipe: impl FnMut(&mut [u8])) {
+        self.clear_grant(wipe);
         self.idle_ms = 0;
         self.issued = 0;
         self.last_used = 0;

@@ -417,6 +417,12 @@ impl Assertion {
             continuation: canokey_ctap::session::IdleWindow::new(()),
         }
     }
+    #[inline(never)]
+    pub fn clear(&mut self, memory: &(impl crate::platform_api::Memory + ?Sized)) {
+        self.remaining = 0;
+        self.hmac.clear(memory);
+        memory.wipe(&mut self.client_hash);
+    }
 }
 
 #[cfg(test)]

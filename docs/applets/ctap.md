@@ -135,8 +135,10 @@ four. Each occupied slot contains the credential ID, RP hash, RP display
 prefix, user ID, name, display name and credBlob. Re-registering the same
 RP/user atomically replaces its entry and invalidates the old resident ID.
 During discovery, getAssertion validates each group header once while counting
-matches in descending slot order. getNextAssertion resumes with a slot cursor
-and freshly read metadata. The cursor expires after 30 seconds or another command.
+matches in descending slot order. getNextAssertion reads fresh metadata below
+the previous slot, including slot zero. An intervening command or more than
+30 seconds of inactivity ends the sequence. The [PIN token deadline](#pin-state)
+also applies when getAssertion used a token.
 GetInfo obtains the group sizes and validates occupied groups in the idle
 key workspace before encoding the remaining discoverable capacity.
 
@@ -149,12 +151,14 @@ and hash from the same record.
 
 Record `b4` holds the committed serialized large-blob array. Each set fragment is
 materialized in the shared command workspace, releasing input PKE before crypto.
-PIN-protected writes require LBW permission and authenticate exactly
-`FF*32 || 0c00 || LE32(offset) || SHA256(fragment)`. Only authenticated fragments
-enter a durable upload transaction. SHA-256 is accumulated in RAM; the checksum
-must match before atomic publication. Failed/interrupted uploads preserve the old
-array. Reads stream directly from the committed file into response fragments;
-no whole-blob RAM buffer or Flash request cache is used.
+When a PIN is set or alwaysUV is enabled, each fragment requires LBW permission
+and authenticates `FF*32 || 0c00 || LE32(offset) || SHA256(fragment)`.
+An offset mismatch during a live upload returns `INVALID_SEQ` and preserves the
+accepted prefix for retry. A retry that exceeds the declared length returns
+`INVALID_PARAMETER` and aborts staging. Token expiry aborts an authenticated
+upload before the next offset check. Core accumulates
+SHA-256 in RAM and checks the checksum before atomic publication. Reads stream
+directly from the committed file into response fragments.
 
 ## ES384 credentials
 
@@ -233,9 +237,7 @@ Record `4d` atomically contains the PIN and policy in 20 + 32*N bytes:
 - N RP ID SHA-256 hashes (N = 0..4), for the minPinLength extension allowlist.
 
 Missing means unconfigured with eight retries and minimum four; malformed or
-unreadable records fail closed. There is no format prefix, transport file or
-Flash cache. This replaces the development 18-byte record: provision fresh
-storage; no data migration is provided. PINs contain up to 63 code points and
+unreadable records fail closed. PINs contain up to 63 code points and
 63 UTF-8 bytes, without embedded NUL. Minimum length can only increase.
 
 A bare `0d` command (no CBOR body) returns legacy status `F1`; a truncated
@@ -245,7 +247,8 @@ These rejected requests do not mutate authenticator policy.
 Config authentication covers `FF*32 || 0d || subcommand || subCommandParams`,
 including the exact optional parameter-map encoding and unknown parameters.
 When PIN or alwaysUV is set it requires a valid protocol 1/2 token with ACFG
-permission (0x20); the exception is disabling alwaysUV when no PIN is set.
+permission (0x20), except when disabling alwaysUV without a PIN. Config
+does not impose an RP constraint.
 Setting forceChange without a PIN fails. Raising the minimum above the current
 PIN length sets forceChange and revokes the token. Both token-issuance commands
 are blocked until a valid changePIN atomically updates the PIN and clears the
@@ -279,24 +282,24 @@ expired or consumed. Error cursor/output cleanup is separate and mandatory;
 transport generation invalidation still revokes authorization. Product-only
 storage/integrity errors must map to Internal or revoke in their adapter.
 
-Key agreement and token state live in one shared CTAP session across HID commands;
-APDU preemption clears that authorization session. Token permissions/RP binding
-are retained in RAM, never in transport/PKE storage. The issuing transport fixes
+HID commands share a CTAP session. APDU preemption clears its authorization.
+Core keeps token permissions and RP binding in RAM. The issuing transport fixes
 the initial and rolling use limits at 19.8 seconds for NFC and 30 seconds for USB
 ([CTAP 2.3 §6.5.2.1](https://fidoalliance.org/specs/fido-v2.3-ps-20260226/fido-client-to-authenticator-protocol-v2.3-ps-20260226.html#authnrClientPin-globalState-puat)).
 Each command checks `Token::remaining_ms` using wrapping tick differences.
 The token expires at the idle deadline or 600 seconds from issuance, whichever
-comes first. The common PIN session owns agreement/token material and clock origins, while
-products supply erasure and optional native metadata. The power-cycle retry
-allowance has its own common owner outside connection reset. Ordinary queries
-never refresh these deadlines. The shared authorization helper requires a
-nonzero permission mask with every requested bit, checks any supplied RP binding,
-then verifies the MAC once. Product ordering and partial-permission profiles are
-not available. Only successful admission refreshes the idle timer; zero masks,
-missing grants, RP mismatches and failed MACs do not refresh it. Primitive MAC
-errors retain their native status. Shared and Core adapter tests cover combined
-permission/RP/MAC failures, zero masks and unsuccessful-use state preservation.
-Config does not impose an RP constraint, matching C's ACFG permission check.
+comes first. Authorization requires a nonzero permission mask with every
+requested bit, checks RP scope and verifies the MAC once. Only successful
+token use refreshes the idle timer. Primitive MAC errors retain their native status.
+
+At command admission, Core discards any RP or credential enumeration,
+assertion sequence or largeBlob upload authenticated by an expired token
+([CTAP 2.3 §6](https://fidoalliance.org/specs/fido-v2.3-ps-20260226/fido-client-to-authenticator-protocol-v2.3-ps-20260226.html#stateful-commands)).
+Sequences started without a token keep their own limits.
+`getAssertion` with `up: false` preserves permissions. User presence consumes
+all permissions except large-blob write. When none remain, Core erases the
+token secret and RP binding but retains the clocks for the assertion sequence.
+GetNextAssertion refreshes only its own inactivity window.
 
 ## Ownership and streaming
 
@@ -634,8 +637,8 @@ response backing. An uncertain commit may already have published, so cleanup
 never compensates by deleting the destination. Shared synchronous consumers
 continue to use `canokey_ctap::registration::execute`.
 
-Applet deselection clears assertion and management continuations, volatile PIN
-authorization and key agreement.
+Applet deselection aborts staged uploads and clears assertion and management
+continuations, volatile PIN authorization and key agreement.
 
 ## Packed attestation material
 
@@ -691,8 +694,7 @@ supports `up: false` and rejects either boolean value of `rk` with
 `UNSUPPORTED_OPTION`. Both shared parsers validate the option type first.
 For both commands, an explicit `largeBlobKey` extension must be boolean true.
 False returns `INVALID_OPTION` and other CBOR types return `CBOR_UNEXPECTED_TYPE`.
-Silent getAssertion with hmac-secret follows normal PIN/UV and credProtect
-policy and retains token permissions because it does not consume presence.
+Silent getAssertion with hmac-secret follows normal PIN/UV and credProtect policy.
 MakeCredential exclude-list handling still requires presence.
 Invalid semantic options reject before the PIN-state probe. The
 shared authorization engine has no ordering profile; the Core adapter validates
@@ -700,29 +702,15 @@ before loading PIN policy. Full dispatch can still load product SM2 settings.
 Request rejection leaves existing agreement/token authority intact and the
 outer credential owner erases workspace input, output and key bytes.
 
-Resident getAssertion/getNextAssertion enumeration preserves the legacy descending
-record-slot order. The cursor is an exclusive upper slot bound, including slot
-zero without underflow. Credential management retains its separate scan order.
-
 Successful boot installation restores the volatile three-attempt PIN allowance
 without changing durable retries. Transport/session reset and CTAPHID INIT do
 not clear temporary lockout. The UDP fixture verifies lockout across INIT and
 recovery after a real simulated reboot, including durable retry preservation.
 
-A successful `getAssertion` with `up: false` preserves token permissions for
-subsequent assertions. An assertion with user presence consumes permissions
-except large-blob write. RP binding, token expiry and UV checks apply to both
-paths; rejected RP mismatches neither authorize nor consume the valid token.
-
 Unused RP `name` and `icon` metadata must still be CBOR text; the parser
 validates their types without retaining them. HMAC-secret salt ciphertext must
 encode one or two 32-byte salts (plus the protocol-2 IV); invalid sizes return
 `INVALID_LENGTH`.
-A largeBlob fragment rejected with `INVALID_SEQ` leaves the accepted upload
-prefix and expected offset intact. A corrected authenticated fragment can
-continue; a corrected offset exceeding the declared length returns
-`INVALID_PARAMETER`. Other upload errors still abort staging, and uncommitted
-bytes never replace the durable blob.
 
 ## Resident mutations and RP enumeration
 
@@ -756,7 +744,7 @@ RP_BEGIN builds a representative-slot bitmap using batches of 40 complete
 32-byte hashes in the shared key workspace and group-header-cached scans. At
 most three passes are needed for 100 distinct RPs. RP_NEXT reads only its next
 selected slot. Hash storage is erased by command cleanup and does not survive responses.
-New commands, errors and applet/session reset discard the continuation.
+An intervening command, enumeration error, token expiry or session reset clears the cursor.
 
 ## NFC staged input and cancellation
 
@@ -821,9 +809,11 @@ credential.
 ## Credential management admission
 
 The common `canokey-ctap::management` engine owns request fields, required-field
-admission and enumeration/continuation dispatch. Header errors precede deferred
-parameter semantics. Missing authentication returns `PUAT_REQUIRED`. Missing
-protocol or required RP, credential or user fields returns `MISSING_PARAMETER`.
+admission and enumeration/continuation dispatch. RP_NEXT and CREDENTIAL_NEXT
+require a matching live cursor and carry no new proof. For other subcommands,
+header errors precede deferred parameter semantics. Missing authentication
+returns `PUAT_REQUIRED`. A missing protocol or required RP, credential or user
+field returns `MISSING_PARAMETER`.
 Once those inputs are present, invalid authentication returns `PIN_AUTH_INVALID`,
 including protocol and length mismatches. Delete/update verify the MAC before record reads without
 refreshing token use; the matching record supplies the RP for the committing

@@ -19,6 +19,9 @@ from card_test import Card, connection
 from ctap_fixture import provision, verify_credential, padded_request, AAGUID, RFC9864_ALGORITHMS
 
 
+USB_TOKEN_IDLE_MS = 30_000
+
+
 def counter_kdf(master, label, context, size, digest="sha256"):
     fixed = b"\x00\x00\x00\x01" + bytes([label, 0]) + context + (size * 8).to_bytes(4, "big")
     return hmac.digest(master, fixed, digest)[:size]
@@ -408,7 +411,11 @@ def run(wire):
         call(2, {1: rp, 2: assertion_hash, 3: [descriptor]}, 0x36)
         call(13, config)
         assert call(4)[4]["alwaysUv"] is False
-    token = protocol.decrypt(secret, call(6, {1: version, 2: 9, 3: public, 6: hashed, 9: 4})[2])
+
+    def management_token():
+        request = {1: version, 2: 9, 3: public, 6: hashed, 9: 0x04}
+        return protocol.decrypt(secret, call(6, request)[2])
+
     def manage(subcommand, params=None, status=0):
         request = {1: subcommand}
         if params is not None:
@@ -417,6 +424,8 @@ def run(wire):
             message = bytes([subcommand]) + (cbor.encode(params) if params is not None else b"")
             request.update({3: version, 4: protocol.authenticate(token, message)})
         return call(0x0a, request, status)
+
+    token = management_token()
     # Presence checks precede authentication, and do not authorize mutations.
     for subcommand in (1, 2, 4, 6, 7):
         call(10, {1: subcommand}, 0x36)
@@ -432,16 +441,22 @@ def run(wire):
     # of differently-sized records, while grouping duplicate RP records once.
     for _ in range(2):
         info = manage(2)
-        assert info == {3: {"id": rp}, 4: hashlib.sha256(rp.encode()).digest(), 5: 3}
+        assert info == {3: {"id": rp}, 4: rp_hash, 5: 3}
         for name in ["blob.example", "rejected.example"]:
             assert manage(3) == {3: {"id": name}, 4: hashlib.sha256(name.encode()).digest()}
         manage(3, status=0x30)
-    first = manage(4, {1: hashlib.sha256(rp.encode()).digest()})
+    first = manage(4, {1: rp_hash})
     assert first[9] == 2 and first[6]["id"] == b"first"
     second = manage(5)
     assert second[6]["id"] == b"second"
     manage(5, status=0x30)
-    manage(4, {1: hashlib.sha256(rp.encode()).digest()})
+    # CTAP 2.3 §6. Both enumeration cursors end with their BEGIN token.
+    for begin, next_command, params in [(2, 3, None), (4, 5, {1: rp_hash})]:
+        manage(begin, params)
+        wire.command(f"POLL {USB_TOKEN_IDLE_MS}")
+        manage(next_command, status=0x30)
+        token = management_token()
+    manage(4, {1: rp_hash})
     card.cmd("deselect FIDO management", 0xa4, 4, data=bytes.fromhex("f000000000"))
     select()
     manage(5, status=0x30)
@@ -449,10 +464,10 @@ def run(wire):
     manage(1, status=0x33)
     public, secret = protocol.encapsulate(call(6, {1: version, 2: 2})[1])
     hashed = protocol.encrypt(secret, hashlib.sha256(pin).digest()[:16])
-    token = protocol.decrypt(secret, call(6, {1: version, 2: 9, 3: public, 6: hashed, 9: 4})[2])
+    token = management_token()
     manage(7, {2: first[7], 3: {"id": b"wrong", "name": "Changed"}}, 2)
     manage(7, {2: first[7], 3: {"id": b"first", "name": "Changed", "displayName": "改" * 30}})
-    updated = manage(4, {1: hashlib.sha256(rp.encode()).digest(), 0x80: True})
+    updated = manage(4, {1: rp_hash, 0x80: True})
     assert updated[6] == {"id": b"first", "name": "Changed", "displayName": "改" * 21}
     assert 8 not in updated and updated[0x80] == -8
     # Both a same-size patch and a variable-size publication must fail closed.
@@ -464,8 +479,8 @@ def run(wire):
         select()
         public, secret = protocol.encapsulate(call(6, {1: version, 2: 2})[1])
         hashed = protocol.encrypt(secret, hashlib.sha256(pin).digest()[:16])
-        token = protocol.decrypt(secret, call(6, {1: version, 2: 9, 3: public, 6: hashed, 9: 4})[2])
-        assert manage(4, {1: hashlib.sha256(rp.encode()).digest(), 0x80: True}) == updated
+        token = management_token()
+        assert manage(4, {1: rp_hash, 0x80: True}) == updated
     # Repeating normalized (UTF-8 truncated) user information is a no-op.
     manage(7, {2: first[7], 3: {"id": b"first", "name": "Changed", "displayName": "改" * 30}})
     blob_before = manage(4, {1: hashlib.sha256(b"blob.example").digest()})
@@ -477,8 +492,8 @@ def run(wire):
     select()
     public, secret = protocol.encapsulate(call(6, {1: version, 2: 2})[1])
     hashed = protocol.encrypt(secret, hashlib.sha256(pin).digest()[:16])
-    token = protocol.decrypt(secret, call(6, {1: version, 2: 9, 3: public, 6: hashed, 9: 4})[2])
-    assert manage(4, {1: hashlib.sha256(rp.encode()).digest(), 0x80: True}) == updated
+    token = management_token()
+    assert manage(4, {1: rp_hash, 0x80: True}) == updated
     assert manage(1) == {1: 4, 2: 96}
     manage(6, {2: first[7]})
     assert manage(1) == {1: 3, 2: 97}
@@ -490,7 +505,7 @@ def run(wire):
     assert manage(1) == {1: 2, 2: 98}
     assert call(4)[20] == 98
     assert manage(4, {1: hashlib.sha256(b"rejected.example").digest()}) == other_before
-    assert manage(2) == {3: {"id": rp}, 4: hashlib.sha256(rp.encode()).digest(), 5: 2}
+    assert manage(2) == {3: {"id": rp}, 4: rp_hash, 5: 2}
     assert manage(3) == {3: {"id": "rejected.example"}, 4: hashlib.sha256(b"rejected.example").digest()}
     manage(3, status=0x30)
     wire.command("RESET")
@@ -603,6 +618,10 @@ def run(wire):
         write_blob(blob[:700], 0, len(blob))
         write_blob(blob[700:], 700)
         write_blob(empty[:1], 0, len(empty))
+        if version == 2:
+            # Expiry discards the prefix before the next offset is checked.
+            wire.command(f"POLL {USB_TOKEN_IDLE_MS}")
+            write_blob(empty[1:], 1, status=0x04)
         wire.command("RESET")
         select()
         assert call(12, {1: 960, 3: 960})[1] == blob[960:]
@@ -647,6 +666,20 @@ def run(wire):
         assert answer[7] == full_blob_keys[answer[1]["id"]]
         verify_credential(full_keys[answer[1]["id"]], answer[2]+assertion_hash, answer[3])
     call(8, status=0x30)
+    # The original token deadline applies whether or not UP consumed GA permission.
+    ga = {1: "full.example", 2: assertion_hash}
+    for up in (False, True):
+        token = permission(2)
+        authenticated = ga | {5: {"up": up}, 6: protocol.authenticate(token, assertion_hash), 7: 2}
+        assert call(2, authenticated)[5] == 2
+        wire.command(f"POLL {USB_TOKEN_IDLE_MS}")
+        call(8, status=0x30)
+    # A token-free GA remains valid when an unrelated grant expires.
+    permission(2)
+    assert call(2, ga | {5: {"up": False}})[5] == 2
+    wire.command(f"POLL {USB_TOKEN_IDLE_MS}")
+    following = call(8)
+    verify_credential(full_keys[following[1]["id"]], following[2] + assertion_hash, following[3])
     # SM2 follows the C wire contract: curve 9, alg -54, raw r||s,
     # SM3(ZA || authData || clientDataHash), with the standard identity.
     assert {"alg": -54, "type": "public-key"} in call(4)[10]

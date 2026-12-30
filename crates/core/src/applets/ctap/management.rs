@@ -284,6 +284,7 @@ impl<B: crate::platform_api::Backends> canokey_ctap::management::Backend
         self.session.management.mode
     }
     fn continue_live(&mut self) -> Result<(), Status> {
+        // Session::execute already discarded expired cursors before the mode check.
         Ok(())
     }
     fn authorize(&mut self, deferred_rp: bool) -> Result<Self::Authenticated, Status> {

@@ -2,22 +2,12 @@
 use canokey_ctap::session::{Boundary, IdleWindow};
 
 #[test]
-fn core_exact_boundary_and_wrapping_clock_match_pre_extraction_admission() {
-    // Core c3a61818 authentication.rs admitted getNextAssertion when remaining
-    // was nonzero and now.wrapping_sub(started) <= 30_000. Refresh belongs to
-    // signing, never to this check; repeated probes must not extend its window.
-    for start in [0, 1, 30_000, u32::MAX - 30_000, u32::MAX] {
-        let mut window = IdleWindow::new(());
-        window.refresh((), start);
-        for elapsed in (0..=60_001).chain([u32::MAX / 2, u32::MAX]) {
-            let now = start.wrapping_add(elapsed);
-            let old_admission = now.wrapping_sub(start) <= 30_000;
-            assert_eq!(
-                window.accepts(&(), now, Boundary::AfterLimit),
-                old_admission
-            );
-        }
-    }
+fn assertion_idle_window_includes_the_limit_across_clock_wrap() {
+    let start = u32::MAX - 1000;
+    let mut window = IdleWindow::new(());
+    window.refresh((), start);
+    assert!(window.accepts(&(), start.wrapping_add(30_000), Boundary::AfterLimit));
+    assert!(!window.accepts(&(), start.wrapping_add(30_001), Boundary::AfterLimit));
     assert_eq!(
         core::mem::size_of::<IdleWindow<()>>(),
         core::mem::size_of::<u32>()

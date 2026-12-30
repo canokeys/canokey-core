@@ -105,6 +105,11 @@ impl<P: Copy> Session<P> {
     }
 }
 impl<P: Copy + From<u8>> Session<P> {
+    /// Erase a consumed grant but keep its clocks for an authenticated
+    /// GetNextAssertion sequence (CTAP 2.3 §6). This grants no new use.
+    pub fn consume_token(&mut self, wipe: impl FnMut(&mut [u8])) {
+        self.token.clear_grant(wipe);
+    }
     #[inline]
     pub fn clear_token(&mut self, wipe: impl FnMut(&mut [u8])) {
         self.token.clear(wipe);
@@ -178,6 +183,28 @@ mod tests {
         assert_eq!(owner.token.permissions, 0x01);
         assert_eq!((owner.token.issued, owner.token.last_used), (123, 124));
         assert_eq!(owner.token.rp_id(), Some(&[0x52; KEY_BYTES]));
+    }
+
+    #[test]
+    fn consumed_grant_keeps_only_the_original_continuation_clocks() {
+        let mut owner = Session::empty(0x00u8);
+        let issued = u32::MAX - 1000;
+        for (used, limit) in [(500, token::NFC_IDLE_MS), (590_000, 10_000)] {
+            let last = issued.wrapping_add(used);
+            owner.start_token_for_transport(0x02, issued, true);
+            owner.mark_token_used(last);
+            owner.with_token_secret_mut(|secret| secret.fill(0x61));
+            owner.bind_token_rp(Some([0x52; KEY_BYTES]));
+            owner.consume_token(|bytes| bytes.fill(0x00));
+            assert_eq!(owner.token().permissions(), 0);
+            assert_eq!(owner.token().with_secret(|s| *s), [0; KEY_BYTES]);
+            assert!(owner.token().rp_id().is_none());
+            assert_eq!(
+                owner.token().remaining_ms(last.wrapping_add(limit - 1)),
+                Some(1)
+            );
+            assert_eq!(owner.token().remaining_ms(last.wrapping_add(limit)), None);
+        }
     }
 
     #[test]
