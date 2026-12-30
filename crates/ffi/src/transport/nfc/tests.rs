@@ -471,6 +471,10 @@ fn nfc_link_chaining_wtx_reset_and_fido_aggregation() {
     activate();
     poll();
     assert_eq!(controller().resets, 2);
+    // SAFETY: The serialized fixture owns the entire short APDU allocation after reset.
+    let released =
+        unsafe { core::slice::from_raw_parts(response_buffer(), apdu::SHORT_FRAME_BYTES) };
+    assert!(released.iter().all(|&byte| byte == 0));
     controller().waiting_in_core = true;
     frame(&COMMAND);
     poll();

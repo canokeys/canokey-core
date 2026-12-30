@@ -183,11 +183,33 @@ pub(super) fn scenario() {
             crate::transport::webusb::poll::<crate::callback_provider::CallbackProvider>();
             assert!(!block_competitor());
             assert!(controller().halted[1]);
+            crate::transport::webusb::assert_packet_erased();
             assert_eq!(policy().resets, before);
             assert_eq!(policy().exchanges, 0);
         }
         policy().ccid_idle = true;
         policy().hid_busy = false;
+        // A superseding SETUP cancels an admitted, partially copied command.
+        let fragment = [0xA5; EP0_PACKET_BYTES];
+        let shared = crate::transport::ccid::ck_ccid_response_buffer();
+        setup(VENDOR_INTERFACE_OUT, 0, 0, interface, 32);
+        assert_eq!(
+            ck_usb_out(0, fragment.as_ptr(), u16::try_from(fragment.len()).unwrap()),
+            0
+        );
+        crate::transport::webusb::poll::<crate::callback_provider::CallbackProvider>();
+        assert_eq!(
+            core::slice::from_raw_parts(shared, fragment.len()),
+            &fragment
+        );
+        setup(VENDOR_INTERFACE_IN, 2, 0, interface, 1);
+        assert_eq!(read_control(&mut bytes), 1);
+        crate::transport::webusb::poll::<crate::callback_provider::CallbackProvider>();
+        assert_eq!(
+            core::slice::from_raw_parts(shared, fragment.len()),
+            &[0; EP0_PACKET_BYTES]
+        );
+        assert!(!block_competitor());
         // An incomplete OUT transfer stalls EP0 without dispatching an APDU.
         let select_bytes = u16::try_from(SELECT.len()).unwrap();
         let resets = policy().resets;
@@ -328,6 +350,11 @@ pub(super) fn scenario() {
         assert_eq!(policy().exchanges, 4);
         assert!(!controller().ready);
         crate::transport::webusb::poll::<crate::callback_provider::CallbackProvider>();
+        assert!(
+            core::slice::from_raw_parts(shared, RESPONSE_LIMIT)
+                .iter()
+                .all(|&byte| byte == 0)
+        );
         policy().reset_during_exchange = false;
         configure();
         crate::transport::webusb::poll::<crate::callback_provider::CallbackProvider>();
@@ -376,7 +403,7 @@ pub(super) fn scenario() {
         assert_eq!(read_control(&mut bytes), 2);
         let exchanges = policy().exchanges;
         let resets = policy().resets;
-        let malformed = [0, 0xc0, 0, 0, 2, 0xaa];
+        let malformed = [0, 0x20, 0, 0, 9, 1, 2, 3, 4, 5, 6, 7, 8];
         setup(
             VENDOR_INTERFACE_OUT,
             0,
@@ -395,9 +422,17 @@ pub(super) fn scenario() {
         crate::transport::webusb::poll::<crate::callback_provider::CallbackProvider>();
         assert_eq!(policy().exchanges, exchanges);
         assert_eq!(policy().resets, resets);
+        // A status-only reply must discard all command bytes before IN.
+        crate::transport::webusb::assert_packet_erased();
+        assert!(
+            core::slice::from_raw_parts(shared.add(2), malformed.len() - 2)
+                .iter()
+                .all(|&b| b == 0)
+        );
         setup(VENDOR_INTERFACE_IN, 1, 0, interface, 2);
         assert_eq!(read_control(&mut bytes), 2);
         assert_eq!(&bytes[..2], &[0x67, 0]);
+        assert_eq!(core::slice::from_raw_parts(shared, 2), &[0, 0]);
     }
 }
 

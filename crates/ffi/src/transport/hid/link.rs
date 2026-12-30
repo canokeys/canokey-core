@@ -31,6 +31,7 @@ struct Link {
     deadline: TransmissionDeadline,
     active: bool,
     transmitting: bool,
+    output_dirty: bool,
     execution: Execution,
     keepalive_status: u8,
 }
@@ -40,6 +41,7 @@ impl Link {
             deadline: TransmissionDeadline::new(),
             active: false,
             transmitting: false,
+            output_dirty: false,
             execution: Execution::inactive(),
             // Execution begin supplies the wire status before any keepalive.
             keepalive_status: 0,
@@ -218,6 +220,13 @@ pub unsafe fn ck_hid_execution_end() {
         execution().end();
     }
 }
+unsafe fn discard_output() {
+    // SAFETY: Only the serialized loop calls this after the IN loan ends or fails.
+    unsafe {
+        canokey_platform_api::MemoryBackend.wipe(&mut *core::ptr::addr_of_mut!(OUTGOING));
+        LINK.output_dirty = false;
+    }
+}
 /// Main-loop cleanup only; never dispatch a queued report during enumeration.
 pub(crate) unsafe fn service_reset<P: Provider>() {
     // SAFETY: The serialized main loop owns the HID link; only the IRQ mailbox can change asynchronously.
@@ -227,7 +236,7 @@ pub(crate) unsafe fn service_reset<P: Provider>() {
             ck_hid_reset::<P>();
             LINK = Link::new();
             // A hardware reset has released the endpoint-owned buffers.
-            core::ptr::addr_of_mut!(OUTGOING).write([0; 64]);
+            discard_output();
             ck_hid_io_ack_reset(generation);
         }
     }
@@ -285,17 +294,14 @@ pub unsafe fn poll<P: Provider>() -> u8 {
             return 0;
         }
         LINK.transmitting = false;
+        // A timeout abandons the transaction but cannot release the IN loan.
+        if LINK.output_dirty {
+            discard_output();
+        }
         let generation = ck_hid_io_epoch();
         let mut report = [0; 64];
-        // The peek buffer holds exactly one 64-byte report.
-        let capacity = u8::try_from(report.len()).unwrap();
         let mut received = 0;
-        let has_input =
-            ck_hid_io_peek(report.as_mut_ptr(), capacity, &mut received, generation) != 0;
-        if has_input {
-            ck_hid_io_consume(generation);
-            ck_hid_io_receive();
-        }
+        let has_input = super::io::take(&mut report, &mut received, generation);
         let result = ck_hid_poll::<P>(
             if has_input {
                 core::ptr::addr_of!(report)
@@ -306,10 +312,15 @@ pub unsafe fn poll<P: Provider>() -> u8 {
             ck_platform_now(),
             core::ptr::addr_of_mut!(OUTGOING),
         );
+        if has_input {
+            canokey_platform_api::MemoryBackend.wipe(&mut report);
+        }
+        LINK.output_dirty = result & 1 != 0;
         if generation != ck_hid_io_epoch() {
             return 0;
         }
         if execution().abandoned() {
+            discard_output();
             execution().clear_abandonment();
             LINK.active = false;
             LINK.transmitting = false;
@@ -320,6 +331,7 @@ pub unsafe fn poll<P: Provider>() -> u8 {
         LINK.active = result & 2 != 0;
         if result & 1 != 0 {
             if ck_hid_io_send(core::ptr::addr_of_mut!(OUTGOING).cast(), generation) == 0 {
+                discard_output();
                 ck_hid_reset::<P>();
                 LINK = Link::new();
                 return 0;

@@ -34,6 +34,13 @@ pub unsafe fn out_event(data: *const u8) -> u8 {
         1
     })
 }
+unsafe fn discard_input() {
+    // SAFETY: The caller holds the USB mask and has finished reading INCOMING.
+    unsafe {
+        canokey_platform_api::MemoryBackend.wipe(&mut *core::ptr::addr_of_mut!(INCOMING));
+        QUEUED = false;
+    }
+}
 ///
 /// # Safety
 /// Serialize endpoint reset with the USB IRQ producer, after discarding any stale hardware transfer.
@@ -42,7 +49,7 @@ pub unsafe fn ck_hid_packet_reset() {
     usb_locked(|| unsafe {
         EPOCH = EPOCH.wrapping_add(1);
         RESET = true;
-        QUEUED = false;
+        discard_input();
     });
 }
 #[cfg(feature = "usb-device")]
@@ -93,11 +100,24 @@ pub unsafe fn ck_hid_io_peek(report: *mut u8, length: u8, tick: *mut u32, genera
         u8::from(ok)
     })
 }
+pub unsafe fn take(report: &mut [u8; DATA_PACKET_BYTES], tick: &mut u32, generation: u32) -> bool {
+    // SAFETY: Snapshot, wipe and release the same report before another IRQ can enqueue one.
+    usb_locked(|| unsafe {
+        if generation != EPOCH || !QUEUED {
+            return false;
+        }
+        report.copy_from_slice(&*core::ptr::addr_of!(INCOMING));
+        *tick = RECEIVED;
+        discard_input();
+        ck_usb_receive(EP_HID);
+        true
+    })
+}
 pub unsafe fn ck_hid_io_consume(generation: u32) {
     // SAFETY: The USB interrupt mask serializes the mailbox access inside this closure.
     usb_locked(|| unsafe {
         if generation == EPOCH {
-            QUEUED = false;
+            discard_input();
         }
     });
 }

@@ -65,6 +65,8 @@ impl Input {
     #[inline(never)]
     fn close_request(&mut self, scratch: &mut impl Scratch) {
         if self.storage != Storage::Released {
+            // Inline holds either a complete request or the last PKE read.
+            canokey_platform_api::MemoryBackend.wipe(&mut self.inline);
             scratch.close();
             self.storage = Storage::Released;
         }
@@ -154,7 +156,6 @@ impl<S: Scratch> Backend for Adapter<'_, S> {
             self.scratch.close_response();
             self.input.response = false;
         }
-        self.input.inline.fill(0x00);
     }
 
     fn begin(&mut self, command: u8, length: usize, _cid: u32) -> Result<(), Error> {
@@ -187,13 +188,11 @@ impl<S: Scratch> Backend for Adapter<'_, S> {
         if command == wire::CANCEL {
             // Idle/late CANCEL payloads have no reply and never enter Core.
             self.input.close_request(scratch);
-            self.input.inline.fill(0x00);
             return Ok(0);
         }
         if command == wire::WINK {
             // WINK consumes and ignores its admitted payload.
             self.input.close_request(scratch);
-            self.input.inline.fill(0x00);
             scratch.wink(cid);
             total = 0;
         }
@@ -217,7 +216,6 @@ impl<S: Scratch> Backend for Adapter<'_, S> {
                 scratch.consume_request(&self.input.inline[..total]);
             }
             self.input.close_request(scratch);
-            self.input.inline.fill(0x00);
             total = scratch.finish_request(cid);
         }
         Ok(total)
@@ -235,22 +233,12 @@ impl<S: Scratch> Response for Adapter<'_, S> {
             Ok(())
         }
     }
-    fn abort(&mut self, receiving: bool) {
-        if receiving && !self.input.response {
-            self.input.close_request(self.scratch);
-            self.input.inline.fill(0x00);
-        } else {
-            self.reset();
-        }
+    fn abort(&mut self, _receiving: bool) {
+        self.reset();
     }
 }
 impl<S: Scratch> Completion for Adapter<'_, S> {
     fn complete(&mut self, _cid: u32) {
-        self.input.close_request(self.scratch);
-        if self.input.response {
-            self.scratch.close_response();
-            self.input.response = false;
-        }
-        self.input.inline.fill(0x00);
+        self.reset();
     }
 }

@@ -186,6 +186,7 @@ fn hid_link_interrupt_leases_progress_and_cancellation() {
         controller().idle = true;
         poll();
         assert_eq!(controller().received, 3);
+        assert_eq!(core::ptr::addr_of!(OUTGOING).read(), [0; DATA_PACKET_BYTES]);
         packet(&PACKET);
         controller().respond = true;
         controller().reset_during_poll = true;
@@ -255,6 +256,7 @@ fn hid_link_interrupt_leases_progress_and_cancellation() {
         controller().idle = true;
         poll();
         assert_eq!(ck_hid_busy(), 0);
+        assert_eq!(core::ptr::addr_of!(OUTGOING).read(), [0; DATA_PACKET_BYTES]);
         packet(&PACKET);
         let sent = controller().sent;
         controller().reset_on_lock = true;

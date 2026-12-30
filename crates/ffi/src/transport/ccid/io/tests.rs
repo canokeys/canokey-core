@@ -262,6 +262,35 @@ fn ccid_controller_leases_timer_reset_and_fragmentation() {
         configure();
         normal_exchange();
         receive_deadlines();
+        // Even a rejected VERIFY contains plaintext before applet dispatch.
+        let verify = [
+            TRANSFER, 13, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0x20, 0, 0, 8, 1, 2, 3, 4, 5, 6, 7, 8,
+        ];
+        packet(&verify);
+        crate::transport::ccid::poll::<crate::callback_provider::CallbackProvider>();
+        assert_eq!(core::ptr::addr_of!(RX).read(), [0; 64]);
+        assert!(controller().length >= 12);
+        complete();
+        crate::transport::ccid::poll::<crate::callback_provider::CallbackProvider>();
+        assert!(
+            core::ptr::addr_of!(super::super::RESPONSE.response)
+                .read()
+                .iter()
+                .all(|&b| b == 0)
+        );
+        // A queued OUT packet has no claim on a foreign shared response.
+        let shared = core::ptr::addr_of_mut!(super::super::RESPONSE.response).cast::<u8>();
+        shared.write(0xA5);
+        packet(&verify);
+        configure();
+        assert_eq!(core::ptr::addr_of!(RX).read(), [0; 64]);
+        assert_eq!(shared.read(), 0xA5);
+        // In contrast, a reset must revoke CCID's own in-flight reply.
+        packet(&verify);
+        crate::transport::ccid::poll::<crate::callback_provider::CallbackProvider>();
+        assert!(controller().busy);
+        configure();
+        assert_eq!(shared.read(), 0);
         packet(&[]);
         crate::transport::ccid::poll::<crate::callback_provider::CallbackProvider>();
         assert_ne!(ck_ccid_io_idle(), 0);

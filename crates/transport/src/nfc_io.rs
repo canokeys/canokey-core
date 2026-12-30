@@ -113,7 +113,13 @@ impl<'a, P: Polling, const FSC: usize> Io<'a, P, FSC> {
     pub fn tx_frame_limit(&self, local: usize) -> usize {
         usize::from(self.fsd).min(local)
     }
+    #[inline(never)]
     fn clear_frame(&mut self) {
+        // A loaned frame is wiped on return. On faults the chip may have
+        // copied more bytes than the last successfully recorded length.
+        if let Some(frame) = self.frame.as_deref_mut() {
+            frame.fill(0);
+        }
         self.length = 0;
     }
     fn discard(&mut self) {
@@ -194,6 +200,8 @@ impl<'a, P: Polling, const FSC: usize> Io<'a, P, FSC> {
                 return;
             }
             if done {
+                // Wipe TX staging before a co-latched RX can reuse the frame.
+                self.clear_frame();
                 self.tx = if self.tx == Tx::Response {
                     Tx::Done
                 } else {
@@ -354,7 +362,7 @@ impl<'a, P: Polling, const FSC: usize> Io<'a, P, FSC> {
             length: self.length,
             generation: self.generation(),
         };
-        self.clear_frame();
+        self.length = 0;
         Some(received)
     }
     /// Reattach to the issuing Io under the IRQ lock. A false result revokes
@@ -363,6 +371,7 @@ impl<'a, P: Polling, const FSC: usize> Io<'a, P, FSC> {
     pub fn return_frame(&mut self, frame: ReceivedFrame<'a, FSC>) -> bool {
         debug_assert!(self.frame.is_none());
         self.frame = Some(frame.backing);
+        self.clear_frame();
         self.generation() == frame.generation
     }
     /// An unsolicited ACK consumes no response bytes and needs no reply.

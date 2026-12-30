@@ -30,6 +30,16 @@ static mut QUEUED: u8 = 0;
 static mut REPEATING: bool = false;
 static mut REPEAT_LENGTH: u8 = 0;
 static mut REPEAT_INTERVAL: u16 = 0;
+
+// The USB mask excludes the producer until the complete previous packet is gone.
+unsafe fn discard_rx() {
+    // SAFETY: All callers hold the USB lock and have finished reading RX.
+    unsafe {
+        canokey_platform_api::MemoryBackend.wipe(&mut *core::ptr::addr_of_mut!(RX));
+        QUEUED = 0;
+    }
+}
+
 pub(super) fn now() -> u32 {
     // SAFETY: The caller serializes access to the controller mailbox and keeps any transfer buffer live.
     unsafe { ck_platform_now() }
@@ -42,10 +52,6 @@ pub unsafe fn ck_ccid_io_generation() -> u32 {
 pub unsafe fn ck_ccid_io_pending() -> u8 {
     // SAFETY: This reads the controller's IRQ-published scalar without borrowing the mailbox.
     unsafe { u8::from(core::ptr::read_volatile(core::ptr::addr_of!(QUEUED)) != 0) }
-}
-pub unsafe fn ck_ccid_io_peek() -> i32 {
-    // SAFETY: The USB interrupt mask serializes the mailbox access inside this closure.
-    usb_locked(|| unsafe { if QUEUED != 0 { i32::from(RX[0]) } else { -1 } })
 }
 pub unsafe fn ck_ccid_io_idle() -> u8 {
     // SAFETY: The USB interrupt mask serializes the mailbox access inside this closure.
@@ -122,7 +128,7 @@ pub unsafe fn ck_ccid_packet_reset() {
             ck_timer_set_timeout(None, 0);
         }
         GENERATION = GENERATION.wrapping_add(1);
-        QUEUED = 0;
+        discard_rx();
         REPEATING = false;
     });
 }
@@ -157,7 +163,7 @@ pub unsafe fn ck_ccid_io_take(epoch: u32, output: *mut u8, tick: *mut u32) -> i3
         if n != 0 {
             core::ptr::copy_nonoverlapping(core::ptr::addr_of!(RX).cast(), output, usize::from(n));
             tick.write(RX_TICK);
-            QUEUED = 0;
+            discard_rx();
             ck_usb_receive(EP_CCID);
         }
         i32::from(n)
@@ -188,7 +194,7 @@ pub unsafe fn take_presence(epoch: u32, output: &mut [u8; canokey_protocol::ccid
             output.as_mut_ptr(),
             canokey_protocol::ccid::HEADER,
         );
-        QUEUED = 0;
+        discard_rx();
         ck_usb_receive(EP_CCID);
         true
     })

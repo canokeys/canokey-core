@@ -120,8 +120,15 @@ impl<P: Policy> Transport<P> {
     pub fn queued(&self) -> bool {
         self.phase == Phase::Queued
     }
+    #[inline(never)]
     pub fn needs_apdu_buffer(&self) -> bool {
         self.frame.header[0] == TRANSFER && !self.refused && self.error == 0x00
+    }
+    pub fn owns_reply_buffer(&self) -> bool {
+        matches!(self.phase, Phase::Reply | Phase::InFlight) && self.needs_apdu_buffer()
+    }
+    pub fn apdu_in_flight(&self) -> bool {
+        self.phase == Phase::InFlight && self.needs_apdu_buffer()
     }
     pub fn presence_reply(&self) -> bool {
         self.phase == Phase::Reply && self.frame.header[0] == SLOT_STATUS

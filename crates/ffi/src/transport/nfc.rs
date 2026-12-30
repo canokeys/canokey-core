@@ -29,6 +29,17 @@ fn response_buffer() -> *mut u8 {
     static mut FRAME: [u8; SIZE] = [0; SIZE];
     core::ptr::addr_of_mut!(FRAME).cast()
 }
+// Keep the last response for RF retransmission until another I-block
+// supersedes it. Short responses must never retain the tail of their input.
+unsafe fn wipe_tail(keep: usize) {
+    // SAFETY: Only the foreground NFC owner uses the short APDU allocation.
+    unsafe {
+        canokey_platform_api::MemoryBackend.wipe(
+            &mut core::slice::from_raw_parts_mut(response_buffer(), apdu::SHORT_FRAME_BYTES)
+                [keep..],
+        );
+    }
+}
 use canokey_core::runtime::nfc::request::{Backend as ReceiveBackend, Rejection, Request};
 use canokey_core::runtime::{
     nfc::{Event, Link, Response, ResponseBudget},
@@ -384,6 +395,7 @@ unsafe fn reset_link<P: Provider>() {
     // SAFETY: The NFC main loop owns the APDU buffer and link; chip access is serialized by the NFC I/O lock.
     unsafe {
         (&mut *core::ptr::addr_of_mut!(NFC.link)).reset();
+        wipe_tail(0);
         NFC.pending = false;
         NFC.length = 0;
         NFC.sent = 0;
@@ -495,6 +507,7 @@ unsafe fn execute<P: Provider>(continuation: Option<&[u8]>) {
             fault();
             return;
         }
+        wipe_tail(n);
         NFC.more = (&mut *core::ptr::addr_of_mut!(NFC.budget)).consume(n - 2, *buffer.add(n - 2));
         NFC.length = if NFC.more { n - 2 } else { n };
         NFC.sent = 0;
@@ -562,6 +575,9 @@ unsafe fn receive<P: Provider>() -> Option<Result<Event, canokey_core::runtime::
                 let request = &mut *core::ptr::addr_of_mut!(NFC.request);
                 if request.len() != offset {
                     return Err(canokey_core::runtime::nfc::Error::Sequence);
+                }
+                if offset == 0 {
+                    wipe_tail(0);
                 }
                 request.append(
                     bytes,

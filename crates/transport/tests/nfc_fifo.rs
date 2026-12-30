@@ -163,14 +163,15 @@ fn receive_boundaries_and_crc_gate() {
             assert_eq!(&input[..length - wire::FRAME_OVERHEAD], &rx[1..length - 2]);
             assert!(io.return_frame(frame));
         }
+        assert_eq!(backing, [0; wire::MAX_FRAME_BYTES]);
     }
 }
 
 #[test]
 fn exact_tx_backing_and_retry_across_watermarks() {
     let mut chip = Frontend::new();
-    let mut backing = [0; wire::MAX_FRAME_BYTES];
-    let mut io = Radio::new(0, Some(&mut backing));
+    let mut fifo_backing = [0; wire::MAX_FRAME_BYTES];
+    let mut io = Radio::new(0, Some(&mut fifo_backing));
     let mut link = Link::new();
     let mut frame = [0x00; wire::MAX_FRAME_BYTES];
     let mut input = [0x00; 1];
@@ -204,6 +205,7 @@ fn exact_tx_backing_and_retry_across_watermarks() {
     assert!(io.take_tx_done());
     assert!(!link.response_pending());
     assert_eq!(io.generation(), 0);
+    assert_eq!(fifo_backing, [0; wire::MAX_FRAME_BYTES]);
 }
 
 #[test]

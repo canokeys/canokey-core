@@ -90,6 +90,19 @@ pub unsafe fn try_preempt<P: Provider>(requested: bool, preserve_context: bool) 
         eligible
     }
 }
+#[cfg(test)]
+pub(crate) unsafe fn assert_packet_erased() {
+    // SAFETY: The serialized controller fixture owns the mailbox.
+    let packet = unsafe { core::ptr::addr_of!(WEBUSB.packet).read() };
+    assert_eq!(packet, [0; 16]);
+}
+unsafe fn discard_packet() {
+    // SAFETY: All callers hold the USB mask and have finished reading the mailbox.
+    unsafe {
+        canokey_platform_api::MemoryBackend.wipe(&mut *core::ptr::addr_of_mut!(WEBUSB.packet));
+        WEBUSB.packet_length = 0;
+    }
+}
 pub unsafe fn reset() {
     // SAFETY: The caller holds the USB interrupt mask while accessing controller and endpoint state.
     unsafe { invalidate(false) }
@@ -105,8 +118,9 @@ unsafe fn invalidate(deferred: bool) {
         // loop performs cleanup, never this IRQ-side notification.
         let state = &mut *core::ptr::addr_of_mut!(WEBUSB.transport);
         WEBUSB.cleanup |= deferred || WEBUSB.session || (!WEBUSB.waiting && state.busy());
+        WEBUSB.clear_input |= WEBUSB.session;
         WEBUSB.waiting = false;
-        WEBUSB.packet_length = 0;
+        discard_packet();
         // Lifecycle cleanup initializes the class on the main loop. Retain its
         // visible status until then, but cancel an interrupted Core operation
         // immediately so it cannot publish its old result.
@@ -134,7 +148,7 @@ pub unsafe fn abort_control() {
                 WEBUSB.prepare = false;
             }
             WEBUSB.waiting = false;
-            WEBUSB.packet_length = 0;
+            discard_packet();
             (&mut *core::ptr::addr_of_mut!(WEBUSB.transport)).reset();
         }
     }
@@ -159,7 +173,6 @@ pub unsafe fn setup(s: Setup, interface: u8, usb_ready: bool) -> Option<Action> 
                 let admitted = usb_ready && !WEBUSB.cleanup;
                 if state.command(length, now, admitted) {
                     WEBUSB.waiting = true;
-                    WEBUSB.packet_length = 0;
                     Action::Receive
                 } else {
                     Action::Reject
@@ -172,10 +185,7 @@ pub unsafe fn setup(s: Setup, interface: u8, usb_ready: bool) -> Option<Action> 
                 }
             }
             Request::Response(_) => Action::Reject,
-            Request::Status => {
-                state.keepalive(now);
-                Action::Status(state.status())
-            }
+            Request::Status => Action::Status(state.status()),
         })
     }
 }
@@ -204,6 +214,8 @@ pub unsafe fn pointer(offset: usize) -> *const u8 {
 pub unsafe fn completed() {
     // SAFETY: The caller holds the USB interrupt mask while accessing controller and endpoint state.
     unsafe {
+        // EP0 has released the last packet, including a truncated response.
+        crate::transport::ccid::wipe_shared();
         (&mut *core::ptr::addr_of_mut!(WEBUSB.transport)).completed(ck_platform_now());
     }
 }
@@ -211,7 +223,7 @@ pub unsafe fn completed() {
 pub(crate) unsafe fn service_reset<P: Provider>() {
     // SAFETY: The serialized main loop owns the WebUSB session; each mailbox access keeps its USB mask.
     unsafe {
-        let cleanup = usb_locked(|| {
+        let (cleanup, clear) = usb_locked(|| {
             let cleanup = WEBUSB.cleanup;
             if cleanup {
                 WEBUSB.cleanup = false;
@@ -219,22 +231,15 @@ pub(crate) unsafe fn service_reset<P: Provider>() {
                 WEBUSB.prepare = false;
                 (&mut *core::ptr::addr_of_mut!(WEBUSB.transport)).reset();
             }
-            cleanup
+            let clear = WEBUSB.clear_input;
+            WEBUSB.clear_input = false;
+            (cleanup, clear)
         });
         if cleanup {
             ck_core_reset::<P>();
         }
-        let clear = usb_locked(|| {
-            let clear = WEBUSB.clear_input;
-            WEBUSB.clear_input = false;
-            clear
-        });
         if clear {
-            core::ptr::write_bytes(
-                crate::transport::ccid::ck_ccid_response_buffer(),
-                0,
-                crate::transport::ccid::SHARED_IO_BYTES,
-            );
+            crate::transport::ccid::wipe_shared();
         }
     }
 }
@@ -250,61 +255,53 @@ pub unsafe fn poll<P: Provider>() {
             return;
         }
         service_reset::<P>();
-        usb_locked(|| (&mut *core::ptr::addr_of_mut!(WEBUSB.transport)).expire(ck_platform_now()));
-        usb_locked(|| {
-            if !WEBUSB.waiting || WEBUSB.cleanup {
-                return;
+        let command = usb_locked(|| {
+            if WEBUSB.cleanup || WEBUSB.clear_input {
+                return None;
             }
-            let admitted = WEBUSB.session || ck_ccid_idle() != 0;
-            #[cfg(feature = "usb-hid")]
-            let admitted = admitted && ck_hid_busy() == 0;
-            WEBUSB.waiting = false;
-            if admitted {
+            let now = ck_platform_now();
+            (&mut *core::ptr::addr_of_mut!(WEBUSB.transport)).expire(now);
+            if WEBUSB.waiting {
+                let admitted = WEBUSB.session || ck_ccid_idle() != 0;
+                #[cfg(feature = "usb-hid")]
+                let admitted = admitted && ck_hid_busy() == 0;
+                WEBUSB.waiting = false;
+                if !admitted {
+                    discard_packet();
+                    (&mut *core::ptr::addr_of_mut!(WEBUSB.transport)).reset();
+                    crate::transport::usb::web_admission(false, false);
+                    return None;
+                }
                 WEBUSB.prepare |= !WEBUSB.session;
                 WEBUSB.session = true;
-            } else {
-                WEBUSB.packet_length = 0;
-                (&mut *core::ptr::addr_of_mut!(WEBUSB.transport)).reset();
-                crate::transport::usb::web_admission(false, false);
             }
-        });
-        usb_locked(|| {
-            if WEBUSB.waiting || WEBUSB.cleanup || WEBUSB.clear_input || !WEBUSB.session {
-                return;
-            }
-            let n = usize::from(WEBUSB.packet_length);
-            if n == 0 {
-                return;
+            if !WEBUSB.session {
+                return None;
             }
             // Consume the mailbox and update EP0 before a new SETUP can replace
             // this transfer. At most one 16-byte packet is copied under the mask.
-            WEBUSB.packet_length = 0;
-            let state = &mut *core::ptr::addr_of_mut!(WEBUSB.transport);
-            if let Some(offset) = state.receive(n, ck_platform_now()) {
+            let n = usize::from(WEBUSB.packet_length);
+            if n != 0 {
+                let state = &mut *core::ptr::addr_of_mut!(WEBUSB.transport);
+                let Some(offset) = state.receive(n, now) else {
+                    abort_control();
+                    crate::transport::usb::web_admission(false, false);
+                    return None;
+                };
                 core::ptr::copy_nonoverlapping(
                     core::ptr::addr_of!(WEBUSB.packet).cast(),
                     crate::transport::ccid::ck_ccid_response_buffer().add(offset),
                     n,
                 );
+                discard_packet();
                 crate::transport::usb::web_admission(true, state.status() == STATUS_PROCESSING);
-            } else {
-                abort_control();
-                crate::transport::usb::web_admission(false, false);
             }
+            let length = (&mut *core::ptr::addr_of_mut!(WEBUSB.transport)).execute()?;
+            let prepare = WEBUSB.prepare;
+            WEBUSB.prepare = false;
+            Some((length, prepare))
         });
-        let command = usb_locked(|| {
-            if WEBUSB.cleanup || WEBUSB.clear_input || WEBUSB.waiting {
-                None
-            } else {
-                (&mut *core::ptr::addr_of_mut!(WEBUSB.transport)).execute()
-            }
-        });
-        if let Some(length) = command {
-            let prepare = usb_locked(|| {
-                let prepare = WEBUSB.prepare;
-                WEBUSB.prepare = false;
-                prepare
-            });
+        if let Some((length, prepare)) = command {
             if prepare {
                 ck_core_reset::<P>();
             }
@@ -335,11 +332,18 @@ pub unsafe fn poll<P: Provider>() {
             } else {
                 n as usize
             };
+            // A short reply (including a status word alone) leaves the request
+            // tail in the same allocation. No endpoint owns it until publication.
+            canokey_platform_api::MemoryBackend.wipe(
+                &mut core::slice::from_raw_parts_mut(
+                    buffer,
+                    crate::transport::ccid::SHARED_IO_BYTES,
+                )[n..],
+            );
             usb_locked(|| {
-                if (&mut *core::ptr::addr_of_mut!(WEBUSB.transport)).finish(n, ck_platform_now()) {
-                    WEBUSB.session = true;
-                } else {
+                if !(&mut *core::ptr::addr_of_mut!(WEBUSB.transport)).finish(n, ck_platform_now()) {
                     WEBUSB.cleanup = true;
+                    WEBUSB.clear_input = true;
                 }
             });
         }

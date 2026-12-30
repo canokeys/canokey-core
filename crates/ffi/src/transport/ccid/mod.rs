@@ -41,8 +41,8 @@ static mut RESPONSE: SharedIo = SharedIo {
 static mut CONTROL_RESPONSE: [u8; canokey_core::runtime::ccid::CONTROL_REPLY] =
     [0; canokey_core::runtime::ccid::CONTROL_REPLY];
 use self::io::{
-    ck_ccid_io_arm, ck_ccid_io_disarm, ck_ccid_io_generation, ck_ccid_io_idle, ck_ccid_io_peek,
-    ck_ccid_io_pending, ck_ccid_io_submit, ck_ccid_io_take,
+    ck_ccid_io_arm, ck_ccid_io_disarm, ck_ccid_io_generation, ck_ccid_io_idle, ck_ccid_io_pending,
+    ck_ccid_io_submit, ck_ccid_io_take,
 };
 #[cfg(all(feature = "ctap", not(feature = "usb-hid")))]
 unsafe extern "C" {
@@ -155,8 +155,8 @@ unsafe fn receive_packet<P: Provider>(
 ) -> bool {
     let mut packet = [0; 64];
     let mut tick = 0;
-    // Only consume the packet whose command was admitted by the caller's peek.
-    // An IRQ can enqueue a TRANSFER after an empty peek; taking that new packet
+    // Only consume the packet whose command was admitted by the caller's pending check.
+    // An IRQ can enqueue a TRANSFER after an empty check; taking that new packet
     // would bypass HID ownership.
     let n = if pending {
         // SAFETY: The serialized CCID loop owns the engine and uses the installed Provider for applet calls.
@@ -169,9 +169,30 @@ unsafe fn receive_packet<P: Provider>(
     }
     if n > 0 {
         transport.receive_at(&packet[..n as usize], tick, platform);
+        canokey_platform_api::MemoryBackend.wipe(&mut packet);
     }
     true
 }
+/// Only the serialized owner can release this buffer, after hardware TX ends.
+pub(super) unsafe fn wipe_shared() {
+    // SAFETY: SharedIo is contiguous byte storage with no live endpoint loan.
+    unsafe {
+        canokey_platform_api::MemoryBackend.wipe(core::slice::from_raw_parts_mut(
+            core::ptr::addr_of_mut!(RESPONSE).cast(),
+            SHARED_IO_BYTES,
+        ));
+    }
+}
+
+unsafe fn retire_reply(transport: &mut Transport) {
+    // A passive CCID poll can complete while WebUSB still owns SharedIo.
+    if transport.apdu_in_flight() {
+        // SAFETY: The caller observed the CCID endpoint idle.
+        unsafe { wipe_shared() }
+    }
+    transport.completed();
+}
+
 /// Serialized reset service, including while USB is not yet configured.
 pub(crate) unsafe fn service_reset<P: Provider>() -> bool {
     // SAFETY: The serialized CCID loop owns the engine and uses the installed Provider for applet calls.
@@ -180,15 +201,14 @@ pub(crate) unsafe fn service_reset<P: Provider>() -> bool {
         if GENERATION == generation {
             return false;
         }
+        // A CCID-only interface reset cannot revoke a live WebUSB transfer.
+        if ccid().owns_reply_buffer() {
+            wipe_shared();
+        }
         ccid().reset(&mut Platform::<P> {
             generation,
             provider: core::marker::PhantomData,
         });
-        core::ptr::write_bytes(
-            core::ptr::addr_of_mut!(RESPONSE).cast::<u8>(),
-            0,
-            SHARED_IO_BYTES,
-        );
         GENERATION = generation;
         true
     }
@@ -206,11 +226,6 @@ pub unsafe fn poll<P: Provider>() {
         if service_reset::<P>() {
             return;
         }
-        // Retire endpoint completion before WebUSB tests CCID admission. A new
-        // EP0 reservation cannot prevent bookkeeping for an already sent reply.
-        if ck_ccid_io_idle() != 0 {
-            ccid().completed();
-        }
         let generation = ck_ccid_io_generation();
         let mut platform = Platform::<P> {
             generation,
@@ -220,18 +235,21 @@ pub unsafe fn poll<P: Provider>() {
         // Foreign HID RX/TX permits only independent
         // control replies and refused-body drain, never shared APDU execution.
         let busy = hid_busy();
-        let first = ck_ccid_io_peek();
+        let pending = ck_ccid_io_pending() != 0;
+        // Retire the previous reply before another request can use SharedIo.
         if ck_ccid_io_idle() != 0 {
-            transport.completed();
+            retire_reply(transport);
         }
-        if transport.can_receive() && !receive_packet(transport, &mut platform, first >= 0) {
+        if transport.can_receive() && !receive_packet(transport, &mut platform, pending) {
             return;
         }
 
         // Consume the mailbox's arrival tick before applying main-loop time:
         // delayed polling must not expire a continuation that arrived on time.
         transport.timeout(io::now(), &mut platform);
-        if generation != ck_ccid_io_generation() {
+        // Even an immutable slice into SharedIo would overlap a WebUSB
+        // completion IRQ while CCID is idle or has only a partial header.
+        if transport.can_receive() || generation != ck_ccid_io_generation() {
             return;
         }
         let (output, capacity) = if transport.needs_apdu_buffer() {
@@ -289,7 +307,7 @@ pub unsafe fn presence_progress<P: Provider>() {
             return;
         }
         let transport = ccid();
-        transport.completed();
+        retire_reply(transport);
         let mut platform = Platform::<P> {
             generation,
             provider: core::marker::PhantomData,
