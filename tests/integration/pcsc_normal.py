@@ -201,6 +201,16 @@ def run(library):
                 return result
 
             mixed_management(mixed_ctap, verify_packed_attestation)
+            # CTAP 2.3 §6.6. A dual-interface card only accepts reset over USB.
+            ctap(0x07, expected=0x27)
+            assert ctap(0x04)[4]['clientPin']
+            os.environ['CANOKEY_TEST_NFC'] = '0'
+            card.cmd('reboot before USB reset', 0xee, data=bytes.fromhex('1256abf0'))
+            card.cmd('select USB FIDO', 0xa4, 4, data=bytes.fromhex('f043414e4f464944'))
+            assert card.cmd('USB reset', 0x10, cla=0x80, data=b'\x07') == b'\x00'
+            os.environ['CANOKEY_TEST_NFC'] = '1'
+            select_nfc_fido()
+            assert not ctap(0x04)[4]['clientPin']
             ctap(6, {1: 1, 2: 2, 127: bytes(700)}) # full standalone extended input
             digest = hashlib.sha256(b'IFD boundary').digest()
             rp = 'rust-pcsc.example'

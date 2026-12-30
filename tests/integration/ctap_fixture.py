@@ -102,7 +102,7 @@ def verify_credential(key, message, signature):
         key.verify(message, signature)
 
 def mixed_management(call, verify_attestation, curve=9, algorithm=-54, cycle=lambda: None):
-    """Full public keys across mixed streamed responses, using a fresh CTAP store."""
+    """Exercise mixed streamed responses. The caller owns transport-specific reset."""
     import hashlib
     from fido2 import cbor
     from fido2.ctap2.base import AuthenticatorData
@@ -172,4 +172,3 @@ def mixed_management(call, verify_attestation, curve=9, algorithm=-54, cycle=lam
             assert result.get(9) == (len(expected) if i == 0 else None)
             assert result.get(11) == blob_key
         call(10, {1: 5}, status=0x30)
-    call(7)

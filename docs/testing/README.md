@@ -213,8 +213,11 @@ selection after logical slot power/reset.
 
 The external FIDO2 suites set `CANOKEY_TEST_NFC_AUTO_TAP=1` on
 their virtual PC/SC daemon. This supplies a fresh NFC presence event for each
-FIDO APDU while preserving the session. The `virtual-pcsc` test
-exercises single-use NFC presence with this option disabled.
+FIDO APDU while preserving the session. With `CANOKEY_TEST_USB_RESET=1`,
+the patched client switches the virtual reader to USB for each reset attempt,
+including the reset-window test, then restores the reader mode even on error.
+The `virtual-pcsc` test checks single-use NFC presence without auto-tap and
+verifies that an NFC reset is denied and leaves the PIN set before a USB reset.
 
 Go manifests belong to `tests/pcsc/`. Run each Go test file
 separately because helper names overlap:

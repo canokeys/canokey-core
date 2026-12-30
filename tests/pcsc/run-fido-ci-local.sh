@@ -89,6 +89,7 @@ print("fido2_path:", pathlib.Path(fido2.__file__).resolve())
 PY
 
 echo 1 >/tmp/canokey-test-nfc
+export CANOKEY_TEST_USB_RESET=1
 pushd fido2-tests >/dev/null
 for target in "$@"; do
   target_name="$(printf '%s' "${target}" | tr '/:[]' '_____' | tr -cd '[:alnum:]_.-')"

@@ -78,6 +78,7 @@ def run(wire):
     # Exercise mixed credential export with the last signed-boundary configuration.
     fido()
     mixed_management(call, verify_attestation, (1 << 31) - 1, -(1 << 31))
+    call(0x07)
     admin()
     card.cmd("verify", 0x20, data=b"123456")
     # Certificate provisioning above traverses multiple ISO command fragments;

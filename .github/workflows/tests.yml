@@ -289,6 +289,8 @@ jobs:
 
     - name: Tests - FIDO2 applet
       timeout-minutes: 8
+      env:
+        CANOKEY_TEST_USB_RESET: "1"
       run: |
         echo 1 >/tmp/canokey-test-nfc # Emulate the NFC mode for PCSC/NFC tests
         cd fido2-tests

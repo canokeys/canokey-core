@@ -143,6 +143,7 @@ def run(executable):
                         assert answer[1] == descriptor
                         verify_credential(credential.public_key, answer[2] + pq_hash, answer[3])
                 mixed_management(card.ctap, verify_packed_attestation)
+                card.ctap(0x07)
                 # Atomic resident creation/deletion: fail before commit and
                 # after commit but before acknowledgement, then reopen storage.
                 protocol = PinProtocolV1()

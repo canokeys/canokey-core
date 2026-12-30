@@ -1,0 +1,41 @@
+--- a/tests/conftest.py
++++ b/tests/conftest.py
+@@ -545,2 +545,17 @@
+
++    def reset_once(self):
++        # A dual-interface virtual card accepts authenticatorReset only over USB.
++        # The PC/SC client reselects the matching AID on every CTAP command.
++        if not self.is_nfc or os.environ.get("CANOKEY_TEST_USB_RESET") != "1":
++            return self.ctap2.reset(on_keepalive=DeviceSelectCredential(1))
++        with open("/tmp/canokey-test-nfc", "r+b", buffering=0) as mode:
++            previous = mode.read(1)
++            if previous not in (b"0", b"1"):
++                raise ValueError("Invalid virtual reader mode")
++            try:
++                os.pwrite(mode.fileno(), b"0", 0)
++                return self.ctap2.reset(on_keepalive=DeviceSelectCredential(1))
++            finally:
++                os.pwrite(mode.fileno(), previous, 0)
++
+     def reset(
+@@ -550,3 +565,3 @@
+         try:
+-            self.ctap2.reset(on_keepalive=DeviceSelectCredential(1))
++            self.reset_once()
+         except CtapError:
+@@ -555,3 +570,3 @@
+             self.reboot()
+-            self.ctap2.reset(on_keepalive=DeviceSelectCredential(1))
++            self.reset_once()
+
+--- a/tests/standard/fido2/test_reset.py
++++ b/tests/standard/fido2/test_reset.py
+@@ -4,3 +4,2 @@
+ from fido2.ctap import CtapError
+-from tests.utils import DeviceSelectCredential
+ import tests
+@@ -15,3 +14,3 @@
+     with pytest.raises(CtapError) as e:
+-        device.ctap2.reset(on_keepalive=DeviceSelectCredential(1))
++        device.reset_once()
+     assert e.value.code == CtapError.ERR.NOT_ALLOWED
