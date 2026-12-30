@@ -254,21 +254,22 @@ impl Piv {
                 return Err(Sw::UNABLE_TO_PROCESS);
             };
             if crate::platform_api::mlkem::parameters(a).is_some() {
-                let mut secret = [0; crate::platform_api::mlkem::SHARED_KEY_BYTES];
-                let r = p
-                    .crypto
-                    .stream(StreamOperation::DecapsulateFinal, a, s, &[], &mut secret)
-                    .map_err(|_| Sw::UNABLE_TO_PROCESS);
+                use crate::platform_api::mlkem::SHARED_KEY_BYTES;
+                let mut secret = [0; SHARED_KEY_BYTES];
+                let result =
+                    p.crypto
+                        .stream(StreamOperation::DecapsulateFinal, a, s, &[], &mut secret);
                 abort_stream(a, s, p);
                 self.request = Request::None;
-                let n = r?;
-                if n != crate::platform_api::mlkem::SHARED_KEY_BYTES {
-                    p.memory.wipe(&mut secret);
-                    return Err(Sw::UNABLE_TO_PROCESS);
-                }
-                w.classic_with(p.memory).output[..n].copy_from_slice(&secret[..n]);
+                // A provider can write a partial secret before returning an error.
+                let response = if matches!(result, Ok(SHARED_KEY_BYTES)) {
+                    w.classic_with(p.memory).output[..SHARED_KEY_BYTES].copy_from_slice(&secret);
+                    self.wrapped(SHARED_KEY_BYTES)
+                } else {
+                    Err(Sw::UNABLE_TO_PROCESS)
+                };
                 p.memory.wipe(&mut secret);
-                return self.wrapped(n).map(|n| (n, Sw::SUCCESS));
+                return response.map(|n| (n, Sw::SUCCESS));
             }
             let n = p
                 .crypto

@@ -55,6 +55,8 @@ void ck_stream_mldsa_mu_update(void *scratch, size_t offset, const uint8_t *inpu
 int32_t ck_stream_sign_final(void *scratch, uint8_t alg, size_t total, bool external_mu);
 void ck_stream_decapsulate_init(void *scratch, const uint8_t *input);
 void ck_stream_decapsulate_update(void *scratch, size_t offset, const uint8_t *input, size_t n);
+/* Final writes the 32-byte shared key on success and clears it on error.
+ * The caller must abort the stream on either outcome to clear scratch. */
 int32_t ck_stream_decapsulate_final(void *scratch, uint8_t alg, uint8_t *out);
 /* Incremental SHA-256 and SHA-384. State is an aligned CK_HASH_STATE_BYTES reservation.
  * Return zero on success. Final requires capacity for the selected digest.

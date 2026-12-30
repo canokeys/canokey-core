@@ -26,8 +26,8 @@ enum {
   /* ML-DSA-87 public keys leave the workspace as rho || t1[0..3], then t1[4..7]. */
   MLDSA87_PUBLIC_FIRST_BYTES = 32 + 4 * MLDSA87_POLYT1_BYTES,
   MLDSA87_PUBLIC_TAIL_BYTES = MLDSA87_PUBLIC_KEY_BYTES - MLDSA87_PUBLIC_FIRST_BYTES,
-  /* ML-KEM-512/768 providers may use the bytes after the ciphertext as
-   * public-key scratch. ML-KEM-1024 decapsulates without it. */
+  /* ML-KEM-512/768 write the derived public key after the ciphertext.
+   * Abort clears both. ML-KEM-1024 needs only the ciphertext. */
   MLKEM768_DECAPS_BYTES = MLKEM768_CIPHERTEXT_BYTES + MLKEM768_PUBLIC_KEY_BYTES,
   MLKEM_DECAPS_BYTES = MLKEM768_DECAPS_BYTES > MLKEM1024_CIPHERTEXT_BYTES ? MLKEM768_DECAPS_BYTES
                                                                           : MLKEM1024_CIPHERTEXT_BYTES,

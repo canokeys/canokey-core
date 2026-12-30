@@ -204,6 +204,8 @@ fn partial_scalar_and_each_rsa_component_read_failure_clear_the_workspace() {
 struct Streaming {
     initialized: usize,
     finalized: usize,
+    final_result: Option<Result<usize, CryptoError>>,
+    aborted: usize,
 }
 impl Crypto for Streaming {
     canokey_platform_api::unsupported_crypto!(
@@ -240,17 +242,21 @@ impl Crypto for Streaming {
         &mut self,
         op: StreamOperation,
         _: u8,
-        _: &mut CryptoScratch,
+        scratch: &mut CryptoScratch,
         _: &[u8],
         out: &mut [u8],
     ) -> Result<usize, CryptoError> {
         match op {
-            StreamOperation::DecapsulateInit => self.initialized += 1,
-            StreamOperation::DecapsulateUpdate | StreamOperation::Abort => (),
+            StreamOperation::DecapsulateInit => {
+                self.initialized += 1;
+                scratch.bytes_mut().fill(0x57);
+            }
+            StreamOperation::DecapsulateUpdate => (),
+            StreamOperation::Abort => self.aborted += 1,
             StreamOperation::DecapsulateFinal => {
                 self.finalized += 1;
                 out.fill(0x3c);
-                return Ok(32);
+                return self.final_result.unwrap_or(Ok(mlkem::SHARED_KEY_BYTES));
             }
             _ => panic!("unexpected crypto operation"),
         }
@@ -285,6 +291,79 @@ impl Device for Gesture {
         !self.cancelled
     }
     fn led(&mut self, _: bool) {}
+}
+
+fn kem_command() -> [u8; 1098] {
+    let mut command = [0; 1098];
+    command[..10].copy_from_slice(&[0x7c, 0x82, 0x04, 0x46, 0x82, 0, 0x86, 0x82, 0x04, 0x40]);
+    command
+}
+
+#[test]
+fn decapsulation_clears_stream_and_local_output_on_every_exit() {
+    use core::cell::Cell;
+    #[derive(Default)]
+    struct Wipes {
+        stream: Cell<bool>,
+        secret: Cell<bool>,
+    }
+    impl Memory for Wipes {
+        fn wipe(&self, bytes: &mut [u8]) {
+            if bytes.len() == STREAM_DATA_BYTES && bytes.iter().all(|&b| b == 0x57) {
+                self.stream.set(true);
+            }
+            if bytes == [0x3c; mlkem::SHARED_KEY_BYTES] {
+                self.secret.set(true);
+            }
+            bytes.fill(0);
+        }
+    }
+    let h = Header {
+        cla: 0,
+        ins: INS_GENERAL_AUTHENTICATE,
+        p1: 0xe6,
+        p2: 0x9a,
+    };
+    let mut store = Store::key(alg::MLKEM768);
+    store.bytes[65 + repo::TOUCH_POLICY - repo::META_VERSION] = policy::TOUCH_NEVER;
+    for final_result in [
+        None,
+        Some(Err(CryptoError::Failure)),
+        Some(Ok(31)),
+        Some(Ok(32)),
+    ] {
+        let mut piv = Piv::new();
+        piv.pins.state.pin_ok = true;
+        let mut workspace = SessionWorkspace::new();
+        let mut crypto = Streaming {
+            final_result,
+            ..Default::default()
+        };
+        let wipes = Wipes::default();
+        let mut p = Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
+            storage: &mut store,
+            crypto: &mut crypto,
+            device: &mut Backend,
+            memory: &wipes,
+        };
+        piv.begin(h, &mut workspace, &mut p).unwrap();
+        piv.consume(&kem_command(), &mut workspace, &mut p).unwrap();
+        if let Some(result) = final_result {
+            let response = piv.finish(h, 256, &mut workspace, &mut p);
+            if matches!(result, Ok(mlkem::SHARED_KEY_BYTES)) {
+                assert_eq!(response, Ok((36, Sw::SUCCESS)));
+            } else {
+                assert_eq!(response, Err(Sw::UNABLE_TO_PROCESS));
+            }
+            assert!(wipes.secret.get());
+        } else {
+            piv.cancel(&mut workspace, &mut p);
+            assert_eq!(crypto.finalized, 0);
+        }
+        assert_eq!(crypto.aborted, 1);
+        assert!(wipes.stream.get());
+        assert!(matches!(piv.request, Request::None));
+    }
 }
 
 #[test]
@@ -333,8 +412,7 @@ fn stream_validation_and_pin_precede_touch_and_one_use_grant() {
     assert_eq!(device.samples, 0);
     assert!(!piv.pin_grant_consumed);
 
-    let mut command = [0; 1098];
-    command[..10].copy_from_slice(&[0x7c, 0x82, 0x04, 0x46, 0x82, 0, 0x86, 0x82, 0x04, 0x40]);
+    let command = kem_command();
     piv.begin(h, &mut workspace, &mut platform!()).unwrap();
     piv.consume(
         &command[..command.len() - 1],
