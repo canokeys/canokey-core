@@ -124,8 +124,38 @@ static void digest_contract(void) {
   }
 }
 
+static void sha384_contract(void) {
+  static const uint8_t expected[48] = {0xcb, 0x00, 0x75, 0x3f, 0x45, 0xa3, 0x5e, 0x8b, 0xb5, 0xa0, 0x3d, 0x69,
+                                       0x9a, 0xc6, 0x50, 0x07, 0x27, 0x2c, 0x32, 0xab, 0x0e, 0xde, 0xd1, 0x63,
+                                       0x1a, 0x8b, 0x60, 0x5a, 0x43, 0xff, 0x5b, 0xed, 0x80, 0x86, 0x07, 0x2b,
+                                       0xa1, 0xe7, 0xcc, 0x23, 0x58, 0xba, 0xec, 0xa1, 0x34, 0xc8, 0x25, 0xa7};
+  alignas(8) uint8_t state[CK_HASH_STATE_BYTES + 8];
+  uint8_t before[sizeof(state)], output[sizeof(expected) + 1];
+  memset(state, 0xa5, sizeof(state));
+  memset(output, 0x5a, sizeof(output));
+  assert(ck_sha384_init(state) == 0);
+  assert(ck_sha384_update(state, (const uint8_t *)"a", 1) == 0);
+  assert(ck_sha384_update(state, (const uint8_t *)"bc", 2) == 0);
+  memcpy(before, state, sizeof(state));
+  assert(ck_sha384_final(state, NULL, 0) == -1);
+  assert(ck_sha384_final(state, output, sizeof(expected) - 1) == -1);
+  assert(memcmp(before, state, sizeof(state)) == 0);
+  for (size_t i = 0; i < sizeof(output); ++i)
+    assert(output[i] == 0x5a);
+  assert(ck_sha384_final(state, output, sizeof(output)) == 0);
+  assert(memcmp(output, expected, sizeof(expected)) == 0);
+  assert(output[sizeof(expected)] == 0x5a);
+  assert(ck_sha384_init(state) == 0);
+  assert(ck_digest_abort(state) == 0);
+  for (size_t i = 0; i < CK_HASH_STATE_BYTES; ++i)
+    assert(state[i] == 0);
+  for (size_t i = CK_HASH_STATE_BYTES; i < sizeof(state); ++i)
+    assert(state[i] == 0xa5);
+}
+
 int main(void) {
   digest_contract();
+  sha384_contract();
   rejected_key(255);
   signature_capacity();
   public_key(SECP256R1);
