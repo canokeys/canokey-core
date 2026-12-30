@@ -17,8 +17,8 @@ use canokey_platform_api::{Crypto as _, Memory as _};
 use canokey_protocol::cbor::Encoder;
 #[cfg(test)]
 use canokey_protocol::cbor::SliceDecoder;
+#[cfg(test)]
 mod parser;
-pub(super) use parser::{Parsed, Parser};
 
 const PUBLIC_KEY_OFFSET: usize = crate::platform_api::key_layout::P;
 use super::wire::management as cm;

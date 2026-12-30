@@ -1,13 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Product envelope offsets over the common management field parser.
-use super::Status;
-#[cfg(test)]
-use super::credential;
-pub(in crate::applets::ctap) type Parsed = canokey_ctap::management::stream::Parsed<Status>;
-pub(in crate::applets::ctap) type Parser =
-    canokey_ctap::management::stream::Parser<Status, { super::PREFIX }>;
+use super::{Status, credential};
 
-#[cfg(test)]
 mod tests {
     extern crate std;
     use super::*;

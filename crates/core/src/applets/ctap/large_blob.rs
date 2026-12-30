@@ -1,82 +1,30 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Authenticated durable upload, never generic request staging in Flash.
-use super::{Command, Key, Session, Status, crypto::equal, pin};
+use super::{Command, Session, Status, crypto::equal, pin};
 use crate::{
     platform_api::{DigestOperation, HashState, Platform, Record, StorageError},
     runtime::workspace::Workspace,
 };
+use canokey_ctap::request::large_blob::{EMPTY, Operation};
 use canokey_platform_api::{Crypto as _, Device as _, Storage as _};
-use canokey_protocol::cbor::{Encoder, Event};
-use core::num::{NonZeroU8, NonZeroU16};
+use canokey_protocol::cbor::Encoder;
 
 pub(super) const LIMIT: u16 = 4096;
 const FRAGMENT: usize = super::MAX_REQUEST - 64;
 // Parsed offsets fit u16 and fragments fit FRAGMENT, even before LIMIT checks.
 const _: () = assert!(FRAGMENT <= usize::MAX - u16::MAX as usize);
-// Canonical empty serialized array plus its SHA-256 prefix.
-const EMPTY: [u8; 17] = [
-    0x80, 0x76, 0xbe, 0x8b, 0x52, 0x8d, 0x00, 0x75, 0xf7, 0xaa, 0xe9, 0x8d, 0x6f, 0xa5, 0x7a, 0x6d,
-    0x3c,
-];
-#[repr(C)]
-pub struct Parameters {
-    operation: Operation,
-    offset: u16,
-    total: Option<NonZeroU16>,
-    protocol: u8,
-    auth_len: Option<NonZeroU8>,
-    bytes: [u8; FRAGMENT],
-    auth: [u8; 32],
-}
-enum Operation {
-    Get(u16),
-    Set(u16),
-}
-impl Parameters {
-    const fn new() -> Self {
-        Self {
-            operation: Operation::Get(0),
-            offset: 0,
-            total: None,
-            protocol: 0,
-            auth_len: None,
-            bytes: [0; FRAGMENT],
-            auth: [0; 32],
-        }
-    }
-}
+pub(super) type Parameters = canokey_ctap::request::large_blob::Parameters<FRAGMENT>;
+type Fields = canokey_ctap::request::large_blob::Fields<Status, FRAGMENT, LIMIT>;
+
 pub struct Parser {
     decoder: super::request_decoder::RequestDecoder,
     fields: Fields,
-}
-struct Fields {
-    params: Parameters,
-    get_seen: bool,
-    set_seen: bool,
-    offset_seen: bool,
-    length_seen: bool,
-    started: bool,
-    previous: Option<Key>,
-    key: Option<Option<i8>>,
-    skip: u8,
-    body: Option<(i8, usize)>,
 }
 impl Parser {
     pub const fn new() -> Self {
         Self {
             decoder: super::request_decoder::RequestDecoder::large_blob(),
-            fields: Fields {
-                params: Parameters::new(),
-                get_seen: false,
-                set_seen: false,
-                offset_seen: false,
-                length_seen: false,
-                started: false,
-                previous: None,
-                key: None,
-                skip: 0,
-                body: None,
-            },
+            fields: Fields::new(),
         }
     }
     // Share this parser across HID and APDU callers on size-constrained targets.
@@ -93,135 +41,14 @@ impl Parser {
     #[inline(never)]
     pub fn finish(&mut self) -> Result<Command, Status> {
         self.decoder.finish()?;
+        self.fields.finish()?;
         let p = &mut self.fields;
-        if !p.offset_seen || p.get_seen == p.set_seen {
-            return Err(Status::InvalidParameter);
-        }
-        if p.get_seen {
-            if p.length_seen || p.params.auth_len.is_some() || p.params.protocol != 0 {
-                return Err(Status::InvalidParameter);
-            }
-        } else {
-            if p.params.offset == 0 {
-                // The decoder rejects lengths above LIMIT before storing them.
-                if !p
-                    .params
-                    .total
-                    .is_some_and(|n| usize::from(n.get()) >= EMPTY.len())
-                {
-                    return Err(Status::InvalidParameter);
-                }
-            } else if p.length_seen {
-                return Err(Status::InvalidParameter);
-            }
-            if let Some(length) = p.params.auth_len
-                && p.params.protocol != 0
-                && usize::from(length.get())
-                    != super::wire::pin_protocol::auth_bytes(p.params.protocol)
-            {
-                return Err(Status::InvalidParameter);
-            }
-        }
-        // The validated offset belongs to the command moved out below.
-        p.offset_seen = false;
+        // The validated fields belong to the command moved out below.
+        p.discard();
         Ok(Command::LargeBlob(core::mem::replace(
             &mut p.params,
             Parameters::new(),
         )))
-    }
-}
-impl Fields {
-    fn event(&mut self, event: &Event<'_>) -> Result<(), Status> {
-        if !self.started {
-            if !matches!(event, Event::Map(_)) {
-                return Err(Status::UnexpectedType);
-            }
-            self.started = true;
-            return Ok(());
-        }
-        if super::skip_cbor_event(&mut self.skip, event)? {
-            return Ok(());
-        }
-        if let Some((key, _)) = self.body {
-            let target: &mut [u8] = if key == 2 {
-                &mut self.params.bytes
-            } else {
-                &mut self.params.auth
-            };
-            super::consume_cbor_body(event, &mut self.body, target)?;
-            return Ok(());
-        }
-        let Some(key) = self.key.take() else {
-            if matches!(event, Event::End) {
-                return Ok(());
-            }
-            let key = Key::ordered(event, &mut self.previous)?;
-            self.key = Some(key);
-            return Ok(());
-        };
-        match key {
-            Some(key @ (1 | 3 | 4 | 6)) => {
-                let Event::Unsigned(n) = *event else {
-                    return Err(Status::UnexpectedType);
-                };
-                if key == 1 && n > FRAGMENT as u64 {
-                    return Err(Status::InvalidLength);
-                }
-                if key == 4 && n > u64::from(LIMIT) {
-                    return Err(Status::LargeBlobFull);
-                }
-                let n = u16::try_from(n).map_err(|_| Status::InvalidParameter)?;
-                match key {
-                    1 => {
-                        self.get_seen = true;
-                        self.params.operation = Operation::Get(n);
-                    }
-                    3 => {
-                        self.offset_seen = true;
-                        self.params.offset = n;
-                    }
-                    4 => {
-                        self.length_seen = true;
-                        self.params.total = NonZeroU16::new(n);
-                    }
-                    _ => {
-                        if n != 1 && n != 2 {
-                            return Err(Status::InvalidParameter);
-                        }
-                        self.params.protocol = n as u8;
-                    }
-                }
-            }
-            Some(key @ (2 | 5)) => {
-                let Event::Bytes(n) = *event else {
-                    return Err(Status::UnexpectedType);
-                };
-                if key == 2 {
-                    if usize::from(n) > FRAGMENT {
-                        return Err(Status::InvalidLength);
-                    }
-                    self.set_seen = true;
-                    self.params.operation = Operation::Set(n);
-                } else {
-                    if n != super::wire::pin_protocol::AUTH_V1_BYTES as u16
-                        && n != super::wire::pin_protocol::AUTH_V2_BYTES as u16
-                    {
-                        return Err(Status::InvalidParameter);
-                    }
-                    self.params.auth_len = NonZeroU8::new(n as u8);
-                }
-                self.body = Some((key, 0));
-            }
-            _ => {
-                if matches!(
-                    event,
-                    Event::Map(_) | Event::Array(_) | Event::Text(_) | Event::Bytes(_)
-                ) {
-                    self.skip = 1;
-                }
-            }
-        }
-        Ok(())
     }
 }
 
@@ -472,6 +299,7 @@ mod tests {
     }
 
     extern crate std;
+    use core::num::{NonZeroU8, NonZeroU16};
     use std::{vec, vec::Vec};
 
     fn admission(wire: &[u8], split: usize) -> Result<Parameters, Status> {

@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Frozen pre-extraction production parser, used only as a differential oracle.
 use super::super::wire::pin_protocol as wire;
-use super::super::{Command, Key, Status};
+use super::super::{Command, Status};
 use canokey_ctap::client_pin::{Protocol, request as schema};
+use canokey_ctap::request::stream::{consume_cbor_body, is_cbor_container, skip_cbor_event};
 use canokey_protocol::cbor::Event;
+type Key = canokey_ctap::request::stream::Key<Status>;
 
 fn schema_error(error: schema::Error) -> Status {
     match error {
@@ -140,7 +142,7 @@ impl Fields {
             }
             return Ok(());
         }
-        if super::super::skip_cbor_event(&mut self.skip_depth, event)? {
+        if skip_cbor_event(&mut self.skip_depth, event)? {
             return Ok(());
         }
         if let Some((key, _)) = self.body {
@@ -151,7 +153,7 @@ impl Fields {
                 schema::LABEL_RP_ID => &mut self.params.rp,
                 _ => return Err(Status::InvalidCbor),
             };
-            super::super::consume_cbor_body(event, &mut self.body, dest)?;
+            consume_cbor_body(event, &mut self.body, dest)?;
             return Ok(());
         }
         let Some(key) = self.key.take() else {
@@ -255,7 +257,7 @@ impl Fields {
         }
     }
     fn skip(&mut self, event: &Event<'_>) {
-        if super::super::is_cbor_container(event) {
+        if is_cbor_container(event) {
             self.skip_depth = 1;
         }
     }

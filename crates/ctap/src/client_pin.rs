@@ -47,6 +47,15 @@ impl Protocol {
     }
 }
 
+/// Proof length for an admitted protocol number.
+pub const fn auth_bytes(protocol: u8) -> usize {
+    if protocol == Protocol::One as u8 {
+        Protocol::One.auth_bytes()
+    } else {
+        Protocol::Two.auth_bytes()
+    }
+}
+
 /// Synchronous primitive calls borrow existing product scratch. Implementations
 /// must not retain inputs and must erase their own primitive scratch on failure.
 pub trait Derivation {

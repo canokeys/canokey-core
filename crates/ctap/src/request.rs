@@ -33,7 +33,9 @@ pub fn parameterless(
 pub mod agreement;
 pub mod borrowed;
 pub mod credential;
+pub mod envelope;
 pub mod hmac_secret;
+pub mod large_blob;
 pub mod stream;
 
 /// Parsing reports product errors directly, preserving first-error identity

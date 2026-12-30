@@ -618,21 +618,6 @@ impl Parser {
     }
 }
 
-type Key = canokey_ctap::request::stream::Key<Status>;
-pub(super) use canokey_ctap::request::stream::is_cbor_container;
-pub(super) fn skip_cbor_event(
-    depth: &mut u8,
-    event: &canokey_protocol::cbor::Event<'_>,
-) -> Result<bool, Status> {
-    canokey_ctap::request::stream::skip_cbor_event::<Status>(depth, event)
-}
-pub(super) fn consume_cbor_body(
-    event: &canokey_protocol::cbor::Event<'_>,
-    body: &mut Option<(i8, usize)>,
-    target: &mut [u8],
-) -> Result<(), Status> {
-    canokey_ctap::request::stream::consume_cbor_body::<Status>(event, body, target)
-}
 impl canokey_ctap::request::Error for Status {
     const INVALID_CBOR: Self = Self::InvalidCbor;
     const UNEXPECTED_TYPE: Self = Self::UnexpectedType;
@@ -647,6 +632,12 @@ impl canokey_ctap::request::Error for Status {
     const INTERNAL: Self = Self::Other;
 }
 
+impl canokey_ctap::request::envelope::Error for Status {
+    const KEY_STORE_FULL: Self = Self::KeyStoreFull;
+}
+impl canokey_ctap::request::large_blob::Error for Status {
+    const LARGE_BLOB_FULL: Self = Self::LargeBlobFull;
+}
 impl canokey_ctap::management::Error for Status {
     const NO_CREDENTIALS: Self = Self::NoCredentials;
     const PUAT_REQUIRED: Self = Self::PuatRequired;

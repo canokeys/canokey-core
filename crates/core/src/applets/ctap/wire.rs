@@ -11,8 +11,6 @@ pub(super) mod pin_protocol {
     pub const V1: u8 = Protocol::One as u8;
     pub const V2: u8 = Protocol::Two as u8;
     pub const AES_BLOCK_BYTES: usize = canokey_ctap::client_pin::cipher::BLOCK_BYTES;
-    pub const AUTH_V1_BYTES: usize = Protocol::One.auth_bytes();
-    pub const AUTH_V2_BYTES: usize = Protocol::Two.auth_bytes();
     pub const PIN_HASH_BYTES: usize = request::PIN_HASH_BYTES; // left(SHA-256(PIN),16).
     pub const PADDED_PIN_BYTES: usize = request::PADDED_PIN_BYTES;
     pub const NEW_PIN_V1_BYTES: usize = PADDED_PIN_BYTES;
@@ -30,13 +28,7 @@ pub(super) mod pin_protocol {
     pub const PERMISSION_CREDENTIALS: u8 = request::PERMISSION_CREDENTIALS as u8;
     pub const PERMISSION_RP: u8 = PERMISSION_MAKE | PERMISSION_ASSERT;
     pub const PERMISSION_MASK: u8 = 0x3f;
-    pub const fn auth_bytes(protocol: u8) -> usize {
-        if protocol == V1 {
-            AUTH_V1_BYTES
-        } else {
-            AUTH_V2_BYTES
-        }
-    }
+    pub use canokey_ctap::client_pin::auth_bytes;
     pub const fn new_pin_bytes(protocol: u8) -> usize {
         if protocol == V1 {
             NEW_PIN_V1_BYTES
