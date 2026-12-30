@@ -471,6 +471,191 @@ mod tests {
         }
     }
 
+    extern crate std;
+    use std::{vec, vec::Vec};
+
+    fn admission(wire: &[u8], split: usize) -> Result<Parameters, Status> {
+        let mut parser = Parser::new();
+        parser.consume(&wire[..split]);
+        parser.consume(&wire[split..]);
+        match parser.finish()? {
+            Command::LargeBlob(params) => Ok(params),
+            _ => unreachable!(),
+        }
+    }
+
+    /// Every split of the same bytes must report the same first error.
+    fn assert_admission(wire: &[u8], expected: Option<Status>) {
+        for split in 0..=wire.len() {
+            assert_eq!(
+                admission(wire, split).err(),
+                expected,
+                "split {split}: {wire:02x?}"
+            );
+        }
+    }
+
+    fn set(fragment: usize, tail: &[u8]) -> Vec<u8> {
+        let mut wire = vec![0xa3, 0x02, 0x59];
+        wire.extend_from_slice(&(fragment as u16).to_be_bytes());
+        wire.resize(wire.len() + fragment, 0xa5);
+        wire.extend_from_slice(tail);
+        wire
+    }
+
+    #[test]
+    fn malformed_requests_keep_their_exact_status() {
+        // Unlike other requests, byte strings may use a wider length header.
+        let auth = |protocol: Option<u8>, length: usize, body: usize| {
+            let mut wire = vec![0xa3 + u8::from(protocol.is_some())];
+            wire.extend_from_slice(&[0x02, 0x41, b'x', 0x03, 0x01, 0x05, 0x58, length as u8]);
+            wire.extend_from_slice(&[0x5a; 64][..body]);
+            if let Some(protocol) = protocol {
+                wire.extend_from_slice(&[0x06, protocol]);
+            }
+            wire
+        };
+        let cases: &[(&[u8], Status)] = &[
+            // Top-level type and truncation.
+            (&[], Status::InvalidCbor),
+            (&[0x80], Status::UnexpectedType),
+            (&[0xa2, 0x01, 0x01, 0x03], Status::InvalidCbor),
+            (&[0xa2, 0x01, 0x01, 0x03, 0x00, 0x00], Status::InvalidCbor),
+            (&[0xa2, 0x02, 0x42, b'x'], Status::InvalidCbor),
+            (&[0xbf, 0x01, 0x01, 0x03, 0x00, 0xff], Status::InvalidCbor),
+            // Map keys: type, duplicates and order.
+            (&[0xa1, 0x41, 0x01, 0x01], Status::UnexpectedType),
+            (&[0xa2, 0x01, 0x01, 0x01, 0x01], Status::InvalidCbor),
+            (&[0xa2, 0x03, 0x00, 0x01, 0x01], Status::InvalidCbor),
+            (
+                &[0xa3, 0x01, 0x01, 0x20, 0x00, 0x03, 0x00],
+                Status::InvalidCbor,
+            ),
+            // Integer fields.
+            (&[0xa1, 0x01, 0x20], Status::UnexpectedType),
+            (&[0xa1, 0x03, 0x41, 0x00], Status::UnexpectedType),
+            (&[0xa1, 0x04, 0x60], Status::UnexpectedType),
+            (&[0xa1, 0x06, 0x20], Status::UnexpectedType),
+            (&[0xa1, 0x01, 0x19, 0x04, 0xd1], Status::InvalidLength),
+            (
+                &[0xa1, 0x01, 0x1b, 0, 0, 0, 1, 0, 0, 0, 0],
+                Status::InvalidLength,
+            ),
+            (&[0xa1, 0x03, 0x1a, 0, 1, 0, 0], Status::InvalidParameter),
+            (&[0xa1, 0x04, 0x1a, 0, 1, 0, 0], Status::LargeBlobFull),
+            (&[0xa1, 0x06, 0x00], Status::InvalidParameter),
+            (&[0xa1, 0x06, 0x03], Status::InvalidParameter),
+            (&[0xa1, 0x06, 0x1a, 0, 1, 0, 1], Status::InvalidParameter),
+            // Byte fields.
+            (&[0xa1, 0x02, 0x01], Status::UnexpectedType),
+            (&[0xa1, 0x02, 0x61, b'x'], Status::UnexpectedType),
+            (&[0xa1, 0x05, 0x01], Status::UnexpectedType),
+            (&[0xa1, 0x05, 0x40], Status::InvalidParameter),
+            // Combinations checked after the whole map is accepted.
+            (&[0xa0], Status::InvalidParameter),
+            (&[0xa1, 0x01, 0x01], Status::InvalidParameter),
+            (
+                &[0xa3, 0x01, 0x01, 0x03, 0x00, 0x04, 0x11],
+                Status::InvalidParameter,
+            ),
+            (
+                &[0xa3, 0x01, 0x01, 0x03, 0x00, 0x06, 0x01],
+                Status::InvalidParameter,
+            ),
+            (
+                &[0xa3, 0x02, 0x41, b'x', 0x03, 0x00, 0x04, 0x00],
+                Status::InvalidParameter,
+            ),
+            (
+                &[0xa3, 0x02, 0x41, b'x', 0x03, 0x01, 0x04, 0x11],
+                Status::InvalidParameter,
+            ),
+            (
+                &[0xa3, 0x02, 0x41, b'x', 0x03, 0x01, 0x04, 0x00],
+                Status::InvalidParameter,
+            ),
+            // Unknown values may nest four containers, not five.
+            (
+                &[
+                    0xa3, 0x01, 0x01, 0x03, 0x00, 0x07, 0x81, 0x81, 0x81, 0x81, 0x81, 0x00,
+                ],
+                Status::InvalidCbor,
+            ),
+        ];
+        for &(wire, status) in cases {
+            assert_admission(wire, Some(status));
+        }
+        for (protocol, length, body, status) in [
+            (None, 15, 15, Some(Status::InvalidParameter)),
+            (None, 17, 17, Some(Status::InvalidParameter)),
+            (None, 31, 31, Some(Status::InvalidParameter)),
+            (None, 33, 33, Some(Status::InvalidParameter)),
+            (None, 16, 15, Some(Status::InvalidCbor)),
+            // A missing protocol is reported only when authorization is needed.
+            (None, 16, 16, None),
+            (None, 32, 32, None),
+            (Some(1), 16, 16, None),
+            (Some(1), 32, 32, Some(Status::InvalidParameter)),
+            (Some(2), 16, 16, Some(Status::InvalidParameter)),
+            (Some(2), 32, 32, None),
+        ] {
+            assert_admission(&auth(protocol, length, body), status);
+        }
+        for wire in [
+            &[0xa2, 0x01, 0x00, 0x03, 0x00][..],
+            &[0xa2, 0x01, 0x19, 0x04, 0xd0, 0x03, 0x19, 0xff, 0xff],
+            &[0xa2, 0x02, 0x40, 0x03, 0x01],
+            &[0xa3, 0x02, 0x41, b'x', 0x03, 0x00, 0x04, 0x11],
+            &[0xa3, 0x02, 0x41, b'x', 0x03, 0x00, 0x04, 0x19, 0x10, 0x00],
+            &[
+                0xa3, 0x01, 0x01, 0x03, 0x00, 0x07, 0x81, 0x81, 0x81, 0x81, 0x00,
+            ],
+            &[0xa3, 0x01, 0x01, 0x03, 0x00, 0x20, 0x41, 0x00],
+        ] {
+            assert_admission(wire, None);
+        }
+    }
+
+    #[test]
+    fn oversized_requests_keep_their_exact_status() {
+        let tail = [0x03, 0x00, 0x04, 0x19, 0x10, 0x00];
+        assert_admission(&set(FRAGMENT, &tail), None);
+        assert_admission(&set(FRAGMENT + 1, &tail), Some(Status::InvalidLength));
+        // The fragment header is rejected before any of its bytes arrive.
+        assert_admission(&[0xa1, 0x02, 0x59, 0x04, 0xd1], Some(Status::InvalidLength));
+        // Unknown values count against the whole-request limit.
+        let request = |total: usize| {
+            let mut wire = vec![0xa3, 0x01, 0x01, 0x03, 0x00, 0x07, 0x59];
+            wire.extend_from_slice(&((total - 9) as u16).to_be_bytes());
+            wire.resize(total, 0xa5);
+            wire
+        };
+        let limit = crate::applets::ctap::MAX_REQUEST - 1;
+        assert_admission(&request(limit), None);
+        assert_admission(&request(limit + 1), Some(Status::InvalidCbor));
+    }
+
+    #[test]
+    fn admitted_parameters_keep_every_field() {
+        let mut wire = vec![
+            0xa5, 0x02, 0x43, b'a', b'b', b'c', 0x03, 0x00, 0x04, 0x18, 0x20,
+        ];
+        wire.extend_from_slice(&[0x05, 0x58, 0x20]);
+        wire.extend_from_slice(&[0x5a; 32]);
+        wire.extend_from_slice(&[0x06, 0x02]);
+        for split in 0..=wire.len() {
+            let p = admission(&wire, split).unwrap();
+            assert!(matches!(p.operation, Operation::Set(3)));
+            assert_eq!((p.offset, p.total.map(NonZeroU16::get)), (0, Some(32)));
+            assert_eq!((p.protocol, p.auth_len.map(NonZeroU8::get)), (2, Some(32)));
+            assert_eq!((&p.bytes[..4], p.auth), (&b"abc\0"[..], [0x5a; 32]));
+        }
+        let p = admission(&[0xa2, 0x01, 0x18, 0x40, 0x03, 0x18, 0x21], 3).unwrap();
+        assert!(matches!(p.operation, Operation::Get(64)));
+        assert_eq!((p.offset, p.total), (33, None));
+        assert_eq!((p.protocol, p.auth_len), (0, None));
+    }
+
     #[test]
     fn out_of_order_fragment_preserves_staged_prefix() {
         let mut parser = Parser::new();
