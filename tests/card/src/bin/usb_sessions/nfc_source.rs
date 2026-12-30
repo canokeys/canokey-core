@@ -229,7 +229,7 @@ fn reset() -> u8 {
 }
 pub(super) fn run() {
     hw(|h| h.masked = 0);
-    transport::device_hooks(now, || true);
+    transport::device_hooks(elapsed, || true);
     assert_eq!(unsafe { engine::install::<Fake>() }, 0);
     // Exercise the minimal staged case and the actual CanoKey request ceiling.
     // No product limit is enlarged to impersonate the vLEI 2048-byte profile.

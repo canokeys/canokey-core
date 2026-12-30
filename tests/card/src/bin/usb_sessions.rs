@@ -49,7 +49,7 @@ const SELECT_FIDO: &[u8] = b"\x00\xa4\x04\x00\x08\xf0CANOFID";
 const INFO_SHORT: &[u8] = &[0x80, 0x10, 0, 0, 1, 4, 1];
 struct Hardware {
     masked: u32,
-    now: u32,
+    now: u64,
     address: u8,
     ready: bool,
     opened: [bool; 8],
@@ -83,10 +83,13 @@ fn endpoint(ep: u8) -> usize {
     usize::from(ep & usb_wire::ENDPOINT_NUMBER_MASK)
 }
 fn advance(ms: u32) {
-    hw(|h| h.now = h.now.wrapping_add(ms));
+    hw(|h| h.now += u64::from(ms));
+}
+fn elapsed() -> u64 {
+    hw(|h| h.now)
 }
 fn now() -> u32 {
-    hw(|h| h.now)
+    elapsed() as u32
 }
 fn pending(ep: u8) -> bool {
     hw(|h| h.pending[endpoint(ep)])
@@ -520,7 +523,7 @@ fn main() {
         nfc_source::run();
         return;
     }
-    transport::device_hooks(now, progress);
+    transport::device_hooks(elapsed, progress);
     #[cfg(not(feature = "transport-nfc"))]
     match std::env::args().nth(1).as_deref() {
         Some("--bus-reset") => device_loop::run(true),
@@ -699,7 +702,7 @@ fn ownership_and_pending() -> u32 {
     ccid_read();
     ccid_apdu(SELECT_ADMIN, 0x9000);
     ccid_apdu(QUERY, 0x63c3);
-    hw(|h| h.now = u32::MAX - 1000);
+    hw(|h| h.now = u64::from(u32::MAX - 1000));
     ccid_apdu(VERIFY, 0x9000);
     ccid_apdu(PARTIAL_CONFIG, 0x6101);
     advance(IDLE_GAP_MS - 1);

@@ -121,6 +121,11 @@ pub(super) mod grant {
 pub(super) mod touch_policy {
     pub const DISABLED: u8 = 0;
     pub const FIXED: u8 = 0x02;
+    pub const MAX: u8 = if cfg!(feature = "touch") {
+        FIXED
+    } else {
+        DISABLED
+    };
     pub const BUTTON_INPUT: u8 = 0x20; // UIF input method: physical button.
 }
 

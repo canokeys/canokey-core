@@ -53,7 +53,7 @@ use crate::transport::nfc::is_nfc;
 #[cfg(feature = "platform-device")]
 unsafe extern "C" {
     fn ck_platform_now() -> u32;
-    #[cfg(feature = "ctap")]
+    #[cfg(any(feature = "ctap", feature = "openpgp", feature = "piv"))]
     fn ck_platform_uptime_ms() -> u32;
     fn ck_platform_touched() -> u8;
     #[cfg(not(feature = "device-runtime"))]
@@ -208,7 +208,7 @@ impl<R: DeviceRuntime> Device for DeviceBackend<R> {
             let _ = out;
         }
     }
-    #[cfg(all(feature = "ctap", feature = "platform-device"))]
+    #[cfg(any(feature = "ctap", feature = "openpgp", feature = "piv"))]
     fn uptime_ms(&mut self) -> u32 {
         // SAFETY: A read-only sample of the board's boot clock.
         unsafe { ck_platform_uptime_ms() }

@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //! OpenPGP session/key policy, independent of APDU and TLV encoding.
 use super::domain::{grant, key_role, touch_policy};
-use super::repository::key_meta;
 use super::{
     domain::{Algorithm, Error},
-    repository::{self as repo, io},
+    repository::{self as repo, key_meta, state_layout},
 };
 use crate::platform_api::alg;
 use crate::{
@@ -12,18 +11,8 @@ use crate::{
     platform_api::{KeyOperation, Record},
     runtime::workspace::Workspace,
 };
-use canokey_platform_api::{Crypto as _, Storage as _};
-fn pw1_policy(p: &mut Platform<'_, impl crate::platform_api::Backends>) -> Result<[u8; 2], Error> {
-    let mut policy = [0; 2];
-    p.storage
-        .read_at(
-            Record::PgpState,
-            repo::state_layout::PW1_REUSE as u32,
-            &mut policy,
-        )
-        .map_err(io)?;
-    Ok(policy)
-}
+use canokey_platform_api::{Crypto as _, Device as _};
+
 pub struct Session {
     // Independent authorization bits: signature PW1, other PW1, and PW3.
     // A successful VERIFY adds one bit; failure revokes all uses of that PIN.
@@ -91,10 +80,9 @@ impl Session {
             return Err(Error::Unauthorized);
         }
         let a = repo::load_key(p, r, key)?;
-        let policy = pw1_policy(p)?;
         // Single-use PW1 authorization is consumed before touch/crypto, so a
         // later failure cannot accidentally leave a reusable signature grant.
-        if r == key_role::SIGNATURE && policy[0] == 0 {
+        if r == key_role::SIGNATURE && repo::policy_byte(p, state_layout::PW1_REUSE)? == 0 {
             self.grants &= !grant::SIGNATURE;
         }
         Ok(a)
@@ -113,9 +101,6 @@ impl Session {
         if input.end > w.input.len() {
             return Err(Error::Length);
         }
-        // Prepare and execute are separate protocol phases; re-read the
-        // durable policy here before applying touch and reuse decisions.
-        let policy = pw1_policy(p)?;
         let op = if r != key_role::DECIPHER {
             if a.rsa() {
                 KeyOperation::RsaPkcs1Sign
@@ -129,15 +114,21 @@ impl Session {
         };
         let used = input.len();
         let mut m = repo::meta(p, r)?;
-        if m[key_meta::TOUCH_POLICY] != touch_policy::DISABLED
-            && !crate::mechanisms::touch_cache::wait(
+        if cfg!(feature = "touch") && m[key_meta::TOUCH_POLICY] != touch_policy::DISABLED {
+            // The cache setting applies only to the physical touch pad.
+            let cache_ms = if p.device.contactless() {
+                0
+            } else {
+                u32::from(repo::policy_byte(p, state_layout::TOUCH_CACHE_SECONDS)?) * 1000
+            };
+            if !crate::mechanisms::touch_cache::wait(
                 &mut self.last_touch,
-                u32::from(policy[1]) * 1000,
+                cache_ms,
                 &mut self.presence,
                 p.device,
-            )
-        {
-            return Err(Error::Presence);
+            ) {
+                return Err(Error::Presence);
+            }
         }
         // A native Weierstrass digest is a scalar-width integer.
         // Normalize in session input; it is no longer needed as wire data.

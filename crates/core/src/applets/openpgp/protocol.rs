@@ -317,6 +317,7 @@ impl OpenPgp {
         let b = &w.input[..self.used];
         let tag = u16::from_be_bytes([h.p1, h.p2]);
         match h.ins {
+            GET_DATA | PUT_DATA if !tag::available(tag) => Err(Sw::REFERENCE_NOT_FOUND),
             VERIFY => {
                 // P2 selects a password grant (81 signature PW1, 82 other
                 // PW1, 83 admin PW3). P1=00 verifies/queries; FF logs out.

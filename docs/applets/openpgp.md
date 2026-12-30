@@ -45,10 +45,9 @@ promise: changing it requires checking the corresponding command implementation.
 | CA fingerprint | Fingerprint of a certification-authority key, distinct from a fingerprint of one of the card's own keys. |
 | PSO / MSE / SM | PERFORM SECURITY OPERATION / MANAGE SECURITY ENVIRONMENT / secure messaging. This profile implements PSO but advertises neither MSE nor SM. |
 
-`repository.rs` layout constants are byte offsets. Its expanded RAM state has
-fixed-capacity fields, while disk encoding omits unused capacity; the two layouts
-must not be interchanged. `*_END` denotes an exclusive bound, and `*_MAX` is a
-value's byte capacity excluding its length prefix.
+The state record shares its byte offsets with the RAM view in `repository.rs`.
+Only the prefix through `USED_END` is persisted. `*_END` is an exclusive bound,
+and `*_MAX` excludes the length byte.
 
 ## Protocol profile
 
@@ -82,8 +81,8 @@ bytes of longer digests. P-521 accepts up to 66 bytes and rejects longer input.
 Signatures are raw r||s; ECDH consumes the nested
 A6/7F49/86 object. OpenPGP X25519 imported scalars are big-endian integers, matching the native
 representation (unlike the PIV import convention). Public values and shared
-secrets use RFC 7748 little-endian wire order. `key_regressions` verifies the
-legacy literal public-key vector as well as independent shared-secret checks.
+secrets use RFC 7748 little-endian wire order. Host tests check both the encoded public key
+and the derived shared secret.
 
 PW1 defaults to `123456`, PW3 to `12345678`; both start with three tries. Reset
 code is initially unset. There is no KDF or enrollment procedure. PW1 grants
@@ -93,17 +92,23 @@ authorization. Default signing PIN policy consumes grant 81 for one signature.
 Retry limits are 1..15; PIN lengths are 6..64 (PW1) and 8..64 (PW3/reset code).
 Retries are charged durably before comparison and restored on a correct PIN.
 
-UIF policies 0/1/2, permanent-policy protection and the configured touch-cache
-interval are implemented. A fresh successful presence gesture is consumed so
-PASS cannot replay it. Cache/grants are cleared on real session reset or applet
-switch; reselecting the same AID retains grants. NFC presence is not implemented.
+Products with the `touch` feature advertise the button in `7F74` and support
+per-key UIF policies disabled, enabled and fixed (`00`, `01`, `02`) in
+`D6`–`D8`. USB uses the physical touch pad and the cache interval in `0102`.
+PASS cannot replay a consumed gesture. A session reset or applet switch clears
+the cache and grants. Reselecting the same AID retains grants.
 
-Data objects include AID, historical bytes, cardholder/login/URL/language/sex,
-capabilities, algorithm attributes/list, PIN status, key/CA fingerprints, key
-dates, key provenance, signature counter, certificates, UIF and cache time.
-Constructed GET DATA objects retain their outer BER tag. P1/P2, lengths,
-algorithm attributes and UIF indicator bytes are validated against this profile;
-legacy permissive parsing is not a compatibility requirement.
+Over NFC, CanoKey accepts a [tap during the first 15 seconds after power-on](../platform/nfc.md#openpgp-and-piv-tap-window)
+for enabled and fixed UIF. This transport-specific behavior differs from the
+button press described in OpenPGP Card 3.4.1 §4.4.3.6. It permits multiple
+operations per tap. The USB cache setting cannot extend the window.
+
+Products without a touch pad, including CanoKey Air, omit `7F74` and
+`D6`–`D8` from the application and discretionary templates. Direct GET DATA
+and PUT DATA for those objects and `0102` return `6A88`.
+
+Constructed GET DATA objects retain their outer BER tag. The applet validates
+P1/P2, lengths, algorithm attributes and UIF input indicators.
 
 The vendor retry command is `00 F2 00 00 03 <PW1-limit> <RC-limit> <PW3-limit>`.
 It requires a verified PW3 grant, accepts limits 1..15, resets PW1/PW3 to their
@@ -120,13 +125,11 @@ failures; both retain the existing APDU status `6900` (unable to process).
 
 Logical commands support ISO chaining. CCID/NFC also accept extended OpenPGP
 envelopes under the existing transport/session and command-size limits; short
-commands retain their 261-byte transport frame. Extended GET PUBLIC/GENERATE
-with a two-byte control reference is covered by the literal legacy frames and
-GET RESPONSE checks. This does not enlarge transport buffers. Request modes are:
+commands retain their 261-byte transport frame. The shared workspace handles
+three request types.
 
-- Small commands and irreducible RSA ciphertext: at most 544 bytes in the shared
-  session input (including protocol framing), rather than a separate worst-case
-  buffer in each applet.
+- Small commands and RSA ciphertext use up to 544 bytes of session input
+  including protocol framing.
 - Certificates: up to 1152 bytes, appended to a dedicated object transaction
   after PW3 authorization. Atomic rename publishes only the final complete
   object; abort/reset leaves the previous certificate authoritative. Reads use
@@ -137,24 +140,18 @@ GET RESPONSE checks. This does not enlarge transport buffers. Request modes are:
   buffer or unauthenticated generic flash RX scratch exists. Final validation
   and publication happen once, after the complete envelope is consumed.
 
-Workspace size is 2360 bytes including alignment: one 1288-byte `KeyMaterial`,
-544-byte crypto input and 528-byte semantic output plus small framing. RSA's
-native ABI view is checked with C static assertions; storage serializes only its
-explicit byte components, never native headers/padding. ECC uses the first 198
-material bytes and lends the unused tail to the native signing primitive. The
-same arithmetic serves the original entrypoint and the caller-workspace variant.
-CRT validation likewise accepts caller scratch. Neither change adds a per-applet
-or global worst-case crypto buffer. All material bytes are wiped on completion,
-abort and reset; pending response bytes survive until drained or closed.
+OpenPGP borrows the classic session workspace with 1288 bytes of key
+material, 544 bytes of input and 528 bytes of output. The native ABI includes
+a four-byte header that stays in RAM. ECC operations can use the tail of the
+key buffer as scratch. Completion, abort and reset wipe key material. Pending
+responses remain available until drained or closed.
 
 Large responses retain the computed public key/signature once; GET RESPONSE
 never repeats randomness, crypto or signature-counter updates. Metadata is a
 bounded BER result; certificate responses are storage-backed.
 
-Native crypto runs synchronously. A C CCID timer emits time extensions during
-long key generation. Timer callbacks perform link maintenance only, never enter
-Rust, change persistent applet state, or touch PKE. USB reset invalidates the
-transfer and main-loop cleanup subsequently revokes the Rust session.
+During synchronous native crypto, CCID time extensions keep the link alive.
+USB reset invalidates the transfer and main-loop cleanup revokes the session.
 
 ## Persistence and recovery
 
@@ -162,7 +159,7 @@ Records 4..13 map directly to hexadecimal filenames `04`..`0d`. State has
 four flags, 60 CA-fingerprint bytes and five fields at fixed offsets
 (439 bytes, format version 2). PUT DATA patches the affected field in place.
 PIN records have four header bytes plus the actual PIN.
-Certificates store only their contents. No previous-format decoder is included.
+Certificates store only their contents.
 The key record is a version-2 discriminator byte, explicit private components,
 then a fixed 31-byte version/algorithm/origin/UIF/fingerprint/date/counter footer.
 RSA imports accept a 1- to 4-byte big-endian public exponent and require all
@@ -177,69 +174,54 @@ decryption in `openpgp-normal`.
 ECC stores only its private scalar. A new signing key and its zero
 counter publish in one transaction. Successful signing persists its increment
 before exposing the response; delivery failure does not roll the counter back.
-The 24-bit counter saturates rather than wrapping to zero. Once saturated,
-signing validates the durable metadata but skips the unchanged counter write.
+At the 24-bit maximum, signing validates the durable metadata and skips
+the unchanged counter write.
 PIN verification patches only the retry byte, retaining the durable decrement
 before comparison and the separate restore after success. Credential changes
 still replace the complete record atomically.
 Metadata patches leave the cold key prefix available for LittleFS block reuse.
-Key staging batches all borrowed components in one synchronous open/write/close;
-publication remains a separate atomic rename. Version-1 records are rejected;
-provision fresh storage when installing this layout.
-There is no automatic conversion or reset of existing version-1 records:
-installation rejects an old or malformed state record without writing storage,
-and key access rejects an old discriminator before loading private material.
-Fresh provisioning is an explicit destructive operation; preserve required
-credentials before replacing storage. Lifecycle regressions cover authentic
-packed version-1 records, invalid version-2 lengths/fields, unchanged storage on
-rejection, and rejection before private-key loading.
+Key staging batches all borrowed components in one synchronous open/write/close.
+Atomic rename publishes the new record. Installation validates the state
+before use. Key access checks the discriminator, footer and policy range
+before loading private material. A card without a touch pad accepts only
+disabled UIF. Invalid records return `6900` without automatic reprovisioning.
 
-Multi-record reset first marks the applet terminated and clears that marker last;
-an interrupted reset remains recoverable with ACTIVATE. Storage failures are
-fail-closed (`6900`), never a trigger to format or reinterpret old C records.
-`s` is separate from `t` used for atomic record updates.
+Multi-record reset marks the applet terminated first and clears that marker
+last. ACTIVATE can recover an interrupted reset.
 
 When the terminated marker is set, SELECT still succeeds so clients can
-reach ACTIVATE, matching the legacy applet. Ordinary commands return `6285`
-until ACTIVATE completes recovery; reselecting alone does not clear the marker.
-Unsupported PUT DATA object parameters return `6A86`, while unsupported GET
-DATA references return `6A88`. ACTIVATE on an already active applet returns
+reach ACTIVATE. Ordinary commands return `6285` until ACTIVATE completes
+recovery. Reselecting alone does not clear the marker.
+Other unsupported PUT DATA object parameters return `6A86`, while unsupported
+GET DATA references return `6A88`. ACTIVATE on an already active applet returns
 `6985` without changing records. Key generation, reading and import accept
 the optional `84 01 reference` CRT field; its value does not select a second
 key because each outer role has one key. ECDH bodies shorter than eight bytes
 return `6700`; malformed nested TLVs and point lengths return `6A80`. RSA
 decipher distinguishes wrong ciphertext length (`6700`) from a wrong padding
-indicator (`6A80`). Presence cancellation is reported as `6400`; this is the
-Rust profile's explicit mapping for the legacy touch-cancel path.
-
-## Validation scope
-
-`tests/integration/openpgp_normal.py` is shared by host and USB runners. It generates
-and imports all nine algorithms, uses every permitted role, checks results with
-Python cryptography, transfers multi-APDU RSA-4096 templates and 1 KiB
-certificates, and exercises ordinary PIN/configuration/reset flows. The host C
-primitive port uses OpenSSL independently of the device backend. CTest registers
-`openpgp-normal` alongside ADMIN/PASS, OATH and common-runtime tests.
-
-CIU runners: `tools/hil/rust_openpgp_smoke.py` and
-`tools/hil/rust_openpgp_persistence.py`. They require a dedicated device with
-default PINs, reset OpenPGP initially, and clear throwaway OpenPGP state on
-success. Failures retain test state for inspection; they do not erase legacy
-files or other applets. Persistence includes real reset and CIU power off/on.
-GnuPG card recognition is checked separately with an isolated host configuration.
-
-The September 2026 CIU DevKit run measured a 5072-byte stack high-water mark
-across normal OpenPGP operations with a 7680-byte reserved stack. Physical
-touch requires its own device run.
+indicator (`6A80`). Presence cancellation and expiry return `6400`.
 
 ### Lifecycle cache and uncertain writes
 
-The selected applet caches the durable terminated flag. Install and successful
-activation prime it; successful termination records the terminated value.
-Reset discards the cache. PUT DATA may replace the shared state record and
+The selected applet caches the durable terminated flag. Installation and reset
+clear the cache. Selection loads the flag. Successful activation and termination
+update it. PUT DATA may replace the shared state record and
 invalidates the flag before mutation, as do termination and activation.
 Any failed lifecycle write leaves the outcome unknown; the next command reloads
 the durable flag and fails closed if that read fails. TERMINATE clears PIN and
 touch grants before the write, including when persistence subsequently fails.
 The `lifecycle_cache_reloads_uncertain_commits_and_revokes_grants` unit test
 covers both applied and unapplied errors and counts backing reads.
+
+## Validation scope
+
+CTest `openpgp-normal` runs `tests/integration/openpgp_normal.py` with
+independent host verification of key generation, import and private operations.
+It also covers PINs, reset, multi-APDU RSA-4096 templates and 1 KiB certificates.
+The [NFC tests](../platform/nfc.md#validation) check the tap deadline,
+single-use PW1 grant and signature counter.
+
+The CIU runners `tools/hil/openpgp_smoke.py` and
+`tools/hil/openpgp_persistence.py` require a dedicated device with default
+PINs. They reset OpenPGP and clear throwaway credentials on success.
+The persistence runner cycles CIU power. Physical touch needs a separate run.

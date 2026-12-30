@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Fixed state fields and cold key material followed by hot metadata.
-use super::domain::Error;
-use super::domain::key_role;
-use super::wire::tag;
-use super::{domain::Algorithm, pin};
+use super::{
+    domain::{Algorithm, Error, key_role, touch_policy},
+    pin,
+    wire::tag,
+};
 use crate::mechanisms::key_storage;
 use crate::{
     Platform,
@@ -125,7 +126,7 @@ pub fn meta(
         key_storage::read_footer(p.storage, KEYS[role], n, FORMAT_VERSION, &mut b, |b, n| {
             if b[key_meta::VERSION] != FORMAT_VERSION
                 || b[key_meta::ORIGIN] > key_meta::ORIGIN_IMPORTED
-                || b[key_meta::TOUCH_POLICY] > 2
+                || b[key_meta::TOUCH_POLICY] > touch_policy::MAX
             {
                 return false;
             }
@@ -244,6 +245,17 @@ pub fn install(p: &mut Platform<'_, impl crate::platform_api::Backends>) -> Resu
         |_, p| reset(p),
         io,
     )
+}
+
+pub fn policy_byte(
+    p: &mut Platform<'_, impl crate::platform_api::Backends>,
+    offset: usize,
+) -> Result<u8, Error> {
+    let mut policy = [0];
+    p.storage
+        .read_at(Record::PgpState, offset as u32, &mut policy)
+        .map_err(io)?;
+    Ok(policy[0])
 }
 
 pub fn terminated(p: &mut Platform<'_, impl crate::platform_api::Backends>) -> Result<bool, Error> {

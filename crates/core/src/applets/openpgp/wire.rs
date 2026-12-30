@@ -59,6 +59,13 @@ pub(super) mod tag {
     pub const TOUCH_CACHE: u16 = 0x0102;
     pub const ALGORITHM_INFORMATION: u16 = 0x00fa;
     pub const CERTIFICATE: u16 = 0x7f21;
+
+    // OpenPGP Card 3.4.1 sections 4.1.3.2 and 4.4.3.6. Apply the same
+    // hardware capability to direct access and constructed responses.
+    pub fn available(tag: u16) -> bool {
+        cfg!(feature = "touch")
+            || !matches!(tag, GENERAL_FEATURES | UIF_SIG..=UIF_AUT | TOUCH_CACHE)
+    }
 }
 // Key control references and password references are separate protocol fields.
 // PW1 is the user PIN: 81 authorizes signing, 82 authorizes other operations.

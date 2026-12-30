@@ -120,24 +120,38 @@ arms FIFO service, including on later boots after EEPROM has been updated.
 
 ## NDEF and contactless applet policy
 
-NDEF uses the existing applet-state union and response cursor. Complete UPDATE
-BINARY frames commit through storage; truncated frames do not publish data. The
-1024-byte file is streamed. Records `0x6D`/`0x6E` use the ordinary `6d`/`6e`
-filenames; NDEF contents from the C firmware's `E103`/`NDEF` files are not
-carried over. ADMIN `07` resets NDEF and `08` sets read-only mode (P1=0/1); both
-require ADMIN authentication. Read-only failure reloads persisted permissions.
-NDEF read/write commands enforce the CC access bytes.
+NDEF streams its 1024-byte file. Only complete UPDATE BINARY frames publish
+data. Records `0x6D` and `0x6E` use filenames `6d` and `6e`. ADMIN `07` resets
+NDEF and `08` sets read-only mode (P1=0/1). Both require ADMIN authentication.
+Read-only failure reloads persisted permissions. NDEF reads and writes enforce
+the CC access bytes.
 
 The NFC firmware skips the touch sensor. CTAP2 credential commands
 share the [NFC power-on UP grant](../applets/ctap.md#nfc-credential-user-presence).
-Other ordinary presence waits check transport liveness. On products with a touch pad,
-ADMIN factory reset returns `0x6985` in NFC mode and its five-touch gesture
-requires the contact interface. Products without touch consume the same
-NFC power-on grant for factory reset instead; see
-[ADMIN product capabilities](../applets/admin-pass.md#product-capabilities).
+Products with a touch pad require five touches over USB for ADMIN factory
+reset and return `0x6985` over NFC. Products without touch consume the same
+NFC power-on grant for [factory reset](../applets/admin-pass.md#product-capabilities).
 
-Validation entrypoints:
+### OpenPGP and PIV tap window
 
+The card treats NFC power-on as a tap. Each required OpenPGP or PIV touch
+checks that the request is live and that saturating boot uptime is below
+15,000 ms. Cancellation or expiry produces `0x6400` in the applet. Several
+operations may use one tap, including both phases of PIV management
+authentication. PIN and management authorization rules still apply.
+These checks neither consume nor require the CTAP/ADMIN grant.
+
+USB gesture caches are ignored and left unchanged. Commands, applet switches,
+session resets and RF link reactivation cannot restart the window. After it
+closes, remove the card until it loses power and present it again. A reader
+that cycles the RF supply can also start a new window without physical
+movement. A tap therefore cannot prove separate consent for each operation.
+
+## Validation
+
+- Core CTest `nfc-touch` runs signing commands through the NFC transport, including
+  expiry between PIV management authentication phases, link reactivation,
+  simulated power cycling and clock wrap.
 - `python3 tests/host/run_fixtures.py --fixture nfc` from the CIU checkout exercises the raw bus adapter.
 - FFI host tests `--lib nfc`: fragmentation, retransmission, FIDO aggregation,
   WTX and reset with mocked Core and registers.

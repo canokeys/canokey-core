@@ -144,12 +144,14 @@ fn rejected(store: &mut Store, status: Sw) {
 }
 
 #[test]
-fn old_layout_discriminator_is_rejected_before_material_reads() {
-    let mut store = Store::key(alg::RSA4096);
-    // Even a valid-looking footer cannot make a version-1 record acceptable.
-    store.bytes[0] = 1;
-    rejected(&mut store, Sw::UNABLE_TO_PROCESS);
-    assert_eq!(store.material_reads, 0);
+fn invalid_discriminator_or_touch_policy_prevents_material_reads() {
+    let footer = 1 + repo::material(alg::RSA4096);
+    for offset in [0, footer + repo::TOUCH_POLICY - repo::META_VERSION] {
+        let mut store = Store::key(alg::RSA4096);
+        store.bytes[offset] = 0xff;
+        rejected(&mut store, Sw::UNABLE_TO_PROCESS);
+        assert_eq!(store.material_reads, 0);
+    }
 }
 
 #[test]

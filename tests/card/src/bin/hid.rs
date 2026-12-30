@@ -234,7 +234,7 @@ fn mailbox(cid: u32) {
     reset();
 }
 fn main() {
-    transport::device_hooks(|| ck_platform_now(), progress);
+    transport::device_hooks(|| u64::from(ck_platform_now()), progress);
     assert_eq!(unsafe { engine::install::<Fake>() }, 0);
     reset();
     let nonce = [1, 2, 3, 4, 5, 6, 7, 8];

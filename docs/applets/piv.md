@@ -1,12 +1,9 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
-# Independent Rust PIV
+# PIV
 
-The `piv` feature implements the commands and algorithms in the C PIV applet
-(`applets/piv/piv.c`, `piv-attestation.c`, and `include/piv.h`). Rust owns command
-parsing, authorization, object/key storage, policy, and certificate encoding.
-`crates/crypto-backend/c/key_crypto.c` and `piv_crypto.c` expose cryptographic
-primitives only; the independent firmware does not link C applets or their
-dispatcher.
+The `piv` feature enables command parsing, authorization, object and key
+storage, policy and certificate encoding in `crates/core/src/applets/piv/`.
+The native adapters in `crates/crypto-backend/c/` provide cryptographic primitives.
 
 ## Command coverage
 
@@ -34,8 +31,12 @@ dispatcher.
 Ordinary asymmetric slots are 9A/9C/9D/9E and 82..95; F9 accepts P-384 and
 remains signing-only. PIN policies are never/once/always (1/2/3); defaults are
 always for 9C, never for 9E/F9, once elsewhere. Touch policies are never/always/
-cached (1/2/3), with the C 15-second cache. A request owns its gesture so PASS
-cannot reuse a touch consumed by PIV.
+cached (1/2/3). USB caches a physical touch for 15 seconds under the cached
+policy. A request owns its gesture so PASS cannot reuse a touch consumed by PIV.
+On all NFC products, including Air, both always and cached require a live
+request within the [15-second power-on window](../platform/nfc.md#openpgp-and-piv-tap-window).
+The same deadline applies to each phase of touch-protected management
+authentication. The never policy has no tap deadline.
 
 RSA IMPORT rejects zero-length or oversized integer components with `6A80`,
 matching the native parser. Truncated AA/AB policy fields in IMPORT or GENERATE
@@ -197,15 +198,14 @@ policy and name length. Unnamed ECC and 32-byte seed records therefore fit the
 republishes the existing key with the new footer through staging; interruption
 keeps the old key and name. RSA material is exponent4 plus five active-width
 components (644/964/1284 bytes); ECC and PQ records store only their scalar or
-seed. Version-1 records and version-2 footers with a fixed 78-byte name field
-are rejected. Provision fresh storage.
+seed.
 Key staging batches borrowed pieces in one synchronous open/write/close;
 PQ generation still publishes only after the final public response chunk.
-Object capacities match C: certificates 6568 bytes, other large objects 3040,
-admin data 128. Empty `53 00` certificate writes delete the object. PUT and key
-replacement use staging plus atomic rename; interrupted writes keep the previous
-committed record. Provisioning uses a completion marker and can resume an
-interrupted explicit reset. Initial provisioning preserves the initialized
+Object limits are 6568 bytes per certificate, 3040 per other large object
+and 128 for admin data. Empty `53 00` certificate writes delete the object.
+PUT and key replacement use staging and atomic rename. Interrupted writes
+keep the previous committed record. Provisioning uses a completion marker
+to resume an interrupted explicit reset. Initial provisioning preserves the initialized
 PIN/PUK record; a missing marker with established key/object storage fails closed.
 PIV-only reset (`FB` or ADMIN `04`) preserves F9 and the stored algorithm
 mapping, including when interrupted. A missing or invalid mapping on an
@@ -237,11 +237,8 @@ preemption. Explicit non-inlining keeps attestation and classic dispatch frames
 out of PQ call paths. Scalar-backed plan storage allows in-place initialization
 on Thumb-1 without multi-kilobyte aggregate copies.
 
-Intentional improvements over C are atomic object replacement and deriving the
-PIN-default metadata flag from the actual credential (including PUK reset).
-Malformed duplicate GA tags and invalid DER are rejected; exact error precedence
-for every malformed legacy input is not an interoperability guarantee. Rust
-storage is not a migration/import of legacy C credential files.
+The PIN-default flag reflects the stored credential, including after a PUK
+reset. The parser rejects duplicate GA tags and invalid DER.
 
 ## Validation
 

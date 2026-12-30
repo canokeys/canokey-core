@@ -265,7 +265,10 @@ mod contactless_tests {
     impl crate::platform_api::Device for Contactless {
         fn serial(&mut self, _: &mut [u8; 4]) {}
         fn now(&mut self) -> u32 {
-            panic!("contactless presence must not poll time")
+            panic!("NFC admission must not use the wrapping interval clock")
+        }
+        fn uptime_ms(&mut self) -> u32 {
+            14_999
         }
         fn touched(&mut self) -> bool {
             panic!("no touch hardware in NFC mode")
@@ -282,6 +285,24 @@ mod contactless_tests {
         fn led(&mut self, _: bool) {
             panic!("no LED prompts in NFC mode")
         }
+    }
+    #[cfg(any(feature = "piv", feature = "openpgp"))]
+    #[test]
+    fn nfc_touch_checks_cancellation_without_using_the_cache_or_credential_grant() {
+        use crate::mechanisms::touch_cache::wait;
+        let mut request = Request::new();
+        let mut device = Contactless {
+            live: true,
+            up: true,
+        };
+        let mut last = None;
+        assert!(wait(&mut last, 15_000, &mut request, &mut device));
+        assert!(request.take_attempt() && last.is_none());
+        assert_eq!(request.wait_for_credential(&mut device), Ok(()));
+        assert!(wait(&mut last, 0, &mut request, &mut device));
+        device.live = false;
+        last = Some(14_998);
+        assert!(!wait(&mut last, 15_000, &mut request, &mut device));
     }
     #[test]
     fn contactless_presence_checks_transport_and_factory_reset_policy() {

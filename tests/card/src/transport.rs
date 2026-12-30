@@ -7,7 +7,7 @@ use std::cell::{Cell, RefCell};
 pub const SCRATCH_BYTES: usize = 48 * 64;
 thread_local! {
     static RECORDS: RefCell<Records> = RefCell::new(Records::new());
-    static NOW: Cell<fn() -> u32> = Cell::new(|| 0);
+    static NOW: Cell<fn() -> u64> = Cell::new(|| 0);
     static PROGRESS: Cell<fn() -> bool> = Cell::new(|| false);
     static TOUCH: Cell<fn() -> bool> = Cell::new(|| false);
     static PRESENCE: RefCell<canokey_platform_api::Wink> = const { RefCell::new(canokey_platform_api::Wink::new()) };
@@ -18,7 +18,7 @@ thread_local! {
 pub fn records<T>(run: impl FnOnce(&mut Records) -> T) -> T {
     RECORDS.with(|records| run(&mut records.borrow_mut()))
 }
-pub fn device_hooks(now: fn() -> u32, progress: fn() -> bool) {
+pub fn device_hooks(now: fn() -> u64, progress: fn() -> bool) {
     NOW.set(now);
     PROGRESS.set(progress);
 }
@@ -28,7 +28,7 @@ pub fn touch_hook(touched: fn() -> bool) {
 /// Advance the main-loop WINK indication outside Core.
 pub fn presence_sample() {
     if !Clock.contactless() {
-        PRESENCE.with(|poll| poll.borrow_mut().sample(NOW.with(|f| f.get()())));
+        PRESENCE.with(|poll| poll.borrow_mut().sample(Clock.now()));
     }
 }
 pub struct Clock;
@@ -37,7 +37,10 @@ impl Device for Clock {
         out.fill(0);
     }
     fn now(&mut self) -> u32 {
-        NOW.with(|f| f.get()())
+        NOW.with(|f| f.get()() as u32)
+    }
+    fn uptime_ms(&mut self) -> u32 {
+        NOW.with(|f| f.get()().try_into().unwrap_or(u32::MAX))
     }
     fn touched(&mut self) -> bool {
         PRESENCE.with(|poll| poll.borrow_mut().clear());

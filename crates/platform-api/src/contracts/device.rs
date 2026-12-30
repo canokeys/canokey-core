@@ -48,7 +48,7 @@ pub trait Device {
     fn now(&mut self) -> u32;
     /// Milliseconds since power-on, saturating at u32::MAX. Unlike now(),
     /// this must never wrap or restart on session or transport reset.
-    /// Platforms without a boot clock cannot admit time-limited reset.
+    /// Without a boot clock, CTAP reset and time-limited NFC taps fail closed.
     fn uptime_ms(&mut self) -> u32 {
         u32::MAX
     }

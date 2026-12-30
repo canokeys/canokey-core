@@ -138,7 +138,7 @@ impl OpenPgp {
             tag::HISTORICAL_BYTES => v.bytes(HISTORICAL_BYTES),
             // General Feature Management: tag 81, one-byte feature bitmap;
             // bit 0x20 advertises the button used for user-presence checks.
-            tag::GENERAL_FEATURES => v.bytes(&[0x81, 0x01, 0x20]),
+            tag::GENERAL_FEATURES => v.bytes(&[0x81, 0x01, touch_policy::BUTTON_INPUT]),
             tag::EXTENDED_CAPABILITIES => v.bytes(EXTENDED_CAPABILITIES),
             tag::CARDHOLDER | tag::APPLICATION | tag::DISCRETIONARY => {
                 let tags: &[u16] = match tag {
@@ -164,7 +164,7 @@ impl OpenPgp {
                         tag::UIF_AUT,
                     ],
                 };
-                for &t in tags {
+                for &t in tags.iter().filter(|&&t| tag::available(t)) {
                     let at = v.open(t)?;
                     self.emit(t, v, s, metadata, p)?;
                     v.close(at)?;
@@ -303,7 +303,7 @@ impl OpenPgp {
                 if m[key_meta::TOUCH_POLICY] == touch_policy::FIXED {
                     return Err(Sw::CONDITIONS_NOT_SATISFIED);
                 }
-                if b[0] > touch_policy::FIXED || b[1] != touch_policy::BUTTON_INPUT {
+                if b[0] > touch_policy::MAX || b[1] != touch_policy::BUTTON_INPUT {
                     return Err(Sw::WRONG_DATA);
                 }
                 m[key_meta::TOUCH_POLICY] = b[0];
