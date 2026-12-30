@@ -716,6 +716,30 @@ mod provisioning {
             assert!(self.selected && [1, 10].contains(&ms));
         }
     }
+    /// The CIU card bootloader programs this same image from C.
+    #[test]
+    fn programmed_eeprom_matches_the_shared_golden_image() {
+        const UID_BCC_BYTES: usize = 9;
+        let integers: Vec<u16> = include_str!("vectors/fm11nt_eeprom.inc")
+            .lines()
+            .filter(|line| !line.starts_with("//"))
+            .flat_map(|line| line.split(','))
+            .map(str::trim)
+            .filter(|field| !field.is_empty())
+            .map(|field| u16::from_str_radix(field.strip_prefix("0x").unwrap(), 16).unwrap())
+            .collect();
+        let mut expected = [0xff; 1024];
+        for pair in integers.chunks_exact(2) {
+            expected[usize::from(pair[0])] = u8::try_from(pair[1]).unwrap();
+        }
+        let mut chip = Eeprom::new();
+        chip.bytes[..UID_BCC_BYTES].copy_from_slice(&expected[..UID_BCC_BYTES]);
+        assert!(configure_for::<{ canokey_protocol::nfc::MAX_FRAME_BYTES }>(
+            &mut chip
+        ));
+        assert_eq!(chip.bytes, expected);
+        assert_eq!(chip.writes, 5);
+    }
     #[test]
     fn config_is_verified_idempotent_and_releases_chip_on_every_bus_error() {
         use canokey_protocol::nfc::MAX_FRAME_BYTES;
