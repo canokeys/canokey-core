@@ -1193,6 +1193,19 @@ def attestation(c):
         assert not c.cmd("attestation_certificate_without_key", 0xF9, 0x9A, status=0x6A88)
     c.import_key(2, issuer_key, 0xF9)
     c.cmd("restore_issuer_name", 0xF5, 1, 0xF9, b"F\0")
+    # F9 signs only certificates built by ATTEST. Signing a host-selected digest
+    # would forge attestations, so PIN authorization must not enable it either.
+    c.verify()
+    digest = hashlib.sha384(b"forged attestation").digest()
+    for challenge in (digest, digest[:20]):
+        c.ga(2, 0xF9, challenge, status=0x6A86)
+    peer = ec.generate_private_key(ec.SECP384R1()).public_key().public_bytes(
+        serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint
+    )
+    c.ga(2, 0xF9, peer, tag=0x85, status=0x6A86)
+    template = tlv(0x7C, tlv(0x82, b"") + tlv(0x81, digest))
+    c.raw("f9_chained_sign_first", 0x87, 0x14, 0xF9, template[:20], cla=0x10)
+    c.raw("f9_chained_sign_last", 0x87, 0x14, 0xF9, template[20:], le=256, status=0x6A86)
     serial = c.cmd("attestation_device_serial", 0xF8)
     assert len(serial) == 4
     pq_subjects = {

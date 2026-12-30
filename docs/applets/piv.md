@@ -15,7 +15,7 @@ The native adapters in `crates/crypto-backend/c/` provide cryptographic primitiv
 | RESET RETRY COUNTER | `2C 00 80`, eight-byte PUK and new PIN; does not grant PIN authorization. |
 | GET CHALLENGE / version / serial | `84`, `FD`, `F8`, zero P1/P2. Versions come from the same CMake release fields as C. |
 | GET / PUT DATA | `CB/DB 3F FF`, `5C <tag>`; PUT requires management authorization. PIN protects biometric and printed objects. |
-| GENERAL AUTHENTICATE | `87 <algorithm> <slot>`, `7C` template; key-specific PIN and touch policies. AES-192 external and mutual management authentication use slot 9B, P1=00/0A. |
+| GENERAL AUTHENTICATE | `87 <algorithm> <slot>`, `7C` template; ordinary slots only, key-specific PIN and touch policies. AES-192 external and mutual management authentication use slot 9B, P1=00/0A. |
 | GENERATE | `47 00 <slot>`, `AC {80 <algorithm>, [AA <PIN policy>], [AB <touch policy>]}`; management authorization. |
 | IMPORT | `FE <algorithm> <slot>`, incremental native PIV component TLVs and optional AA/AB policies; management authorization. |
 | Management-key rotation | `FF FF FF/FE`, `0A 9B 18 <24 bytes>`; management authorization, FE enables mandatory touch. |
@@ -28,9 +28,15 @@ The native adapters in `crates/crypto-backend/c/` provide cryptographic primitiv
 | Algorithm mapping | `EE 01/02 00` reads/writes the 16-byte configuration; writes require management authorization. |
 | Attestation | `F9 <slot> 00`, empty body; generated keys only, no authentication, P-384 F9 signer and provisioned F9 certificate required. |
 
-Ordinary asymmetric slots are 9A/9C/9D/9E and 82..95; F9 accepts P-384 and
-remains signing-only. PIN policies are never/once/always (1/2/3); defaults are
-always for 9C, never for 9E/F9, once elsewhere. Touch policies are never/always/
+Ordinary asymmetric slots are 9A/9C/9D/9E and 82..95. F9 accepts only P-384 and
+signs only the certificates that attestation builds. GENERAL AUTHENTICATE always
+rejects F9 with `6A86`, regardless of its policies or whether it holds a key,
+because signing a host-selected digest would let the host forge attestations.
+This intentionally differs from earlier firmware and the native applet, which
+allowed F9 signatures.
+
+PIN policies are never/once/always (1/2/3); defaults are always for 9C, never
+for 9E/F9, once elsewhere. Touch policies are never/always/
 cached (1/2/3). USB caches a physical touch for 15 seconds under the cached
 policy. A request owns its gesture so PASS cannot reuse a touch consumed by PIV.
 On all NFC products, including Air, both always and cached require a live

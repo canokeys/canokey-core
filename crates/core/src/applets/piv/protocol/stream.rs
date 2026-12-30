@@ -69,7 +69,7 @@ impl Piv {
                 self.stream_phase = StreamPhase::Identity;
                 self.sm2_id_used = 0;
                 self.sm2_id.fill(0);
-                let id = repo::slot(h.p2)?;
+                let id = repo::ordinary_slot(h.p2)?;
                 let mut m = [0; repo::META];
                 repo::read_meta(id, p, &mut m)?;
                 if m[repo::ORIGIN] == 0 {

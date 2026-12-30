@@ -202,7 +202,7 @@ impl Piv {
         if h.p2 == reference::MANAGEMENT {
             return self.management_auth(h, &fields, w.output.as_mut_slice(), p);
         }
-        let id = repo::slot(h.p2)?;
+        let id = repo::ordinary_slot(h.p2)?;
         let mut m = [0; repo::META];
         repo::read_meta(id, p, &mut m)?;
         if m[repo::ORIGIN] == 0 {
@@ -249,10 +249,10 @@ impl Piv {
                 (KeyOperation::EcSign, input)
             }
         } else if let Some(peer) = fields[ga_field::EXPONENTIATION] {
-            // F9 is signing-only; Ed25519/RSA do not implement this ECDH
-            // form. SM2 must use its identity-bound key-exchange protocol,
-            // never plain ECDH with the same static key.
-            if id == repo::ATTESTATION_KEY || repo::edwards(a) || a == alg::SM2 || repo::rsa(a) {
+            // Ed25519/RSA do not implement this ECDH form. SM2 must use its
+            // identity-bound key-exchange protocol, never plain ECDH with the
+            // same static key.
+            if repo::edwards(a) || a == alg::SM2 || repo::rsa(a) {
                 return Err(Sw::WRONG_DATA);
             }
             if repo::montgomery(a) {
