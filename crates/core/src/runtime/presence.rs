@@ -291,7 +291,7 @@ mod contactless_tests {
             up: true,
         };
         assert_eq!(request.wait_result(&mut device), Ok(()));
-        assert_eq!(request.wait_long(&mut device), Ok(()));
+        assert_eq!(request.wait_long(&mut device), Err(Error::UpRequired));
         assert_eq!(request.wait_for_credential(&mut device), Ok(()));
         assert_eq!(
             request.wait_for_credential(&mut device),

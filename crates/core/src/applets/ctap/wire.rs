@@ -45,10 +45,5 @@ pub(super) mod pin_protocol {
         }
     }
 }
-pub(super) mod config {
-    pub const TOGGLE_ALWAYS_UV: u8 = 0x02;
-    pub const SET_MIN_PIN: u8 = 0x03;
-    pub const VENDOR_LONG_RESET: u8 = 0x04;
-}
 pub(super) use canokey_ctap::management;
 pub(super) use canokey_ctap::response::auth_data;

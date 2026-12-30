@@ -65,30 +65,34 @@ impl Device for DeviceState {
 #[derive(Default)]
 struct Store {
     removed: bool,
-    long_reset: bool,
+    pin: Vec<u8>,
     fail: bool,
 }
 impl Storage for Store {
-    fn size(&mut self, _: Record) -> Result<u32, StorageError> {
-        Err(StorageError::Missing)
-    }
-    fn load(&mut self, _: Record, out: &mut [u8]) -> Result<usize, StorageError> {
-        if !self.long_reset {
-            return Err(StorageError::Missing);
+    fn size(&mut self, id: Record) -> Result<u32, StorageError> {
+        if id == Record::CtapPin && !self.pin.is_empty() {
+            Ok(self.pin.len() as u32)
+        } else {
+            Err(StorageError::Missing)
         }
-        out[..20].fill(0);
-        out[16] = 8;
-        out[18] = 4;
-        out[19] = 4;
-        Ok(20)
     }
-    fn replace(&mut self, _: Record, _: &[u8]) -> Result<(), StorageError> {
-        unreachable!()
+    fn load(&mut self, id: Record, out: &mut [u8]) -> Result<usize, StorageError> {
+        let len = self.size(id)? as usize;
+        out[..len].copy_from_slice(&self.pin);
+        Ok(len)
+    }
+    fn replace(&mut self, id: Record, data: &[u8]) -> Result<(), StorageError> {
+        assert_eq!(id, Record::CtapPin);
+        self.pin = data.to_vec();
+        Ok(())
     }
     fn remove(&mut self, id: Record) -> Result<(), StorageError> {
         assert!((77..181).contains(&id.id()));
         if self.fail {
             return Err(StorageError::Unavailable);
+        }
+        if id == Record::CtapPin {
+            self.pin.clear();
         }
         self.removed = true;
         Ok(())
@@ -112,53 +116,47 @@ fn run(core: &mut Core, request: &[u8], device: &mut DeviceState, storage: &mut 
     status[0]
 }
 #[test]
-fn selection_requires_fresh_touch_and_cleans_up_on_cancel_or_timeout() {
-    let mut core = Core::new();
-    let mut store = Store::default();
-    let mut device = DeviceState::new(&[true, false, true, false]);
-    assert_eq!(run(&mut core, &[0x0b], &mut device, &mut store), 0);
-    assert_eq!(device.step, 3); // releasing a predating touch alone cannot authorize
-    let mut device = DeviceState::new(&[]);
-    device.time = u64::from(u32::MAX) - 5000;
-    assert_eq!(run(&mut core, &[0x0b], &mut device, &mut store), 0x2f);
-    let mut device = DeviceState::new(&[]);
-    device.connected = false;
-    assert_eq!(run(&mut core, &[0x0b], &mut device, &mut store), 0x2d);
-    assert_eq!(run(&mut core, &[0x0b, 0], &mut device, &mut store), 3);
-    assert!(!store.removed);
-}
-#[test]
-fn selection_restores_configured_idle_led_on_success_timeout_and_cancel() {
-    const SELECTION: &[u8] = &[0x0b];
+fn selection_requires_fresh_touch_and_restores_idle_led() {
     for idle_led in [false, true] {
         for (touches, connected, expected) in [
-            (&[false, true, false][..], true, 0),
+            (&[true, false, true, false][..], true, 0x00),
             (&[][..], true, 0x2f),
             (&[][..], false, 0x2d),
         ] {
             let mut device = DeviceState::new(touches);
+            device.time = u64::from(u32::MAX) - 5_000;
             device.idle_led = idle_led;
             device.led = idle_led;
             device.connected = connected;
+            let mut store = Store::default();
             assert_eq!(
-                run(
-                    &mut Core::new(),
-                    SELECTION,
-                    &mut device,
-                    &mut Store::default()
-                ),
+                run(&mut Core::new(), &[0x0b], &mut device, &mut store),
                 expected
             );
+            if expected == 0 {
+                assert_eq!(device.step, 3); // The initial release cannot authorize.
+            }
+            assert!(!store.removed);
         }
     }
 }
+
+const NFC_ONLY: bool = cfg!(all(feature = "ctap-nfc", not(feature = "ctap-usb")));
+const RESET: &[u8] = &[0x07];
+
+fn reset_device() -> DeviceState {
+    let mut device = DeviceState::new(&[false, true, false]);
+    device.contactless = NFC_ONLY;
+    device
+}
+
 #[test]
 fn reset_is_power_on_gated_and_never_erases_before_presence() {
     let mut core = Core::new();
     let mut store = Store::default();
-    let mut device = DeviceState::new(&[false, true, false]);
+    let mut device = reset_device();
     device.time = 10_001;
-    assert_eq!(run(&mut core, &[7], &mut device, &mut store), 0x30);
+    assert_eq!(run(&mut core, RESET, &mut device, &mut store), 0x30);
     assert_eq!(device.step, 0);
     core.reset(
         &mut Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
@@ -168,66 +166,69 @@ fn reset_is_power_on_gated_and_never_erases_before_presence() {
             memory: &support::Backend::default(),
         },
     );
-    assert_eq!(run(&mut core, &[7], &mut device, &mut store), 0x30);
-    let mut device = DeviceState::new(&[]);
+    assert_eq!(run(&mut core, RESET, &mut device, &mut store), 0x30);
+    let mut device = reset_device();
     device.connected = false;
-    assert_eq!(run(&mut core, &[7], &mut device, &mut store), 0x2d);
+    assert_eq!(run(&mut core, RESET, &mut device, &mut store), 0x2d);
     assert!(!store.removed);
-    let mut device = DeviceState::new(&[false, true, false]);
+    let mut device = reset_device();
     store.fail = true;
-    assert_eq!(run(&mut core, &[7], &mut device, &mut store), 0x7f);
+    assert_eq!(run(&mut core, RESET, &mut device, &mut store), 0x7f);
     assert!(!store.removed);
     store.fail = false;
-    let mut device = DeviceState::new(&[false, true, false]);
-    assert_eq!(run(&mut core, &[7], &mut device, &mut store), 0);
+    let mut device = reset_device();
+    assert_eq!(run(&mut core, RESET, &mut device, &mut store), 0);
     assert!(store.removed);
-
-    // NFC authorizes presence through the live field, including long-reset mode.
-    for long_reset in [false, true] {
-        let mut store = Store {
-            long_reset,
-            ..Store::default()
-        };
-        let mut device = DeviceState::new(&[]);
-        device.contactless = true;
-        device.time = 10_001;
-        assert_eq!(run(&mut core, &[7], &mut device, &mut store), 0x30);
-        assert_eq!(device.step, 0);
-        assert!(!store.removed);
-        device.time = 0;
-        device.connected = false;
-        assert_eq!(run(&mut core, &[7], &mut device, &mut store), 0x2d);
-        assert!(!store.removed);
-        device.connected = true;
-        let before = device.step;
-        assert_eq!(run(&mut core, &[7], &mut device, &mut store), 0);
-        assert_eq!(device.step, before + 1);
-        assert!(store.removed);
-    }
 }
 
 #[test]
-fn long_reset_ignores_short_touch_and_requires_release_after_half_second() {
+fn reset_rejects_the_unadvertised_transport_before_presence() {
     let mut core = Core::new();
-    let mut store = Store {
-        long_reset: true,
-        ..Store::default()
-    };
-    let mut device = DeviceState::new(&[
-        false, true, false, true, true, true, true, true, true, false,
-    ]);
-    device.tick_step = 100;
-    assert_eq!(run(&mut core, &[7], &mut device, &mut store), 0);
-    assert_eq!(device.step, 9);
-    assert!(store.removed);
-    let mut store = Store {
-        long_reset: true,
-        ..Store::default()
-    };
+    let mut store = Store::default();
     let mut device = DeviceState::new(&[false, true, false]);
-    device.tick_step = 100;
-    assert_eq!(run(&mut core, &[7], &mut device, &mut store), 0x2f);
+    device.contactless = !NFC_ONLY;
+    assert_eq!(run(&mut core, RESET, &mut device, &mut store), 0x27);
+    assert_eq!(device.step, 0);
     assert!(!store.removed);
+}
+
+#[cfg(any(feature = "ctap-usb", not(feature = "ctap-nfc")))]
+#[test]
+fn long_reset_requires_five_seconds_and_release() {
+    const ENABLE_LONG_TOUCH: &[u8] = &[0x0d, 0xa1, 0x01, 0x04];
+    let mut core = Core::new();
+    let mut store = Store::default();
+    let mut device = reset_device();
+    assert_eq!(
+        run(&mut core, ENABLE_LONG_TOUCH, &mut device, &mut store),
+        0
+    );
+    device.contactless = true;
+    assert_eq!(run(&mut core, RESET, &mut device, &mut store), 0x27);
+    assert!(!store.removed);
+
+    // One tick between press and release. Two short presses cannot be combined.
+    for hold in [500, 4_999] {
+        let mut device = DeviceState::new(&[false, true, false, true, false]);
+        device.tick_step = hold;
+        assert_eq!(run(&mut core, RESET, &mut device, &mut store), 0x2f);
+        assert!(!store.removed);
+    }
+    // Holding through the timeout without releasing must not erase anything.
+    let mut device = DeviceState::new(&[false, true, true, true, true, true]);
+    device.tick_step = 5_000;
+    assert_eq!(run(&mut core, RESET, &mut device, &mut store), 0x2f);
+    assert!(!store.removed);
+    // The request is in the window. A pre-existing hold cannot authorize
+    // reset, and the new five-second hold can finish after the window closes.
+    let mut device = DeviceState::new(&[
+        true, true, true, true, true, false, true, true, true, true, true, false,
+    ]);
+    device.time = 10_000;
+    assert_eq!(run(&mut core, RESET, &mut device, &mut store), 0);
+    assert_eq!(device.step, 11);
+    assert!(store.removed);
+    assert!(store.pin.is_empty());
 }
 
 #[test]

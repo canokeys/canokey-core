@@ -277,14 +277,9 @@ fn policy_is_monotonic_atomic_and_can_disable_always_uv_without_pin() {
     );
     assert_eq!(store.record.len(), 20);
     assert_eq!(store.record[19], pin::ALWAYS_UV);
+    let raise_minimum = &[0x0d, 0xa2, 0x01, wire::SET_MIN_PIN, 0x02, 0xa1, 0x01, 9][..];
     assert_eq!(
-        run(
-            &mut session,
-            &[&[13, 0xa1, 1, 4]],
-            &mut store,
-            &mut crypto,
-            0
-        ),
+        run(&mut session, &[raise_minimum], &mut store, &mut crypto, 0),
         0x36
     );
     assert_eq!(
@@ -331,18 +326,39 @@ fn policy_is_monotonic_atomic_and_can_disable_always_uv_without_pin() {
     store.fail = true;
     session.pin.start_token(0x20, session.pin.token().issued());
     assert_eq!(
-        run(
-            &mut session,
-            &[&[13, 0xa1, 1, 4]],
-            &mut store,
-            &mut crypto,
-            0
-        ),
+        run(&mut session, &[raise_minimum], &mut store, &mut crypto, 0),
         0x7f
     );
     assert_eq!(store.record, saved);
     assert_eq!(session.pin.token().permissions(), 0);
 }
+#[test]
+fn long_touch_checks_support_and_authorization_before_skipping_a_rewrite() {
+    let mut session = Session::new();
+    let mut store = Backend::default();
+    let mut crypto = Backend::default();
+    let enable = &[0x0d, 0xa1, 0x01, 0x04][..];
+    let mut send =
+        |store: &mut Backend, command: &[u8]| run(&mut session, &[command], store, &mut crypto, 0);
+    if crate::config::CTAP_NFC_ONLY {
+        // An unsupported subcommand must be rejected before loading policy.
+        store.record = vec![0; pin::RP_HASHES];
+        store.read_fail = true;
+        assert_eq!(send(&mut store, enable), 0x02);
+        assert_eq!(store.writes, 0);
+        return;
+    }
+    assert_eq!(send(&mut store, enable), 0);
+    assert_eq!(send(&mut store, enable), 0);
+    assert_eq!(store.writes, 1);
+    assert_eq!(
+        send(&mut store, &[0x0d, 0xa1, 0x01, wire::TOGGLE_ALWAYS_UV]),
+        0
+    );
+    assert_eq!(send(&mut store, enable), 0x36);
+    assert_eq!(store.writes, 2);
+}
+
 #[test]
 fn rejected_auth_never_writes_or_refreshes_and_success_refreshes_idle_only() {
     let mut message = vec![0xff; 32];

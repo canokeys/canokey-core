@@ -58,13 +58,10 @@ mod tests {
         let mut e = canokey_protocol::cbor::Encoder::new(output);
         let result = (|| {
             let versions = ["FIDO_2_0", "FIDO_2_1", "FIDO_2_3"];
-            e.map(if flags & pin::FORCE_CHANGE != 0 {
-                22
-            } else {
-                21
-            })
-            .u8(1)
-            .array(versions.len() as u64);
+            let nfc = cfg!(feature = "ctap-nfc");
+            let usb = cfg!(feature = "ctap-usb") || !nfc;
+            let fields = 20 + u64::from(usb) + u64::from(flags & pin::FORCE_CHANGE != 0);
+            e.map(fields).u8(0x01).array(versions.len() as u64);
             for version in versions {
                 e.str(version);
             }
@@ -91,18 +88,13 @@ mod tests {
             e.u8(6).array(2).u8(1).u8(2);
             e.u8(7).u8(credential_request::MAX_LIST as u8);
             e.u8(8).u8(credential::ID_BYTES as u8);
-            let transports = |e: &mut Encoder<&mut [u8]>| {
-                let nfc = cfg!(feature = "ctap-nfc");
-                let usb = cfg!(feature = "ctap-usb") || !nfc;
-                e.array(u64::from(nfc) + u64::from(usb));
-                if nfc {
-                    e.str("nfc");
-                }
-                if usb {
-                    e.str("usb");
-                }
-            };
-            transports(e.u8(0x09));
+            e.u8(0x09).array(u64::from(nfc) + u64::from(usb));
+            if nfc {
+                e.str("nfc");
+            }
+            if usb {
+                e.str("usb");
+            }
             let algorithms = [-7, -8, -35, -53, -49, -48, -50, sm2_algorithm, -9, -51, -19];
             e.u8(10).array(algorithms.len() as u64);
             for algorithm in algorithms {
@@ -122,10 +114,15 @@ mod tests {
             e.u8(16).u8(4);
             e.u8(20).u8(Record::CTAP_CREDENTIALS - used);
             e.u8(22).array(1).str("packed");
-            e.u8(24).bool(flags & pin::LONG_RESET != 0);
-            transports(e.u8(0x1a));
-            e.u8(29).u8(63);
-            e.u8(31).array(3).u8(2).u8(3).u8(4);
+            if usb {
+                e.u8(0x18).bool(flags & pin::LONG_RESET != 0);
+            }
+            e.u8(0x1a).array(1).str(if usb { "usb" } else { "nfc" });
+            e.u8(0x1d).u8(63);
+            e.u8(0x1f).array(2 + u64::from(usb)).u8(0x02).u8(0x03);
+            if usb {
+                e.u8(0x04);
+            }
             e.finish()
         })();
         result?;

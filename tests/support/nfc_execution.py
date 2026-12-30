@@ -105,7 +105,10 @@ def case(wire, stimulus):
         else:
             raise AssertionError('GetInfo response did not terminate')
         info = cbor.decode(bytes(payload))
-        assert info[5] == 1296 and info[0x09] == info[0x1A] == ['nfc', 'usb'], info
+        assert info[5] == 1296 and info[0x09] == ['nfc', 'usb'], info
+        assert info[0x1A] == ['usb'] and info[0x18] is False and 0x04 in info[0x1F], info
+        # Dual-interface Reset is disabled over NFC even before long touch is enabled.
+        assert wire.transmit(bytes.fromhex('80100000010700')) == (b'\x27', 0x90, 0)
         assert info[4]['rk'] is True and info[4]['clientPin'] is False, info[4]
         result['continuation_bytes'] = len(payload)
         # A fresh command also proves the same selected FIDO context survives.

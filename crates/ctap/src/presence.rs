@@ -3,10 +3,15 @@
 //! No request payload, storage capability or callback into an application is held.
 use crate::platform_api::Presence;
 
-const LONG_TOUCH_MS: u32 = 500;
+// CTAP 2.3 §7.7.3 requires a continuous touch of at least five seconds.
+const LONG_TOUCH_MS: u32 = 5_000;
 pub const TIMEOUT_MS: u32 = 30_000;
 fn wait(device: &mut (impl Presence + ?Sized), minimum_ms: u32) -> Result<(), Error> {
     if device.contactless() {
+        // A live NFC field cannot establish a timed hold.
+        if minimum_ms != 0 {
+            return Err(Error::UpRequired);
+        }
         return if device.progress() {
             Ok(())
         } else {

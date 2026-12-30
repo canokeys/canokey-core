@@ -97,22 +97,18 @@ impl Parser {
         if !self.fields.subcommand_seen {
             return Err(Status::MissingParameter);
         }
-        if self.fields.command == super::CONFIG
-            && !matches!(
-                p.subcommand,
-                super::wire::config::TOGGLE_ALWAYS_UV..=super::wire::config::VENDOR_LONG_RESET
-            )
-        {
-            return Err(Status::InvalidParameter);
-        }
-        // authenticatorConfig checks auth length here only for a supplied
-        // protocol; protocol 0 is left to config.rs to report MissingParameter.
-        if self.fields.command == super::CONFIG
-            && p.auth_len != 0
-            && p.protocol != 0
-            && p.auth_len != super::wire::pin_protocol::auth_bytes(p.protocol)
-        {
-            return Err(Status::InvalidParameter);
+        if self.fields.command == super::CONFIG {
+            // CTAP 2.3 §6.11 checks support before PIN authorization.
+            if !crate::config::authenticator_config::SUPPORTED.contains(&p.subcommand) {
+                return Err(Status::InvalidParameter);
+            }
+            // A missing protocol is reported by configure when authorization is required.
+            if p.auth_len != 0
+                && p.protocol != 0
+                && p.auth_len != super::wire::pin_protocol::auth_bytes(p.protocol)
+            {
+                return Err(Status::InvalidParameter);
+            }
         }
         // Keep the parameter map at its received offset. The reserved prefix
         // plus the now-dead envelope header provide room for authentication.

@@ -1,189 +1,92 @@
 // SPDX-License-Identifier: Apache-2.0
-// These traces link only the shared crate/platform API, not either product runtime.
-use canokey_ctap::presence::{DebouncedRequest, Error, Request, Sample};
-use canokey_platform_api::Device;
-mod before_core {
-    include!("fixtures/presence_core_52ee1ba6.rs");
-}
-mod before_vlei {
-    include!("fixtures/presence_vlei_44b5257.rs");
-}
+use canokey_ctap::{
+    platform_api::Presence,
+    presence::{DebouncedRequest, Error, Request, Sample},
+};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Call {
-    Now(u32),
-    Touch(bool),
-    Progress(bool),
-    Led(bool),
-    Idle,
-    Contactless(bool),
-    TakeNfcUp,
-}
-#[derive(Clone)]
-struct Trace {
+struct Prompt {
     now: u32,
     step: u32,
-    touch_bits: u8,
-    samples: usize,
-    progress: usize,
-    cancel_at: usize,
-    nfc: bool,
-    nfc_up: bool,
-    calls: Vec<Call>,
+    cancel_on_release: bool,
+    idle: bool,
 }
-impl Device for Trace {
-    fn serial(&mut self, _: &mut [u8; 4]) {
-        panic!("presence must not read identity")
-    }
+impl Presence for Prompt {
     fn now(&mut self) -> u32 {
-        self.calls.push(Call::Now(self.now));
         self.now
     }
     fn touched(&mut self) -> bool {
-        let touched = self.touch_bits & (1 << (self.samples.min(7))) != 0;
-        self.samples += 1;
-        self.calls.push(Call::Touch(touched));
-        touched
-    }
-    fn progress(&mut self) -> bool {
-        let live = self.progress != self.cancel_at;
-        self.progress += 1;
-        self.now = self.now.wrapping_add(self.step);
-        self.calls.push(Call::Progress(live));
-        live
+        (1..=5).contains(&self.step)
     }
     fn contactless(&mut self) -> bool {
-        self.calls.push(Call::Contactless(self.nfc));
-        self.nfc
+        false
     }
-    fn take_nfc_up(&mut self) -> bool {
-        self.calls.push(Call::TakeNfcUp);
-        core::mem::take(&mut self.nfc_up)
+    fn progress(&mut self) -> bool {
+        self.step += 1;
+        self.now = self.now.wrapping_add(1_000);
+        !self.cancel_on_release || self.step != 6
     }
-    fn led(&mut self, value: bool) {
-        self.calls.push(Call::Led(value));
+    fn led(&mut self, _: bool) {
+        self.idle = false;
     }
     fn led_idle(&mut self) {
-        self.calls.push(Call::Idle);
+        self.idle = true;
     }
 }
 
 #[test]
-fn blocking_wait_preserves_all_device_calls_cancellation_and_wraparound() {
-    let mut cases = 0;
-    for nfc in [false, true] {
-        for started in [0, u32::MAX - 100] {
-            for step in [100, 500, 30_000] {
-                for touch_bits in 0x00..=0xff {
-                    for cancel_at in [0, 1, 3, usize::MAX] {
-                        for long in [false, true] {
-                            let mut before = Trace {
-                                now: started,
-                                step,
-                                touch_bits,
-                                samples: 0,
-                                progress: 0,
-                                cancel_at,
-                                nfc,
-                                nfc_up: nfc,
-                                calls: Vec::new(),
-                            };
-                            let mut after = before.clone();
-                            let expected =
-                                before_core::wait(&mut before, if long { 500 } else { 0 }).map_err(
-                                    |error| match error {
-                                        before_core::Error::Cancelled => Error::Cancelled,
-                                        before_core::Error::Timeout => Error::Timeout,
-                                    },
-                                );
-                            let mut request = Request::new();
-                            let actual = if long {
-                                request.wait_long(&mut after)
-                            } else {
-                                request.wait_result(&mut after)
-                            };
-                            assert_eq!(actual, expected);
-                            assert_eq!(after.calls, before.calls);
-                            assert!(request.take_attempt());
-                            assert!(!request.take_attempt());
-                            cases += 1;
-                        }
-                    }
-                }
-            }
-        }
+fn cancellation_wins_over_a_qualifying_release_across_clock_wrap() {
+    for (cancel_on_release, expected) in [(false, Ok(())), (true, Err(Error::Cancelled))] {
+        let mut device = Prompt {
+            now: u32::MAX - 2_000,
+            step: 0,
+            cancel_on_release,
+            idle: true,
+        };
+        let mut request = Request::new();
+        assert_eq!(request.wait_long(&mut device), expected);
+        assert_eq!(device.step, 6);
+        assert!(device.idle);
+        assert!(request.take_attempt());
+        assert!(!request.take_attempt());
     }
-    assert_eq!(cases, 24576);
 }
 
 #[test]
-fn debounced_gesture_matches_fixed_product_reference_at_all_boundaries() {
-    let mut samples = 0;
-    // Enumerate every eight-sample gesture with boundary, bounce, timeout and
-    // wrapping clocks. Also sample terminal states after the sequence ends.
-    for started in [0, u32::MAX - 20] {
-        for hold_ms in [0, 29, 30, 31, 500, before_vlei::RESET_HOLD_MS, u32::MAX] {
-            for step in [0, 1, 29, 30, 31, 500, 4999, 5000, 29999, 30000] {
-                for touch_bits in 0x00u8..=0xff {
-                    let mut before = before_vlei::Request::new(started, hold_ms);
-                    let mut after = DebouncedRequest::new(started, hold_ms);
-                    for index in 0..10 {
-                        let now = started.wrapping_add(step * index);
-                        let touched = touch_bits & (1 << index.min(7)) != 0;
-                        let expected = match before.sample(now, touched) {
-                            before_vlei::Result::Waiting => Sample::Waiting,
-                            before_vlei::Result::Accepted => Sample::Accepted,
-                            before_vlei::Result::TimedOut => Sample::TimedOut,
-                        };
-                        assert_eq!(after.sample(now, touched), expected);
-                        samples += 1;
-                    }
-                }
-            }
-        }
+fn debounced_press_requires_stable_release_and_an_uninterrupted_hold() {
+    use Sample::*;
+    let start = u32::MAX - 100;
+    let mut request = DebouncedRequest::new(start, 5_000);
+    for (elapsed, touched, expected) in [
+        (0, true, Waiting),
+        (10, false, Waiting),
+        (39, true, Waiting), // Release bounced before 30 ms.
+        (5_040, true, Waiting),
+        (5_041, false, Waiting),
+        (5_071, false, Waiting),
+        (5_072, true, Waiting),
+        (10_071, false, Waiting), // One millisecond short, restart the hold.
+        (10_072, true, Waiting),
+        (15_071, true, Waiting),
+        (15_072, true, Accepted),
+        (30_000, false, Accepted),
+    ] {
+        assert_eq!(
+            request.sample(start.wrapping_add(elapsed), touched),
+            expected
+        );
     }
-    assert_eq!(samples, 358400);
 }
 
 #[test]
-fn capability_only_device_needs_no_product_or_backing() {
-    struct Disconnected;
-    impl canokey_ctap::platform_api::Presence for Disconnected {
-        fn now(&mut self) -> u32 {
-            panic!("contactless path must not read time")
-        }
-        fn touched(&mut self) -> bool {
-            panic!("contactless path must not read touch")
-        }
-        fn contactless(&mut self) -> bool {
-            true
-        }
-        fn progress(&mut self) -> bool {
-            false
-        }
-        fn led(&mut self, _: bool) {
-            panic!("contactless path must not prompt")
-        }
-        fn led_idle(&mut self) {
-            panic!("contactless path has no LED lease")
-        }
+fn debounce_is_a_minimum_and_timeout_takes_priority() {
+    use Sample::*;
+    for (press, expected) in [(31, Accepted), (29_970, TimedOut)] {
+        let mut request = DebouncedRequest::new(0, 0);
+        assert_eq!(request.sample(0, false), Waiting);
+        assert_eq!(request.sample(30, false), Waiting);
+        assert_eq!(request.sample(press, true), Waiting);
+        assert_eq!(request.sample(press + 29, true), Waiting);
+        assert_eq!(request.sample(press + 30, true), expected);
+        assert_eq!(request.sample(press + 31, false), expected);
     }
-    let mut request = Request::new();
-    assert_eq!(
-        request.wait_result(&mut Disconnected),
-        Err(Error::Cancelled)
-    );
-    assert!(request.take_attempt());
-    assert_eq!(
-        core::mem::size_of::<Request>(),
-        core::mem::size_of::<bool>()
-    );
-    assert_eq!(
-        core::mem::size_of::<DebouncedRequest>(),
-        core::mem::size_of::<before_vlei::Request>()
-    );
-    assert_eq!(
-        core::mem::align_of::<DebouncedRequest>(),
-        core::mem::align_of::<before_vlei::Request>()
-    );
 }

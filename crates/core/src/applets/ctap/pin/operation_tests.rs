@@ -1339,6 +1339,7 @@ fn reset_window_stays_closed_after_tick_wrap_and_session_reset() {
     let mut crypto = Backend::default();
     let memory = Backend::default();
     let mut device = Backend {
+        contactless: crate::config::CTAP_NFC_ONLY,
         cancel: true,
         ..Backend::default()
     };

@@ -289,8 +289,17 @@ impl Session {
                 Ok(0)
             }
             Ok(Command::NextAssertion) => self.credential(None, workspace, p),
-            Ok(Command::Reset) => self.reset_data(&mut classic, p),
-            Ok(Command::Selection) => self.selection(&mut classic, p),
+            Ok(cmd @ (Command::Reset | Command::Selection)) => {
+                let result = if matches!(cmd, Command::Reset) {
+                    self.reset_data(p)
+                } else {
+                    self.wait_presence(p, false)
+                };
+                result.map(|()| {
+                    classic.output[0] = 0x00;
+                    1
+                })
+            }
             Ok(Command::GetInfo) => self.info(workspace, p),
             Ok(Command::GetPinRetries) => self.retries(&mut classic, p),
             Ok(Command::Credential(params)) => {
@@ -326,18 +335,22 @@ impl Session {
     }
     fn reset_data(
         &mut self,
-        w: &mut crate::runtime::workspace::Workspace,
         p: &mut crate::platform_api::Platform<'_, impl crate::platform_api::Backends>,
-    ) -> Result<usize, Status> {
-        // CTAP 2.3 §6.6 measures request admission from power-on.
+    ) -> Result<(), Status> {
+        // CTAP 2.3 §6.6. Products with USB never accept Reset over NFC,
+        // even when longTouchForReset is disabled.
+        if p.device.contactless() != crate::config::CTAP_NFC_ONLY {
+            return Err(Status::OperationDenied);
+        }
+        // The power-on window applies to admission, not gesture completion.
         const RESET_WINDOW_MS: u32 = 10_000;
         if p.device.uptime_ms() > RESET_WINDOW_MS {
             return Err(Status::NotAllowed);
         }
-        let long = pin::policy(p)?.flags & pin::LONG_RESET != 0;
-        self.wait_presence(w, p, long)?;
-        self.reset_persistent(p)?;
-        Ok(1)
+        let policy = pin::policy(p)?;
+        let long = !crate::config::CTAP_NFC_ONLY && policy.flags & pin::LONG_RESET != 0;
+        self.wait_presence(p, long)?;
+        self.reset_persistent(p)
     }
     fn reset_persistent(
         &mut self,
@@ -363,19 +376,11 @@ impl Session {
         self.pin_attempts.reset();
         Ok(())
     }
-    fn selection(
-        &mut self,
-        w: &mut crate::runtime::workspace::Workspace,
-        p: &mut crate::platform_api::Platform<'_, impl crate::platform_api::Backends>,
-    ) -> Result<usize, Status> {
-        self.wait_presence(w, p, false)
-    }
     fn wait_presence(
         &mut self,
-        w: &mut crate::runtime::workspace::Workspace,
         p: &mut crate::platform_api::Platform<'_, impl crate::platform_api::Backends>,
         long: bool,
-    ) -> Result<usize, Status> {
+    ) -> Result<(), Status> {
         p.device.keepalive(true);
         let result = if long {
             self.presence.wait_long(p.device)
@@ -387,9 +392,7 @@ impl Session {
             crate::runtime::presence::Error::Cancelled => Status::Cancelled,
             crate::runtime::presence::Error::Timeout => Status::UserActionTimeout,
             crate::runtime::presence::Error::UpRequired => Status::UpRequired,
-        })?;
-        w.output[0] = 0;
-        Ok(1)
+        })
     }
     #[inline(never)]
     fn info(

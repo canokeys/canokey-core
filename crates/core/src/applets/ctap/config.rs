@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Authenticator policy updates use one compact atomic PIN/policy record.
-use super::wire::config as wire;
 use super::{Session, Status, envelope::Parameters, pin};
+use crate::config::authenticator_config as wire;
 use crate::{platform_api::Platform, runtime::workspace::Workspace};
 use canokey_platform_api::{Crypto as _, Memory as _};
 
@@ -18,9 +18,9 @@ impl Session {
         let result = (|| {
             let configured = record[pin::PIN_LENGTH] != 0;
             let always_uv = record[pin::FLAGS] & pin::ALWAYS_UV != 0;
-            let enabling_always_uv_without_pin =
+            let disabling_always_uv_without_pin =
                 params.subcommand == wire::TOGGLE_ALWAYS_UV && !configured && always_uv;
-            if (configured || always_uv) && !enabling_always_uv_without_pin {
+            if (configured || always_uv) && !disabling_always_uv_without_pin {
                 if params.auth_len == 0 {
                     return Err(Status::PuatRequired);
                 }
@@ -66,18 +66,25 @@ impl Session {
                         }
                     }
                 }
-                wire::VENDOR_LONG_RESET => record[pin::FLAGS] |= pin::LONG_RESET,
+                wire::ENABLE_LONG_TOUCH_FOR_RESET => {
+                    // CTAP 2.3 §6.11.5 leaves an already enabled policy untouched.
+                    if record[pin::FLAGS] & pin::LONG_RESET != 0 {
+                        return Ok(());
+                    }
+                    record[pin::FLAGS] |= pin::LONG_RESET;
+                }
                 _ => return Err(Status::InvalidParameter),
             }
             pin::save(&record, p)?;
             if record[pin::FLAGS] & pin::FORCE_CHANGE != 0 {
                 self.clear_token(p.memory);
             }
-            w.output[0] = 0;
-            Ok(1)
+            Ok(())
         })();
         p.memory.wipe(&mut record);
-        result
+        result?;
+        w.output[0] = 0x00;
+        Ok(1)
     }
 }
 

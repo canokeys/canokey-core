@@ -43,9 +43,10 @@ through its platform profile.
   changePIN, legacy getPinToken and getPinUvAuthTokenUsingPinWithPermissions.
   GetInfo reports the actual configured-PIN flag and protocols `[1, 2]`.
 - GetInfo's product capabilities are declared in `crates/core/codegen/ctap.rs`.
-  Both `transports` (0x09) and `transportsForReset` (0x1A) list the product's
-  interfaces. NFC-only builds report `["nfc"]`, wired builds report `["usb"]`
-  and dual-interface builds report `["nfc", "usb"]` on either connection.
+  `transports` (0x09) lists every credential transport. `transportsForReset`
+  (0x1A) lists only `["usb"]` on USB and dual-interface products, and only
+  `["nfc"]` on NFC-only products. Both fields describe the product regardless
+  of which connection carries GetInfo (CTAP 2.3 §6.4).
   Standalone HID enables `ctap-usb` independently of wired ADMIN settings.
   CTAP builds without either transport feature retain the USB default.
   The host-only `canokey-ctap::schema::get_info` compiler owns standard field
@@ -57,18 +58,27 @@ through its platform profile.
   It reports resident credentials, supported credential algorithms, credential
   management, largeBlobs and the implemented extensions. The AAGUID is
   `244eb29e-e090-4e49-81fe-1f20f8d3b8f4`.
-- authenticatorSelection (`0b`) waits up to 30 seconds for a fresh press/release.
-- authenticatorConfig (`0d`) supports toggleAlwaysUv (2), setMinPINLength (3),
-  and enableLongTouchForReset (4). GetInfo reports these capabilities and policy.
-- authenticatorReset (`07`) is admitted only within ten seconds of power-on and
-  requires a fresh gesture before deleting PIN/policy, master, counter, resident credentials and largeBlob records. With long-touch
-  reset enabled, short gestures are ignored; a fresh hold of at least 500 ms and
-  release is required, matching the CIU C touch classifier.
+- authenticatorSelection (`0x0B`) waits up to 30 seconds for a fresh USB
+  press and release. NFC checks that the contactless session is live.
+- authenticatorConfig (`0x0D`) supports toggleAlwaysUv (`0x02`) and
+  setMinPINLength (`0x03`). USB and dual-interface products also support
+  enableLongTouchForReset (`0x04`). Repeating it still requires authorization
+  when configured and leaves the stored policy untouched. NFC-only products
+  omit `longTouchForReset` (0x18) and exclude `0x04` from
+  `authenticatorConfigCommands` (0x1F). They reject
+  that subcommand with `CTAP1_ERR_INVALID_PARAMETER` (CTAP 2.3 §6.11).
+- authenticatorReset (`0x07`) must arrive over the advertised reset transport
+  within ten seconds of power-on (CTAP 2.3 §6.6). Dual-interface products
+  return `CTAP2_ERR_OPERATION_DENIED` (`0x27`) over NFC regardless of policy.
+  NFC-only products use the live contactless presentation. USB requires a
+  fresh press and release within the 30-second user action timeout. When
+  `longTouchForReset` is true, a single press must last at least five seconds
+  (CTAP 2.3 §7.7.3). The release may occur after the admission window closes.
+  Success deletes PIN/policy, master, counter, resident credentials and
+  largeBlob records, restoring the default disabled long-touch policy on USB.
   The admission check uses saturating uptime. Neither a transport reset nor
   rollover of the interval clock reopens the window. A failed deletion revokes
-  cached authorization but does not restore retry counters. Future CTAP records
-  must join this reset path when their owning commands are added.
-
+  cached authorization but does not restore retry counters.
 - makeCredential/getAssertion/getNextAssertion support ES256 (-7) and ESP256
   (-9) for P-256, ES384 (-35) and ESP384 (-51) for P-384, and EdDSA (-8) and
   Ed25519 (-19) for Ed25519. Ed448 (-53), ML-DSA-65, ML-DSA-44, ML-DSA-87
