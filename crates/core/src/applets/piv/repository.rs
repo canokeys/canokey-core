@@ -101,11 +101,7 @@ pub fn io(_: StorageError) -> Sw {
 /// Mapping for writes that can grow a record: key commits and PUT DATA.
 /// Other storage failures keep the constant mapping in `io`.
 pub fn space(error: StorageError) -> Sw {
-    if error == StorageError::NoSpace {
-        Sw::NOT_ENOUGH_MEMORY
-    } else {
-        Sw::UNABLE_TO_PROCESS
-    }
+    key_storage::growth_error(error, Sw::NOT_ENOUGH_MEMORY, Sw::UNABLE_TO_PROCESS)
 }
 pub fn slot(id: u8) -> Result<usize, Sw> {
     SLOTS.iter().position(|s| *s == id).ok_or(Sw::WRONG_P1P2)

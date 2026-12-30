@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Key generation, public-key encoding and private operations.
 use super::*;
+use crate::mechanisms::public_key;
 use crate::platform_api::EC_POINT_UNCOMPRESSED;
 use crate::platform_api::alg;
 use crate::platform_api::sm2_packet;
@@ -65,28 +66,13 @@ fn parse_sm2_packet(
     Ok(klen)
 }
 
-pub(super) fn public_envelope(
-    header: &mut [u8],
-    metadata: bool,
-    tag: u8,
-    public_bytes: usize,
-) -> Result<usize, Sw> {
-    let length_bytes = 1 + usize::from(public_bytes >= 128) + usize::from(public_bytes >= 256);
-    let exponent_bytes = if tag == key_tag::MODULUS {
-        2 + crate::platform_api::key_layout::EXPONENT_BYTES
+/// Template of a public-key response: a metadata field or a data object.
+pub(super) fn public_template(metadata: bool) -> &'static [u8] {
+    if metadata {
+        &[metadata_tag::PUBLIC_KEY]
     } else {
-        0
-    };
-    let outer = codec::header(
-        header,
-        if metadata {
-            &[metadata_tag::PUBLIC_KEY]
-        } else {
-            &key_tag::PUBLIC_TEMPLATE
-        },
-        1 + length_bytes + public_bytes + exponent_bytes,
-    )?;
-    Ok(outer + codec::header(&mut header[outer..], &[tag], public_bytes)?)
+        &public_key::TEMPLATE
+    }
 }
 impl Piv {
     #[inline(never)]
@@ -127,27 +113,15 @@ impl Piv {
     ) -> Result<u32, Sw> {
         let a = m[repo::ALGORITHM];
         self.memory(n);
-        let rsa = repo::rsa(a);
-        let point = usize::from(!rsa && !repo::edwards(a) && !repo::montgomery(a));
         let mut at = if metadata {
             self.metadata_header(a, m)
         } else {
             0
         };
-        let tag = if rsa {
-            key_tag::MODULUS
-        } else {
-            key_tag::PUBLIC_POINT
-        };
-        at += public_envelope(&mut self.header[at..], metadata, tag, n + point)?;
-        if rsa {
-            self.suffix[..2].copy_from_slice(&[key_tag::EXPONENT, 0x04]);
-            self.suffix[2..]
-                .copy_from_slice(&w.key.bytes[..crate::platform_api::key_layout::EXPONENT_BYTES]);
-            self.suffix_len = 6;
-        } else if point != 0 {
-            self.header[at] = EC_POINT_UNCOMPRESSED;
-            at += 1;
+        at += public_key::classic(&mut self.header[at..], public_template(metadata), a, n)?;
+        if repo::rsa(a) {
+            public_key::exponent_object(&mut self.suffix, &w.key.bytes);
+            self.suffix_len = public_key::EXPONENT_OBJECT_BYTES;
         }
         self.header_len = at;
         Ok((at + n + self.suffix_len) as u32)

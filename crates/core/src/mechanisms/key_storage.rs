@@ -7,6 +7,16 @@ const RECORD_HEADER_BYTES: usize = 1;
 // The leading byte distinguishes compact RSA/EC/PQ records from legacy layouts.
 const KEY_FORMAT_VERSION: u8 = 0x02;
 
+/// Report exhausted space apart from other failures of a write that can grow a
+/// record. Every other storage failure keeps the applet's general error.
+pub fn growth_error<E>(error: StorageError, no_space: E, other: E) -> E {
+    if error == StorageError::NoSpace {
+        no_space
+    } else {
+        other
+    }
+}
+
 #[inline(always)]
 pub fn read_footer<const N: usize>(
     storage: &mut (impl Storage + ?Sized),

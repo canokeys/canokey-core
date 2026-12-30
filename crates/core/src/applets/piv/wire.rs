@@ -63,10 +63,6 @@ pub(super) mod key_tag {
     pub const ALGORITHM: u8 = 0x80;
     pub const PIN_POLICY: u8 = 0xaa;
     pub const TOUCH_POLICY: u8 = 0xab;
-    pub const PUBLIC_TEMPLATE: [u8; 2] = [0x7f, 0x49];
-    pub const MODULUS: u8 = 0x81;
-    pub const EXPONENT: u8 = 0x82;
-    pub const PUBLIC_POINT: u8 = 0x86;
     pub const PUBLIC_MLDSA: u8 = 0x87;
     pub const PUBLIC_MLKEM: u8 = 0x88;
     pub const IMPORT_RSA_P: u8 = 0x01;

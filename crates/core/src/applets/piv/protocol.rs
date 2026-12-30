@@ -130,7 +130,7 @@ pub struct Piv {
     header: [u8; 32],
     header_len: usize,
     body_len: usize,
-    suffix: [u8; 6],
+    suffix: [u8; crate::mechanisms::public_key::EXPONENT_OBJECT_BYTES],
     suffix_len: usize,
     import: Import,
     ga: Ga,

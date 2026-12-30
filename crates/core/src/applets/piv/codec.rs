@@ -2,11 +2,8 @@
 //! PIV BER-TLV helpers: bounded lengths, single-byte GA tags and up to
 //! three-byte object identifiers. Multibyte tag/length values use wire endian.
 use super::wire::object_tlv;
-pub(super) use crate::mechanisms::equal;
-use canokey_protocol::{
-    response::StatusWord as Sw,
-    tlv::{length::read_prefix, write_length},
-};
+pub(super) use crate::mechanisms::{equal, public_key::header};
+use canokey_protocol::{response::StatusWord as Sw, tlv::length::read_prefix};
 /// Consume one single-byte-tag BER-TLV and advance the borrowed input slice.
 /// Unlike object(), trailing sibling TLVs are allowed.
 pub fn take<'a>(bytes: &mut &'a [u8]) -> Result<(u8, &'a [u8]), Sw> {
@@ -29,15 +26,6 @@ pub fn object(bytes: &[u8], tag: u8) -> Result<&[u8], Sw> {
         return Err(Sw::WRONG_DATA);
     }
     Ok(v)
-}
-pub fn header(out: &mut [u8], tag: &[u8], n: usize) -> Result<usize, Sw> {
-    if n > u16::MAX as usize || out.len() < tag.len() {
-        return Err(Sw::WRONG_LENGTH);
-    }
-    out[..tag.len()].copy_from_slice(tag);
-    let length = write_length(n as u16, &mut out[tag.len()..]).map_err(|_| Sw::WRONG_LENGTH)?;
-    // Successful encoding bounds the complete header by out.len().
-    Ok(tag.len().wrapping_add(length))
 }
 pub fn tag_list(b: &[u8]) -> Result<(u32, usize), Sw> {
     if b.len() < 2 {

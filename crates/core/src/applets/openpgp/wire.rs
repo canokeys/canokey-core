@@ -80,8 +80,6 @@ pub(super) mod key_tag {
     pub const PUBLIC: u8 = 0x99;
     pub const KEY_REFERENCE: [u8; 3] = [0x84, 0x01, 0x01];
     pub const PUBLIC_TEMPLATE: u16 = 0x7f49;
-    pub const MODULUS: u16 = 0x81;
-    pub const EXPONENT: u8 = 0x82;
     pub const POINT: u16 = 0x86;
     pub const AGREEMENT_TEMPLATE: u16 = 0xa6;
     pub const PSO_SIGNATURE: u16 = 0x9e9a;

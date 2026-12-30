@@ -62,11 +62,7 @@ pub fn io(_: StorageError) -> Error {
 }
 /// Mapping for writes that can grow a record: key and certificate commits.
 pub fn space(error: StorageError) -> Error {
-    if error == StorageError::NoSpace {
-        Error::NoSpace
-    } else {
-        Error::Storage
-    }
+    key_storage::growth_error(error, Error::NoSpace, Error::Storage)
 }
 // State: version, terminated, PW1 reuse, cache seconds, reserved[4];
 // CA fingerprints[60]; length-prefixed name(39), login(63), lang(8), sex(1), URL(255).

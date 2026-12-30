@@ -1,19 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Key command policy and crypto-port calls; semantic buffers belong to runtime.
 use super::domain::key_role;
-use super::{domain::role, encoding::Writer, import::object, protocol::OpenPgp};
+use super::{domain::role, import::object, protocol::OpenPgp};
 use super::{
     encoding::BufferRange,
     wire::{ins::*, key_tag},
 };
+use crate::mechanisms::public_key;
 use crate::platform_api::EC_POINT_UNCOMPRESSED;
 use crate::platform_api::alg;
 use crate::{Platform, runtime::workspace::Workspace};
 use canokey_protocol::{apdu::Header, response::StatusWord as Sw};
-const RSA_MODULUS_TLV_BYTES: usize = 4;
-const RSA_EXPONENT_TLV_BYTES: usize = 6;
-const EC_POINT_SHORT_HEADER_BYTES: usize = 2;
-const EC_POINT_LONG_HEADER_BYTES: usize = 3;
+// 7F49 and value headers with two-byte lengths, or a SEC1 prefix for P-521.
+const PUBLIC_PREFIX_BYTES: usize = 12;
 impl OpenPgp {
     #[inline(never)]
     pub(super) fn generate_key(
@@ -32,42 +31,15 @@ impl OpenPgp {
         }
         let r = parse_key_role(b)?;
         let (a, n) = self.session.public_key(r, h.p1 == 0x80, w, p)?;
-        let mut prefix = [0; 12];
-        let mut v = Writer::new(&mut prefix);
-        // Outer 7F49 value length: RSA adds the modulus TLV header (4 bytes)
-        // and exponent TLV (6 bytes). EC adds a point TLV header and, only for
-        // Weierstrass curves, the SEC1 04 prefix; P-521 needs a long BER length.
-        let inner = if a.rsa() {
-            n + RSA_MODULUS_TLV_BYTES + RSA_EXPONENT_TLV_BYTES
-        } else {
-            n + if a.raw_point() {
-                EC_POINT_SHORT_HEADER_BYTES
-            } else {
-                if n + 1 < 128 {
-                    EC_POINT_SHORT_HEADER_BYTES + 1
-                } else {
-                    EC_POINT_LONG_HEADER_BYTES + 1
-                }
-            }
-        };
-        v.header(key_tag::PUBLIC_TEMPLATE, inner)?;
-        if a.rsa() {
-            v.header(key_tag::MODULUS, n)?;
-        } else {
-            v.header(key_tag::POINT, n + usize::from(!a.raw_point()))?;
-            if !a.raw_point() {
-                v.bytes(&[EC_POINT_UNCOMPRESSED])?;
-            }
-        }
-        let start = v.len;
+        let mut prefix = [0; PUBLIC_PREFIX_BYTES];
+        let start = public_key::classic(&mut prefix, &public_key::TEMPLATE, a.0, n)
+            .map_err(|_| Sw::UNABLE_TO_PROCESS)?;
         w.output.copy_within(..n, start);
         w.output[..start].copy_from_slice(&prefix[..start]);
         let mut end = start + n;
         if a.rsa() {
-            // RSA public output ends with 82 04 and the four-byte exponent.
-            w.output[end..end + 2].copy_from_slice(&[key_tag::EXPONENT, 0x04]);
-            w.output[end + 2..end + 6].copy_from_slice(&w.key.bytes[..4]);
-            end += 6;
+            public_key::exponent_object(&mut w.output[end..], &w.key.bytes);
+            end += public_key::EXPONENT_OBJECT_BYTES;
         }
         Ok(end as u32)
     }

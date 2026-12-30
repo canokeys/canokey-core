@@ -337,7 +337,12 @@ impl Piv {
         } else {
             key_tag::PUBLIC_MLDSA
         };
-        at += super::keys::public_envelope(&mut self.header[at..], metadata, tag, n)?;
+        at += crate::mechanisms::public_key::envelope(
+            &mut self.header[at..],
+            super::keys::public_template(metadata),
+            tag,
+            n,
+        )?;
         self.header_len = at;
         Ok(((at + n) as u32, Sw::SUCCESS))
     }
