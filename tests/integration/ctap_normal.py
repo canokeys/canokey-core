@@ -304,22 +304,26 @@ def run(wire):
         assert protocol.decrypt(secret, AuthenticatorData(result[2]).extensions["hmac-secret"]) == expected
         single = call(2, request | {4: {"hmac-secret": hmac_input(salts[:32])}})
         assert protocol.decrypt(secret, AuthenticatorData(single[2]).extensions["hmac-secret"]) == expected[:32]
-        silent = AuthenticatorData(call(2, request | {5: {"up": False}})[2])
-        assert not silent.is_user_present() and not silent.is_user_verified()
-        assert protocol.decrypt(secret, silent.extensions["hmac-secret"]) == expected
+        # CTAP 2.3 §12.7 requires UP even with an explicit credential ID.
+        call(2, request | {5: {"up": False}}, 0x2b)
         call(2, request | {4: {"hmac-secret": extension | {3: bytes(len(extension[3]))}}}, 0x33)
         call(2, request | {4: {"hmac-secret": extension | {1: public | {-2: bytes(32), -3: bytes(32)}}}}, 2)
+        # A rejected discovery must neither start nor resume an assertion sequence.
+        discovery = {1: rp, 2: assertion_hash, 4: {"hmac-secret": extension}}
+        assert call(2, discovery)[5] == 2
+        call(2, discovery | {5: {"up": False}}, 0x2b)
+        call(8, status=0x30)
         # The extension keeps prepared salts/keys across getNextAssertion only.
-        first = call(2, {1: rp, 2: assertion_hash, 4: {"hmac-secret": extension}, 5: {"up": False}})
+        first = call(2, discovery | {5: {"up": True}})
         second = call(8)
         assert len(protocol.decrypt(secret, AuthenticatorData(second[2]).extensions["hmac-secret"])) == 64
         for answer in [first, second]:
             flags = AuthenticatorData(answer[2])
-            assert not flags.is_user_present() and not flags.is_user_verified()
-            direct = call(2, {1: rp, 2: assertion_hash, 3: [answer[1]], 4: {"hmac-secret": extension}})
+            assert flags.is_user_present() and not flags.is_user_verified()
+            direct = call(2, discovery | {3: [answer[1]]})
             assert protocol.decrypt(secret, AuthenticatorData(direct[2]).extensions["hmac-secret"]) == protocol.decrypt(secret, AuthenticatorData(answer[2]).extensions["hmac-secret"])
         # Parse errors also terminate discovery and its prepared HMAC state.
-        call(2, {1: rp, 2: assertion_hash, 4: {"hmac-secret": extension}})
+        call(2, discovery)
         call(8, raw=b"\x00", status=0x03)
         call(8, status=0x30)
         plain = call(2, {1: rp, 2: assertion_hash})
@@ -331,7 +335,7 @@ def run(wire):
         hmac_results[protocol.VERSION] = protocol.decrypt(secret, AuthenticatorData(stable[2]).extensions["hmac-secret"])
         # A read failure while signing the next credential must clear the same
         # state; it must not leave a resumable cursor or stale HMAC output.
-        call(2, {1: rp, 2: assertion_hash, 4: {"hmac-secret": extension}})
+        call(2, discovery)
         wire.command("FAIL_READ 78")
         call(8, status=0x7f)
         call(8, status=0x30)
@@ -379,24 +383,26 @@ def run(wire):
         assert AuthenticatorData(answer[2]).is_user_verified()
         assert AuthenticatorData(answer[2]).is_user_present()
         call(2, params, 0x33) # credential use consumed GA/ACFG permissions
-        token = protocol.decrypt(secret, call(6, {1: version, 2: 9, 3: public, 6: hashed, 9: 2, 10: rp})[2])
         encrypted = protocol.encrypt(secret, salts)
         extension = {1: public, 2: encrypted, 3: protocol.authenticate(secret, encrypted), 4: version}
-        silent_params = {
+        hmac_params = {
             1: rp, 2: assertion_hash, 3: [descriptor],
-            4: {"hmac-secret": extension}, 5: {"up": False},
+            4: {"hmac-secret": extension},
         }
-        unverified = call(2, silent_params)
+        unverified = call(2, hmac_params)
         unverified_flags = AuthenticatorData(unverified[2])
-        assert not unverified_flags.is_user_verified() and not unverified_flags.is_user_present()
+        assert not unverified_flags.is_user_verified() and unverified_flags.is_user_present()
         unverified_output = protocol.decrypt(secret, unverified_flags.extensions["hmac-secret"])
-        authenticated_params = silent_params | {
+        token = protocol.decrypt(secret, call(6, {1: version, 2: 9, 3: public, 6: hashed, 9: 2, 10: rp})[2])
+        authenticated_params = hmac_params | {
             6: protocol.authenticate(token, assertion_hash), 7: version,
         }
+        # A valid token cannot replace UP. Only the successful retry consumes it.
+        call(2, authenticated_params | {5: {"up": False}}, 0x2b)
         verified = call(2, authenticated_params)
-        assert call(2, authenticated_params)[1] == verified[1]
+        call(2, authenticated_params, 0x33)
         verified_flags = AuthenticatorData(verified[2])
-        assert verified_flags.is_user_verified() and not verified_flags.is_user_present()
+        assert verified_flags.is_user_verified() and verified_flags.is_user_present()
         verified_output = protocol.decrypt(secret, verified_flags.extensions["hmac-secret"])
         assert unverified_output == hmac_results[version]
         for label, output in [(3, unverified_output), (4, verified_output)]:
