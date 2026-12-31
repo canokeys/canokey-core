@@ -136,9 +136,9 @@ NFC power-on grant for [factory reset](../applets/admin-pass.md#product-capabili
 
 The card treats NFC power-on as a tap. Each required OpenPGP or PIV touch
 checks that the request is live and that saturating boot uptime is below
-15,000 ms. Cancellation or expiry produces `0x6400` in the applet. Several
-operations may use one tap, including both phases of PIV management
-authentication. PIN and management authorization rules still apply.
+15,000 ms. On cancellation or expiry, OpenPGP UIF returns `0x6600` and PIV
+returns `0x6400`. Several operations may use one tap, including both phases
+of PIV management authentication. PIN and management authorization rules still apply.
 These checks neither consume nor require the CTAP/ADMIN grant.
 
 USB gesture caches are ignored and left unchanged. Commands, applet switches,

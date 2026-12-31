@@ -19,6 +19,8 @@ use crate::{
 use canokey_platform_api::{Crypto as _, Memory as _, Storage as _};
 use canokey_protocol::{apdu::Header, response::StatusWord as Sw};
 pub const AID: &[u8] = &[0xd2, 0x76, 0x00, 0x01, 0x24, 0x01];
+// OpenPGP Card 3.4.1 §§4.4.3.6 and 7.9 reserve this status for UIF failure.
+const UIF_FAILED: Sw = Sw::new(0x6600).unwrap();
 enum Request {
     None,
     Buffered,
@@ -502,9 +504,7 @@ impl From<super::domain::Error> for Sw {
             Error::Blocked => Sw::AUTHENTICATION_BLOCKED,
             Error::Unauthorized => Sw::SECURITY_STATUS_NOT_SATISFIED,
             Error::Missing => Sw::REFERENCE_NOT_FOUND,
-            // Rust core reports a cancelled/expired gesture as execution
-            // error (0x6400); this is the documented Rust profile mapping.
-            Error::Presence => Sw::EXECUTION_ERROR,
+            Error::Presence => UIF_FAILED,
         }
     }
 }

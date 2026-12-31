@@ -135,7 +135,7 @@ impl Device for Services {
         false
     }
     fn progress(&mut self) -> bool {
-        true
+        false // Cancel any pending request before the unsupported crypto backend.
     }
     fn led(&mut self, _: bool) {}
 }
@@ -333,6 +333,28 @@ fn install_rejects_malformed_state_without_reprovisioning() {
         assert_eq!(c.disk.writes, writes, "rejection must not trigger reset");
         assert_eq!(c.disk.records, records, "credentials must remain untouched");
     }
+}
+
+#[cfg(feature = "touch")]
+#[test]
+fn cancelled_uif_consumes_signature_grant_without_using_the_key() {
+    use super::repository::{self as repo, key_meta};
+    let mut c = Card::new();
+    c.with(|_, _, p| repo::save_key(p, 0, key_meta::ORIGIN_GENERATED, &[0x55; key_layout::SIZE]))
+        .unwrap();
+    c.verify();
+    c.command(0xda, 0xd6, &[0x01, 0x20]).unwrap();
+    c.command(0x20, 0x81, b"123456").unwrap();
+    let before = c.disk.records[&Record::PgpSig.id()].clone();
+    assert_eq!(
+        c.command(0x2a, 0x9e9a, &[1; 32]),
+        Err(Sw::new(0x6600).unwrap())
+    );
+    assert_eq!(c.disk.records[&Record::PgpSig.id()], before);
+    assert_eq!(
+        c.command(0x2a, 0x9e9a, &[1; 32]),
+        Err(Sw::SECURITY_STATUS_NOT_SATISFIED)
+    );
 }
 
 #[test]

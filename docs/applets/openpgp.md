@@ -96,6 +96,11 @@ per-key UIF policies disabled, enabled and fixed (`00`, `01`, `02`) in
 PASS cannot replay a consumed gesture. A session reset or applet switch clears
 the cache and grants. Reselecting the same AID retains grants.
 
+A cancelled or expired UIF request returns `0x6600` (OpenPGP Card 3.4.1
+§§4.4.3.6 and 7.9). The applet skips the private operation and leaves the
+signature counter unchanged. A single-use PW1 signing grant has already
+been consumed, so a retry requires verification.
+
 Over NFC, CanoKey accepts a [tap during the first 15 seconds after power-on](../platform/nfc.md#openpgp-and-piv-tap-window)
 for enabled and fixed UIF. This transport-specific behavior differs from the
 button press described in OpenPGP Card 3.4.1 §4.4.3.6. It permits multiple
@@ -121,10 +126,14 @@ failures; both retain the existing APDU status `6900` (unable to process).
 
 ## Streaming and memory
 
-Logical commands support ISO chaining. CCID/NFC also accept extended OpenPGP
-envelopes under the existing transport/session and command-size limits; short
-commands retain their 261-byte transport frame. The shared workspace handles
-three request types.
+CCID advertises short APDU exchange only. It rejects extended encoding
+with `0x6700` before OpenPGP dispatch, even within a 261-byte frame.
+WebUSB and NFC accept extended encoding within their transport, session
+and command limits. All three report chaining in `5F52`, leave the extended
+length bit clear and omit `7F66`. Use ISO command chaining for large inputs
+and GET RESPONSE for long replies across transports.
+
+The shared workspace handles three request types.
 
 - Small commands and RSA ciphertext use up to 544 bytes of session input
   including protocol framing.
@@ -197,7 +206,7 @@ the optional `84 01 reference` CRT field; its value does not select a second
 key because each outer role has one key. ECDH bodies shorter than eight bytes
 return `6700`; malformed nested TLVs and point lengths return `6A80`. RSA
 decipher distinguishes wrong ciphertext length (`6700`) from a wrong padding
-indicator (`6A80`). Presence cancellation and expiry return `6400`.
+indicator (`6A80`).
 
 ### Lifecycle cache and uncertain writes
 
