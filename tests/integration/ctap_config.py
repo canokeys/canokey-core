@@ -112,7 +112,7 @@ def run(wire):
     call(2, {1: "example.com", 2: request[1], 3: [retired]}, 0x2e)
     handle["id"] = AuthenticatorData(result[2]).credential_data.credential_id
     admin()
-    for status in (0x63c2, 0x63c1, 0x6983):
+    for status in (0x63c2, 0x63c1, 0x63c0):
         card.cmd("block admin", 0x20, data=b"wrong!", status=status)
     card.cmd("factory reset", 0x50, data=b"RESET")
     fido()

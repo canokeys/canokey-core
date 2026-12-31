@@ -33,32 +33,8 @@ mod mac;
 unsafe extern "C" {
     fn ck_platform_random(out: *mut u8, len: usize) -> i32;
 }
-#[cfg(feature = "platform-stream")]
-unsafe extern "C" {
-    fn ck_digest_init(state: *mut canokey_platform_api::HashState) -> i32;
-    fn ck_digest_update(
-        state: *mut canokey_platform_api::HashState,
-        input: *const u8,
-        n: usize,
-    ) -> i32;
-    fn ck_digest_final(
-        state: *mut canokey_platform_api::HashState,
-        out: *mut u8,
-        capacity: usize,
-    ) -> i32;
-    fn ck_digest_abort(state: *mut canokey_platform_api::HashState) -> i32;
-    fn ck_sha384_init(state: *mut canokey_platform_api::HashState) -> i32;
-    fn ck_sha384_update(
-        state: *mut canokey_platform_api::HashState,
-        input: *const u8,
-        n: usize,
-    ) -> i32;
-    fn ck_sha384_final(
-        state: *mut canokey_platform_api::HashState,
-        out: *mut u8,
-        capacity: usize,
-    ) -> i32;
-}
+#[cfg(feature = "platform-key")]
+mod digest;
 #[cfg(feature = "platform-stream")]
 mod stream;
 #[cfg(feature = "piv")]
@@ -145,6 +121,10 @@ impl Crypto for CryptoBackend {
         input: &[u8],
         out: &mut [u8],
     ) -> Result<(), CryptoError> {
+        use digest::*;
+        let state = state.bytes.as_mut_ptr().cast();
+        // SAFETY: HashState provides the checked size and alignment. Rust
+        // borrows keep the state, message and output disjoint for this call.
         rc_unit(unsafe {
             match op {
                 canokey_platform_api::DigestOperation::Init => ck_digest_init(state),

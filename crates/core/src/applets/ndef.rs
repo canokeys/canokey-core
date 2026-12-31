@@ -19,6 +19,7 @@ pub(crate) const INS_READ_BINARY: u8 = 0xb0;
 pub(crate) const INS_UPDATE_BINARY: u8 = 0xd6;
 pub const DEFAULT_CC: [u8; 15] = [0, 15, 0x20, 4, 0, 4, 0, 4, 6, 0, 1, 4, 0, 0, 0];
 const INITIAL: &[u8] = b"\x00\x11\xd1\x01\x0d\x55\x04canokeys.org";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum File {
     Capability,
@@ -95,6 +96,7 @@ pub trait Store {
         self.write(File::Message, offset, bytes, false)
     }
 }
+
 pub struct Ndef {
     selected: Option<File>,
     cc: [u8; 15],
@@ -135,24 +137,34 @@ impl Ndef {
     pub fn install(&mut self, reset: bool, s: &mut (impl Store + ?Sized)) -> Result<(), Sw> {
         self.poweroff();
         self.valid = false;
-        let size = |result: Result<usize, Failure>| match result {
-            Ok(n) => Ok(n),
-            Err(Failure::Missing) => Ok(0),
-            Err(error) => Err(storage_status(error)),
-        };
         if !reset {
-            let cc = size(s.size(File::Capability))?;
-            let message = size(s.size(File::Message))?;
-            // Earlier firmware stored the full 1024-byte file; any stored
-            // prefix up to the logical limit keeps its meaning.
-            if cc == 15 && message > 0 && message <= FILE_LIMIT {
-                return self.cc(s);
+            let mut size = |file| match s.size(file) {
+                Ok(n) => Ok(Some(n)),
+                Err(Failure::Missing) => Ok(None),
+                Err(error) => Err(storage_status(error)),
+            };
+            match (size(File::Capability)?, size(File::Message)?) {
+                (Some(n), Some(1..=FILE_LIMIT)) if n == DEFAULT_CC.len() => return self.cc(s),
+                (None, None) => s
+                    .write(File::Capability, 0, &DEFAULT_CC, true)
+                    .map_err(storage_status)?,
+                // The two records commit separately. Only finish a default install.
+                (Some(n), None) if n == DEFAULT_CC.len() => {
+                    self.cc(s)?;
+                    if self.cc != DEFAULT_CC {
+                        return Err(Sw::UNABLE_TO_PROCESS);
+                    }
+                }
+                _ => return Err(Sw::UNABLE_TO_PROCESS),
             }
         }
         s.write(File::Message, 0, INITIAL, true)
             .map_err(storage_status)?;
-        s.write(File::Capability, 0, &DEFAULT_CC, true)
-            .map_err(storage_status)?;
+        if reset {
+            // Replace the old message before granting write access.
+            s.write(File::Capability, 0, &DEFAULT_CC, true)
+                .map_err(storage_status)?;
+        }
         self.cc = DEFAULT_CC;
         self.valid = true;
         Ok(())

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #![cfg(feature = "ndef")]
-use canokey_core::applets::ndef::{DEFAULT_CC, Failure, File, Ndef, Store};
+use canokey_core::applets::ndef::{DEFAULT_CC, FILE_LIMIT, Failure, File, Ndef, Store};
 use canokey_protocol::response::StatusWord as Sw;
 #[derive(Default)]
 struct Disk {
@@ -108,39 +108,61 @@ fn install_initial_uri_and_preserve_existing_content() {
     n.install(false, &mut d).unwrap();
     assert_eq!(d.message.as_deref(), Some([1, 2, 3].as_slice()));
     assert!(d.writes.is_empty());
-    // A full-size file from earlier firmware remains valid unchanged.
-    d.message = Some(vec![9; 1024]);
-    n.install(false, &mut d).unwrap();
-    assert_eq!(d.message.as_ref().unwrap().len(), 1024);
-    d.message = Some(vec![9; 1025]);
-    n.install(false, &mut d).unwrap();
-    assert_eq!(d.message.as_ref().unwrap().len(), 19);
-    n.install(true, &mut d).unwrap();
-    assert_eq!(&d.message.as_ref().unwrap()[..2], &[0, 17]);
 }
+
+#[test]
+fn incomplete_first_install_only_adds_the_missing_message() {
+    // Lose the acknowledgement of the first committed write.
+    let mut disk = Disk {
+        fail_write: true,
+        uncertain: true,
+        ..Disk::default()
+    };
+    assert_eq!(
+        Ndef::new().install(false, &mut disk),
+        Err(Sw::UNABLE_TO_PROCESS)
+    );
+    disk.fail_write = false;
+    disk.writes.clear();
+    Ndef::new().install(false, &mut disk).unwrap();
+    assert_eq!(disk.writes, [(File::Message, 0, 19, true)]);
+}
+
+#[test]
+fn invalid_records_are_never_replaced_on_startup() {
+    let mut read_only = DEFAULT_CC;
+    read_only[14] = 0xff;
+    for (cc, message) in [
+        (read_only.to_vec(), None),
+        (DEFAULT_CC.to_vec(), Some(vec![])),
+        (read_only.to_vec(), Some(vec![9; FILE_LIMIT + 1])),
+        (vec![], Some(vec![9])),
+        (vec![0; DEFAULT_CC.len() + 1], Some(vec![9])),
+    ] {
+        let mut disk = Disk {
+            cc: Some(cc),
+            message,
+            ..Disk::default()
+        };
+        assert_eq!(
+            Ndef::new().install(false, &mut disk),
+            Err(Sw::UNABLE_TO_PROCESS)
+        );
+        assert!(disk.writes.is_empty());
+    }
+}
+
 #[test]
 fn writes_past_the_stored_prefix_fill_the_gap_with_zeros() {
     let mut d = Disk::default();
     let mut n = Ndef::new();
     n.install(false, &mut d).unwrap();
     n.select(0, 12, &[0, 1]).unwrap();
-    d.writes.clear();
     n.update(1023, &[7], false, &mut d).unwrap();
     let bytes = d.message.as_ref().unwrap();
     assert_eq!(bytes.len(), 1024);
     assert!(bytes[19..1023].iter().all(|&v| v == 0));
     assert_eq!(bytes[1023], 7);
-    // 1004 gap bytes in 256-byte chunks, then the payload.
-    assert_eq!(
-        d.writes,
-        [
-            (File::Message, 19, 256, false),
-            (File::Message, 275, 256, false),
-            (File::Message, 531, 256, false),
-            (File::Message, 787, 236, false),
-            (File::Message, 1023, 1, false),
-        ]
-    );
     d.writes.clear();
     n.update(500, &[8], false, &mut d).unwrap();
     assert_eq!(d.writes, [(File::Message, 500, 1, false)]);
@@ -271,7 +293,8 @@ fn capability_cache_reload_missing_file_and_recovery() {
         ndef.update(0, b"x", false, &mut disk),
         Err(Sw::UNABLE_TO_PROCESS)
     );
-    ndef.install(false, &mut disk).unwrap();
+    assert_eq!(ndef.install(false, &mut disk), Err(Sw::UNABLE_TO_PROCESS));
+    ndef.install(true, &mut disk).unwrap();
     assert!(!ndef.read_only(&mut disk));
     ndef.select(0, 12, &[0, 1]).unwrap();
     ndef.update(0, b"x", false, &mut disk).unwrap();
@@ -448,22 +471,30 @@ mod apdu {
             chunk = exchange(&mut core, &mut p, &[0, 0xc0, 0, 0, 0]);
         }
         assert_eq!(total, 1024);
+        // The chained write ended at offset 24. The rest reads as zero.
+        assert_eq!(
+            exchange(&mut core, &mut p, &[0, 0xb0, 0, 24, 2]),
+            [0x55, 0, 0x90, 0]
+        );
+        // A final-byte update fills the stored prefix. Reinstall must preserve it.
+        assert_eq!(
+            exchange(&mut core, &mut p, &[0, 0xd6, 0x03, 0xff, 1, 0x5a]),
+            [0x90, 0]
+        );
         core.reset(&mut p);
+        canokey_core::applets::ndef::Applet::install(false, &mut p).unwrap();
         assert_eq!(exchange(&mut core, &mut p, &select), [0x90, 0]);
         assert_eq!(
             exchange(&mut core, &mut p, &[0, 0xb0, 0, 0, 2]),
             [0x69, 0x85]
         );
-        p.storage.replace(Record::NdefMessage, &[0; 32]).unwrap();
-        canokey_core::applets::ndef::Applet::install(false, &mut p).unwrap();
-        assert_eq!(Storage::size(p.storage, Record::NdefMessage).unwrap(), 32);
         assert_eq!(
             exchange(&mut core, &mut p, &[0, 0xa4, 0, 12, 2, 0, 1]),
             [0x90, 0]
         );
         assert_eq!(
-            exchange(&mut core, &mut p, &[0, 0xb0, 0, 31, 2]),
-            [0, 0, 0x90, 0]
+            exchange(&mut core, &mut p, &[0, 0xb0, 0x03, 0xfe, 2]),
+            [0, 0x5a, 0x90, 0]
         );
     }
     #[test]

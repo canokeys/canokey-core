@@ -18,12 +18,7 @@ fn prepaid_attempts_preserve_status_and_write_sequence() {
             let (expected, sequence): (_, &[u8]) = if input == b"a" {
                 (Ok(()), &[remaining - 1, 3])
             } else {
-                let retry = if remaining == 1 {
-                    Error::Blocked
-                } else {
-                    Error::Retries(remaining - 1)
-                };
-                (Err(retry), &[remaining - 1])
+                (Err(Error::Retries(remaining - 1)), &[remaining - 1])
             };
             assert_eq!(result, expected);
             assert_eq!(&writes[..count], sequence);
@@ -339,14 +334,7 @@ mod records {
         assert_eq!(store.writes, writes);
         for remaining in [2, 1, 0] {
             let result = pin.verify(b"0000", 4, &mut platform!(&mut store, &memory));
-            assert_eq!(
-                result,
-                if remaining == 0 {
-                    Err(Error::Blocked)
-                } else {
-                    Err(Error::Retries(remaining))
-                }
-            );
+            assert_eq!(result, Err(Error::Retries(remaining)));
             assert_eq!(
                 pin.info(&mut platform!(&mut store, &memory))
                     .unwrap()

@@ -8,8 +8,6 @@ use crate::{Platform, platform_api::Record};
 use canokey_platform_api::Storage as _;
 use canokey_protocol::{apdu::Header, response::StatusWord as Sw};
 // One atomic disk record contains both secrets and their retry counters.
-// Authorization grants (pin_ok) are session-only and never serialized.
-// PIV values occupy eight bytes; a six-digit default PIN ends in FF FF padding.
 const FORMAT_VERSION: u8 = 1;
 const VERSION: usize = 0;
 const PIN_REMAINING: usize = 1;
@@ -17,17 +15,46 @@ const PUK_REMAINING: usize = 2;
 const PIN_LIMIT: usize = 3;
 const PUK_LIMIT: usize = 4;
 const PIN_VALUE: usize = 5;
-pub(super) const VALUE_BYTES: usize = 8;
+const VALUE_BYTES: usize = 8;
 const PUK_VALUE: usize = PIN_VALUE + VALUE_BYTES;
 const STATE_LEN: usize = PUK_VALUE + VALUE_BYTES;
-pub(super) const MAX_RETRIES: u8 = 0x0f;
+// SP 800-73pt1-5 Table 4 caps PIN retries. PUK retries are issuer-defined.
+const MAX_PIN_RETRIES: u8 = 10;
+const MAX_PUK_RETRIES: u8 = 15;
 pub(super) const RETRIES: u8 = 3;
+const MIN_PIN_DIGITS: usize = 6;
+const PIN_PADDING: u8 = 0xff;
 const PIN: &[u8; VALUE_BYTES] = b"123456\xff\xff";
 const PUK: &[u8; VALUE_BYTES] = b"12345678";
 
-// Only GET METADATA fields and authorization survive a command.
+pub(super) fn valid_limits(pin: u8, puk: u8) -> bool {
+    matches!(pin, 1..=MAX_PIN_RETRIES) && matches!(puk, 1..=MAX_PUK_RETRIES)
+}
+
+// SP 800-73pt2-5 §2.4.3. Scan the whole field even for stored PINs
+// so the position of the first padding byte never ends the scan.
+fn valid_pin(pin: &[u8]) -> bool {
+    let mut valid = pin.len() == VALUE_BYTES;
+    let mut padding = false;
+    for (i, &byte) in pin.iter().enumerate() {
+        let pad = byte == PIN_PADDING;
+        valid &= (!padding & byte.is_ascii_digit()) | (pad & (i >= MIN_PIN_DIGITS));
+        padding = pad;
+    }
+    valid
+}
+
+// Only an explicit VERIFY supplies a fresh grant for PIN Always
+// (SP 800-73pt1-5 §3.2.1). No grant is serialized.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum PinGrant {
+    None,
+    Session,
+    Fresh,
+}
+
 pub(super) struct Pins {
-    pub pin_ok: bool,
+    pub grant: PinGrant,
     pub pin_tries: u8,
     pub puk_tries: u8,
     pub pin_limit: u8,
@@ -47,7 +74,7 @@ enum Operation<'a> {
 impl Pins {
     pub const fn new() -> Self {
         Self {
-            pin_ok: false,
+            grant: PinGrant::None,
             pin_tries: 0,
             puk_tries: 0,
             pin_limit: 0,
@@ -58,13 +85,23 @@ impl Pins {
         }
     }
 
+    pub fn verified(&self) -> bool {
+        self.grant != PinGrant::None
+    }
+
+    pub fn consume_fresh_grant(&mut self) {
+        if self.grant == PinGrant::Fresh {
+            self.grant = PinGrant::Session;
+        }
+    }
+
     pub fn reset(&mut self) {
-        self.pin_ok = false;
+        self.grant = PinGrant::None;
     }
 
     fn invalidate(&mut self) -> Sw {
         self.available = false;
-        self.pin_ok = false;
+        self.reset();
         Sw::UNABLE_TO_PROCESS
     }
 
@@ -116,22 +153,18 @@ impl Pins {
     fn load(
         &mut self,
         bytes: &mut [u8; STATE_LEN],
-        installing: bool,
         p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Sw> {
         match p.storage.load(Record::PivState, bytes) {
             Ok(STATE_LEN)
                 if bytes[VERSION] == FORMAT_VERSION
-                    && matches!(bytes[PIN_LIMIT], 1..=MAX_RETRIES)
-                    && matches!(bytes[PUK_LIMIT], 1..=MAX_RETRIES)
+                    && valid_limits(bytes[PIN_LIMIT], bytes[PUK_LIMIT])
                     && bytes[PIN_REMAINING] <= bytes[PIN_LIMIT]
-                    && bytes[PUK_REMAINING] <= bytes[PUK_LIMIT] =>
+                    && bytes[PUK_REMAINING] <= bytes[PUK_LIMIT]
+                    && valid_pin(&bytes[PIN_VALUE..PUK_VALUE]) =>
             {
                 self.refresh(bytes);
                 Ok(())
-            }
-            Err(crate::platform_api::StorageError::Missing) if installing => {
-                self.defaults(RETRIES, RETRIES, p)
             }
             _ => Err(self.invalidate()),
         }
@@ -143,7 +176,7 @@ impl Pins {
     ) -> Result<(), Sw> {
         self.reset();
         let mut record = Secret::new(p.memory);
-        self.load(&mut record.bytes, true, p)
+        self.load(&mut record.bytes, p)
     }
 
     pub(super) fn ready(&self) -> Result<(), Sw> {
@@ -168,19 +201,31 @@ impl Pins {
         p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<u32, Sw> {
         use crate::mechanisms::pin::{Credential, Error};
-        self.ready()?;
         let (value, counter, limit_index) = match op {
             Operation::ChangePuk(_) | Operation::ResetRetry(_) => {
                 (PUK_VALUE..STATE_LEN, PUK_REMAINING, PUK_LIMIT)
             }
             Operation::Verify | Operation::ChangePin(_) => {
-                self.reset();
                 (PIN_VALUE..PUK_VALUE, PIN_REMAINING, PIN_LIMIT)
             }
         };
         let mut record = Secret::new(p.memory);
         let bytes = &mut record.bytes;
-        self.load(bytes, false, p)?;
+        self.load(bytes, p)?;
+        // A blocked credential takes precedence. Format errors (0x6A80) must
+        // preserve authorization and counters (SP 800-73pt2-5 §§3.2.1–3.2.3).
+        if bytes[counter] == 0 {
+            return Err(Sw::AUTHENTICATION_BLOCKED);
+        }
+        let valid = match op {
+            Operation::Verify => valid_pin(input),
+            Operation::ChangePin(new) => valid_pin(input) && valid_pin(new),
+            Operation::ChangePuk(_) => true,
+            Operation::ResetRetry(new) => valid_pin(new),
+        };
+        if !valid {
+            return Err(Sw::WRONG_DATA);
+        }
         let limit = bytes[limit_index];
         let result = Credential::new(bytes, value, counter, limit).and_then(|mut credential| {
             credential.verify(input, &mut |record| {
@@ -199,25 +244,37 @@ impl Pins {
             Error::Persistence => self.invalidate(),
             #[cfg(any(feature = "admin", feature = "openpgp"))]
             Error::NoSpace => Sw::NOT_ENOUGH_MEMORY,
+            #[cfg(any(feature = "admin", feature = "openpgp"))]
             Error::Length => Sw::WRONG_LENGTH,
             Error::Blocked => Sw::AUTHENTICATION_BLOCKED,
-            Error::Retries(n) => Sw::retries(n),
+            Error::Retries(n) => {
+                // A failed RESET charges the PUK but revokes the PIN grant.
+                if !matches!(op, Operation::ChangePuk(_)) {
+                    self.reset();
+                }
+                Sw::retries(n)
+            }
         })?;
 
         // Mutate the same validated record only after both retry commits.
         match op {
             Operation::Verify => {
-                self.pin_ok = true;
+                self.grant = PinGrant::Fresh;
                 return Ok(0);
             }
             Operation::ChangePuk(new) => bytes[PUK_VALUE..].copy_from_slice(new),
             Operation::ChangePin(new) | Operation::ResetRetry(new) => {
-                self.reset();
                 bytes[PIN_REMAINING] = self.pin_limit;
                 bytes[PIN_VALUE..PUK_VALUE].copy_from_slice(new);
             }
         }
         self.save(bytes, p)?;
+        // RESET preserves ordinary PIN access but replaces the verified PIN.
+        match op {
+            Operation::ChangePin(_) => self.grant = PinGrant::Session,
+            Operation::ResetRetry(_) => self.consume_fresh_grant(),
+            _ => {}
+        }
         Ok(0)
     }
 
@@ -228,29 +285,21 @@ impl Pins {
         data: &[u8],
         p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<u32, Sw> {
-        // VERIFY: P1=00 verifies (or queries with empty data); P1=FF logs
-        // out and requires empty data. P2 must identify the PIN (80).
         let mode = mechanism::verify_mode(h.p1, data.is_empty()).ok_or(Sw::WRONG_P1P2)?;
         Self::reference(h, false)?;
         self.ready()?;
-        if matches!(mode, VerifyMode::Logout) {
-            if !data.is_empty() {
-                return Err(Sw::WRONG_LENGTH);
-            }
-            self.reset();
-            return Ok(0);
-        }
-        if data.is_empty() {
-            return if self.pin_ok {
+        match mode {
+            VerifyMode::Logout if data.is_empty() => {
+                self.reset();
                 Ok(0)
-            } else {
-                Err(Sw::retries(self.pin_tries))
-            };
+            }
+            VerifyMode::Query if self.verified() => Ok(0),
+            VerifyMode::Query => Err(Sw::retries(self.pin_tries)),
+            VerifyMode::Authenticate if data.len() == VALUE_BYTES => {
+                self.authenticate(Operation::Verify, data, p)
+            }
+            _ => Err(Sw::WRONG_LENGTH),
         }
-        if data.len() != VALUE_BYTES {
-            return Err(Sw::WRONG_LENGTH);
-        }
-        self.authenticate(Operation::Verify, data, p)
     }
 
     #[inline(never)]
@@ -276,6 +325,7 @@ impl Pins {
         } else {
             Operation::ChangePin(new)
         };
+        self.ready()?;
         self.authenticate(op, old, p)
     }
 }

@@ -20,6 +20,10 @@ impl Piv {
         w: &mut SessionWorkspace,
         p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<u32, Sw> {
+        // Reselecting the active applet normally skips installation.
+        if self.needs_reload {
+            self.install(p)?;
+        }
         self.select_classic(&mut w.classic_with(p.memory), p)
     }
     pub fn reset(
@@ -55,6 +59,9 @@ impl Piv {
         w: &mut SessionWorkspace,
         p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Sw> {
+        if self.needs_reload {
+            return Err(Sw::UNABLE_TO_PROCESS);
+        }
         if h.ins == INS_GENERAL_AUTHENTICATE && h.p2 != reference::MANAGEMENT {
             let edwards_stream = h.p1 == wire_alg::EDDSA_STREAM && self.config[0] != 0;
             let mut a = if edwards_stream {

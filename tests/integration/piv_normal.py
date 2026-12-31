@@ -30,6 +30,7 @@ from pq_reference import MLKEM512PrivateKey, MLKEM512PublicKey, mldsa_mu
 AID = bytes.fromhex("a000000308000010000100")
 PIN = b"123456\xff\xff"
 KEY = bytes(range(1, 9)) * 3
+DEFAULT_ALGORITHMS = bytes.fromhex("01e00516e1531554e3e6e2e5e8e9e4e7")
 IDS = [0x11, 0x53, 0x14, 0xE0, 0xE1, 7, 5, 0x16, 0x15]
 # ISO 7816 extended case 2: CLA/GET VERSION/P1/P2, zero marker, Le16=1.
 CCID_EXTENDED_GET_VERSION = bytes.fromhex("00fd0000000001")
@@ -241,6 +242,15 @@ def directory_and_move(c):
     c.generate(0, 0x9C)
     c.cmd("occupied_destination", 0xF6, 0x9C, 0x9A, status=0x6A80)
     c.cmd("clear_destination", 0xF6, 0xFF, 0x9C)
+    if c.host_only("zero-length PIV key record"):
+        # 9C has a certificate. A corrupt key must not look like a certificate-only slot.
+        signature_record = 0x12
+        c.wire.command(f"RECORD {signature_record} ")
+        c.cmd("invalid_directory_key", 0xF7, 1, 0, status=0x6900)
+        c.cmd("move_over_empty_record", 0xF6, 0x9C, 0x9A, status=0x6900)
+        assert c.wire.command(f"SIZE {signature_record}") == bytes(4)
+        c.cmd("delete_corrupt_key", 0xF6, 0xFF, 0x9C)
+        assert c.get(0x5FC10A) == certificate
     c.cmd("move_to_signature", 0xF6, 0x9C, 0x9A)
     c.wire.command("RESET")
     c.select()
@@ -346,7 +356,7 @@ def management_rotation(c):
 def algorithm_configuration(c):
     c.wire.command("RESET")
     c.select()
-    expected = bytes.fromhex("01e00516e1531554e3e6e2e5e8e9e4e7")
+    expected = DEFAULT_ALGORITHMS
     assert c.cmd("public_algorithm_configuration", 0xEE, 1, 0) == expected
     c.cmd("unauthorized_algorithm_write", 0xEE, 2, 0, expected, le=None, status=0x6982)
     c.auth()
@@ -383,7 +393,7 @@ def retry_configuration(c):
     c.auth()
     c.cmd("retry_limits_need_pin", 0xFA, 4, 5, status=0x6982)
     c.verify()
-    for pin, puk in ((0, 5), (4, 16)):
+    for pin, puk in ((0, 5), (11, 5), (4, 16)):
         c.cmd("invalid_retry_limits", 0xFA, pin, puk, status=0x6A86)
     c.cmd("retry_limits_reject_data", 0xFA, 4, 5, b"x", status=0x6700)
     c.cmd("set_distinct_retry_limits", 0xFA, 4, 5)
@@ -408,8 +418,8 @@ def retry_configuration(c):
             assert fields(c.cmd("failed_retry_write_preserves_limits", 0xF7, 0, reference))[6] == bytes([limit, limit])
     c.auth()
     c.verify()
-    c.cmd("maximum_retry_limits", 0xFA, 15, 15)
-    assert fields(c.cmd("maximum_retry_metadata", 0xF7, 0, 0x80))[6] == b"\x0f\x0f"
+    c.cmd("maximum_retry_limits", 0xFA, 10, 15)
+    assert fields(c.cmd("maximum_retry_metadata", 0xF7, 0, 0x80))[6] == b"\x0a\x0a"
     c.auth()
     c.verify()
     c.cmd("restore_retry_limits", 0xFA, 3, 3)
@@ -1425,8 +1435,19 @@ def slots(c):
     c.cmd("absent_metadata", 0xF7, 0, 0x9A, status=0x6A88)
     c.cmd("delete", 0xF6, 0xFF, 0x82, le=None)
     c.generate(0, 0x9C)
-    c.verify()
     digest = hashlib.sha256(b"once").digest()
+    c.verify()
+    changed_pin = b"7654321\xff"
+    c.cmd("change_pin", 0x24, 0, 0x80, PIN + changed_pin, le=None)
+    c.cmd("change_preserves_pin_status", 0x20, 0, 0x80, le=None)
+    c.ga(0, 0x9C, digest, status=0x6982)
+    c.cmd("verify_changed_pin", 0x20, 0, 0x80, changed_pin, le=None)
+    c.cmd("reset_pin", 0x2C, 0, 0x80, b"12345678" + PIN, le=None)
+    c.cmd("reset_preserves_pin_status", 0x20, 0, 0x80, le=None)
+    c.ga(0, 0x9C, digest, status=0x6982)
+    c.cmd("reset_bad_puk", 0x2C, 0, 0x80, b"0000000087654321", le=None, status=0x63C2)
+    c.get(0x5FC109, status=0x6982)
+    c.verify()
     c.ga(0, 0x9C, digest)
     c.cmd("query_does_not_reauthorize_always_pin", 0x20, 0, 0x80, le=None)
     c.ga(0, 0x9C, digest, status=0x6982)
@@ -1440,29 +1461,21 @@ def reset_and_persistence(c, issuer_key, issuer):
     new = bytes(range(24))
     c.cmd("rotate_management", 0xFF, 0xFF, 0xFF, bytes([0x0A, 0x9B, 24]) + new, le=None)
     c.auth(new)
-    original_config = c.cmd("read_algorithms", 0xEE, 1, 0)
-    config = bytes.fromhex("0122055152531554e3e6e2e5e8e9e4e7")
-    c.cmd("write_algorithms", 0xEE, 2, 0, bytes(config), le=None)
+    config = b"\x00\x22" + DEFAULT_ALGORITHMS[2:]  # Disable extensions and remap Ed25519.
+    c.cmd("write_algorithms", 0xEE, 2, 0, config, le=None)
     c.wire.command("RESET")
     c.select()
-    assert c.cmd("persistent_algorithms", 0xEE, 1, 0) == bytes(config)
+    assert c.cmd("persistent_algorithms", 0xEE, 1, 0) == config
     c.cmd("reset_clears_pin", 0x20, 0, 0x80, le=None, status=0x63C5)
     c.auth(new)
-    for i in range(5):
-        c.cmd(
-            "block_pin", 0x20, 0, 0x80, b"00000000", le=None, status=0x63C4 - i if i < 4 else 0x6983
-        )
-    for i in range(4):
-        c.cmd(
-            "block_puk",
-            0x24,
-            0,
-            0x81,
-            b"0000000012345678",
-            le=None,
-            status=0x63C3 - i if i < 3 else 0x6983,
-        )
-    c.cmd("factory_reset", 0xFB, le=None)
+    for remaining in reversed(range(5)):
+        c.cmd("block_pin", 0x20, 0, 0x80, b"00000000", le=None, status=0x63C0 + remaining)
+    for remaining in reversed(range(4)):
+        c.cmd("block_puk", 0x24, 0, 0x81, b"0000000012345678", le=None, status=0x63C0 + remaining)
+    c.cmd("piv_reset", 0xFB, le=None)
+    assert c.cmd("reset_session_algorithms", 0xEE, 1) == DEFAULT_ALGORITHMS
+    c.wire.command("RESET")
+    c.select()
     c.auth()
     c.verify()
     c.cmd("reset_deleted_key", 0xF7, 0, 0x9C, status=0x6A88)
@@ -1472,19 +1485,13 @@ def reset_and_persistence(c, issuer_key, issuer):
         + tlv(0x71, b"\0")
         + tlv(0xFE, b""),
     )
-    assert c.cmd("reset_preserved_algorithms", 0xEE, 1, 0) == bytes(config)
     assert c.public(2, 0xF9).public_numbers() == issuer_key.public_key().public_numbers()
     assert c.cmd("reset_preserves_issuer_name", 0xF5, 0, 0xF9) == b"F\0"
-    generated = c.cmd("generate_with_preserved_algorithm", 0x47, 0, 0x9A,
-                      bytes.fromhex("ac03800122"))
-    public = fields(fields(generated)[0x7F49])[0x86]
-    assert len(public) == 32
-    metadata = fields(c.cmd("preserved_algorithm_metadata", 0xF7, 0, 0x9A))
-    assert metadata[1] == b"\x22" and fields(metadata[4])[0x86] == public
-    proof = x509.load_der_x509_certificate(c.cmd("attestation_after_factory_reset", 0xF9, 0x9A))
+    # Ed25519 must work under its default ID after reboot, signed by the retained issuer.
+    public = c.generate(3)
+    proof = x509.load_der_x509_certificate(c.cmd("attestation_after_piv_reset", 0xF9, 0x9A))
     issuer_key.public_key().verify(proof.signature, proof.tbs_certificate_bytes, ec.ECDSA(hashes.SHA384()))
-    assert proof.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw) == public
-    c.cmd("restore_algorithms", 0xEE, 2, 0, original_config, le=None)
+    assert proof.public_key() == public
 
 
 def run(wire, progress=None, report=None, *, hardware=False):

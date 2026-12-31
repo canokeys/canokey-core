@@ -5,7 +5,13 @@ use super::wire::{
     ga_field, ga_tag, ins::*, key_tag, limits, metadata_tag, object_tlv, policy, reference,
     wire_alg,
 };
-use super::{codec, ga::Ga, import::Import, pin::Pins, repository as repo};
+use super::{
+    codec,
+    ga::Ga,
+    import::Import,
+    pin::{PinGrant, Pins},
+    repository as repo,
+};
 use crate::platform_api::alg;
 use crate::platform_api::{CryptoScratch, StreamOperation};
 use crate::runtime::workspace::SessionWorkspace;
@@ -117,11 +123,10 @@ pub struct Piv {
     pub(super) pins: Pins,
     // Management-key authentication grant, unrelated to the ADMIN applet PIN.
     admin: bool,
-    // PIN_ALWAYS permits one private operation per successful PIN verification.
-    pin_grant_consumed: bool,
     auth_mode: AuthMode,
     challenge: [u8; 16],
     config: [u8; repo::CONFIG_BYTES],
+    needs_reload: bool,
     request: Request,
     response: ResponseBacking,
     used: usize,
@@ -169,10 +174,10 @@ impl Piv {
         Self {
             pins: Pins::new(),
             admin: false,
-            pin_grant_consumed: false,
             auth_mode: AuthMode::None,
             challenge: [0; 16],
             config: repo::DEFAULT_CONFIG,
+            needs_reload: false,
             request: Request::None,
             response: ResponseBacking::Memory,
             used: 0,
@@ -204,7 +209,6 @@ impl Piv {
         // cancel_classic clears the retained agreement below.
         self.pins.reset();
         self.admin = false;
-        self.pin_grant_consumed = false;
         self.last_touch = None;
         self.auth_clear(p);
         self.cancel_classic(w, p);
@@ -444,16 +448,16 @@ impl Piv {
     }
     #[inline(never)]
     fn check_private(&self, pin_policy: u8) -> Result<(), Sw> {
-        if pin_policy != policy::PIN_NEVER
-            && (!self.pins.pin_ok || (pin_policy == policy::PIN_ALWAYS && self.pin_grant_consumed))
-        {
-            return Err(Sw::SECURITY_STATUS_NOT_SATISFIED);
+        match (pin_policy, self.pins.grant) {
+            (policy::PIN_NEVER, _)
+            | (policy::PIN_ONCE, PinGrant::Session | PinGrant::Fresh)
+            | (policy::PIN_ALWAYS, PinGrant::Fresh) => Ok(()),
+            _ => Err(Sw::SECURITY_STATUS_NOT_SATISFIED),
         }
-        Ok(())
     }
     fn authorize_private(&mut self, pin_policy: u8) -> Result<(), Sw> {
         self.check_private(pin_policy)?;
-        self.pin_grant_consumed = true;
+        self.pins.consume_fresh_grant();
         Ok(())
     }
     fn touch(
@@ -490,13 +494,7 @@ impl Piv {
         match h.ins {
             // Exact SELECT-by-name belongs to the global AID router.
             canokey_protocol::apdu::INS_SELECT => Err(Sw::WRONG_P1P2),
-            INS_VERIFY => {
-                let r = self.pins.verify(h, &w.input[..self.used], p);
-                if r.is_ok() && (self.used == super::pin::VALUE_BYTES || h.p1 == 0xff) {
-                    self.pin_grant_consumed = false;
-                }
-                r
-            }
+            INS_VERIFY => self.pins.verify(h, &w.input[..self.used], p),
             INS_CHANGE_REFERENCE_DATA | INS_RESET_RETRY_COUNTER => {
                 self.pins.change(h, &w.input[..self.used], p)
             }
@@ -567,20 +565,16 @@ impl Piv {
                 r.map(|_| 0)
             }
             INS_SET_RETRIES => {
-                // P1/P2 are the new PIN/PUK retry limits (1..15), not selectors.
+                // P1/P2 carry the new PIN/PUK retry limits.
                 // This command also resets both secrets and revokes grants.
                 if self.used != 0 {
                     return Err(Sw::WRONG_LENGTH);
                 }
-                if h.p1 < 0x01
-                    || h.p1 > super::pin::MAX_RETRIES
-                    || h.p2 < 0x01
-                    || h.p2 > super::pin::MAX_RETRIES
-                {
+                if !super::pin::valid_limits(h.p1, h.p2) {
                     return Err(Sw::WRONG_P1P2);
                 }
                 self.authorized()?;
-                if !self.pins.pin_ok {
+                if !self.pins.verified() {
                     return Err(Sw::SECURITY_STATUS_NOT_SATISFIED);
                 }
                 self.admin = false;
@@ -603,7 +597,12 @@ impl Piv {
                 self.admin = false;
                 self.pins.reset();
                 self.last_touch = None;
-                self.reset_persistent(p)?;
+                // A failed reset can leave credentials and mapping from different commits.
+                if let Err(error) = Self::reset_persistent(&mut self.pins, p) {
+                    self.needs_reload = true;
+                    return Err(error);
+                }
+                self.config = repo::DEFAULT_CONFIG;
                 Ok(0)
             }
             INS_CONFIG => {

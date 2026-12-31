@@ -6,10 +6,14 @@ A nearby reader can replace the URI with a phishing link, and repeated writes
 consume Flash endurance.
 
 The NDEF file is 1024 bytes, including the two-byte big-endian message length.
-Storage keeps only the written prefix; bytes past it read as zero. A write that
-starts past the prefix first extends it with zeros in 256-byte chunks, so an
-interrupted write leaves only bytes that already read as zero. Records written
-by earlier firmware at the full 1024 bytes remain valid unchanged.
+Storage keeps the written prefix (1 to 1024 bytes). Reads past the prefix
+return zeros and writes past it fill the gap with zeros.
+
+On empty storage, installation writes the default 15-byte Capability Container
+(CC) first, then the initial URI. If only the default CC exists, startup adds
+the missing URI. Any other incomplete pair or invalid record length stops
+installation without overwriting data or resetting permissions.
+
 The Capability Container's read and write access bytes are at offsets 13 and
 14. A value of `0x00` permits access without authentication. A value of
 `0xff` denies the corresponding access.

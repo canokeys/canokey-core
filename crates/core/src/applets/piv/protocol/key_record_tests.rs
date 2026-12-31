@@ -177,19 +177,16 @@ fn truncated_seed_and_invalid_key_types_never_reach_crypto() {
 }
 
 #[test]
-fn absent_keys_and_stale_origin_zero_records_never_load_material() {
-    for size in [None, Some(0), Some(1 + 32 + repo::FIXED_META)] {
+fn missing_and_invalid_key_records_never_load_material() {
+    for (size, status) in [
+        (None, Sw::REFERENCE_NOT_FOUND),
+        (Some(0), Sw::UNABLE_TO_PROCESS),
+        (Some(1 + 32 + repo::FIXED_META), Sw::UNABLE_TO_PROCESS),
+    ] {
         let mut store = Store::key(alg::P256);
         store.bytes[1 + 32 + repo::ORIGIN - repo::META_VERSION] = 0;
         store.size = size;
-        rejected(
-            &mut store,
-            if size == Some(39) {
-                Sw::UNABLE_TO_PROCESS
-            } else {
-                Sw::REFERENCE_NOT_FOUND
-            },
-        );
+        rejected(&mut store, status);
         assert_eq!(store.material_reads, 0);
     }
 }
@@ -351,7 +348,7 @@ fn decapsulation_clears_stream_and_local_output_on_every_exit() {
         Some(Ok(32)),
     ] {
         let mut piv = Piv::new();
-        piv.pins.pin_ok = true;
+        piv.pins.grant = PinGrant::Fresh;
         let mut workspace = SessionWorkspace::new();
         let mut crypto = Streaming {
             final_result,
@@ -417,7 +414,7 @@ fn stream_validation_and_pin_precede_touch_and_one_use_grant() {
         Err(Sw::SECURITY_STATUS_NOT_SATISFIED)
     );
     assert_eq!((device.samples, crypto.initialized), (0, 0));
-    piv.pins.pin_ok = true;
+    piv.pins.grant = PinGrant::Fresh;
     // A complete template missing its ciphertext must not take the gesture.
     piv.begin(h, &mut workspace, &mut platform!()).unwrap();
     piv.consume(&[0x7c, 2, 0x82, 0], &mut workspace, &mut platform!())
@@ -428,7 +425,6 @@ fn stream_validation_and_pin_precede_touch_and_one_use_grant() {
     );
     piv.close(&mut workspace, &mut platform!());
     assert_eq!(device.samples, 0);
-    assert!(!piv.pin_grant_consumed);
 
     let command = kem_command();
     piv.begin(h, &mut workspace, &mut platform!()).unwrap();
@@ -444,7 +440,6 @@ fn stream_validation_and_pin_precede_touch_and_one_use_grant() {
     );
     piv.close(&mut workspace, &mut platform!());
     assert_eq!((device.samples, crypto.finalized), (0, 0));
-    assert!(!piv.pin_grant_consumed);
 
     for cancelled in [true, false] {
         device.cancelled = cancelled;
@@ -458,11 +453,9 @@ fn stream_validation_and_pin_precede_touch_and_one_use_grant() {
         let result = piv.finish(h, 256, &mut workspace, &mut platform!());
         if cancelled {
             assert_eq!(result, Err(Sw::EXECUTION_ERROR));
-            assert!(!piv.pin_grant_consumed);
             assert_eq!(crypto.finalized, 0);
         } else {
             assert_eq!(result, Ok((36, Sw::SUCCESS)));
-            assert!(piv.pin_grant_consumed);
             assert_eq!((device.samples, crypto.finalized), (3, 1));
         }
         piv.close(&mut workspace, &mut platform!());
@@ -532,7 +525,7 @@ fn general_authenticate_rejects_f9_before_key_access() {
     };
     let mut piv = Piv::new();
     let mut workspace = SessionWorkspace::new();
-    piv.pins.pin_ok = true;
+    piv.pins.grant = PinGrant::Fresh;
     let mut command = [0; 6 + 48];
     command[..6].copy_from_slice(&[
         ga_tag::TEMPLATE,
@@ -559,7 +552,7 @@ fn general_authenticate_rejects_f9_before_key_access() {
         (h.cla, h.p1) = (cla, p1);
         assert_eq!(piv.begin(h, &mut workspace, &mut p), Err(Sw::WRONG_P1P2));
     }
-    assert!(piv.pins.pin_ok && !piv.pin_grant_consumed);
+    assert!(piv.pins.grant == PinGrant::Fresh);
     assert_eq!(device.samples, 0);
 }
 

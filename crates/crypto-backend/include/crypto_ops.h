@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-// Core-owned C crypto facades (crates/crypto-backend/c) imported by
-// canokey-crypto-backend. Product-supplied callbacks are in platform_callbacks.h.
+// Core-owned native crypto interfaces, including the Rust digest exports.
+// Product-supplied callbacks are in platform_callbacks.h.
 #ifndef CK_NATIVE_CRYPTO_OPS_H
 #define CK_NATIVE_CRYPTO_OPS_H
 #include <stddef.h>

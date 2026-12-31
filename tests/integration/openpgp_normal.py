@@ -311,8 +311,9 @@ def pin_regressions(c, wire, host):
     c.cmd("unauthorized_retry_policy", 0xf2, data=bytes([4, 5, 6]), status=0x6982)
     c.verify(0x81)
     c.cmd("short_pw1", 0x20, 0, 0x81, b"1234", status=0x6700)
-    for status in (0x63c2, 0x63c1, 0x6983):
+    for status in (0x63c2, 0x63c1, 0x63c0):
         c.cmd("wrong_pw1", 0x20, 0, 0x81, b"123465", status=status)
+    c.cmd("pw1_already_blocked", 0x20, 0, 0x81, b"123456", le=None, status=0x6983)
     c.reset()
     c.verify(0x81)
     c.select()

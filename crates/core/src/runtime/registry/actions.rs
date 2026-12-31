@@ -97,6 +97,8 @@ impl RegistryView<'_> {
                     return Err(Sw::SECURITY_STATUS_NOT_SATISFIED);
                 }
                 self.reset_sessions(p);
+                #[cfg(feature = "piv")]
+                crate::applets::piv::Piv::check_factory_reset(p)?;
                 use crate::runtime::config;
                 self.admin.resetting = true;
                 match config::begin_reset(p.storage) {

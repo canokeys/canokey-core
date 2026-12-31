@@ -11,8 +11,8 @@ The native adapters in `crates/crypto-backend/c/` provide cryptographic primitiv
 |---|---|
 | SELECT | Full 11-byte AID, nine-byte right-truncated AID, or legacy five-byte RID; other prefix lengths are rejected; repeated selection preserves PIN and management authorization and abandons transient streams and challenges. |
 | VERIFY / logout | `20 00 80` with eight bytes verifies PIN; empty queries status. `20 FF 80` revokes PIN authorization. |
-| CHANGE REFERENCE DATA | `24 00 80/81`, old and new eight-byte PIN/PUK. |
-| RESET RETRY COUNTER | `2C 00 80`, eight-byte PUK and new PIN; does not grant PIN authorization. |
+| CHANGE REFERENCE DATA | `24 00 80/81`, old and new eight-byte PIN/PUK. Changing the PIN grants session access. Changing the PUK preserves PIN status. |
+| RESET RETRY COUNTER | `2C 00 80`, eight-byte PUK and new PIN; success restores both counters and preserves PIN status. A PUK mismatch revokes PIN access and charges only the PUK. |
 | GET CHALLENGE / version / serial | `84`, `FD`, `F8`, zero P1/P2. Versions come from the same CMake release fields as C. |
 | GET / PUT DATA | `CB/DB 3F FF`, `5C <tag>`; PUT requires management authorization. PIN protects biometric and printed objects. |
 | GENERAL AUTHENTICATE | `87 <algorithm> <slot>`, `7C` template; ordinary slots only, key-specific PIN and touch policies. AES-192 external and mutual management authentication use slot 9B, P1=00/0A. |
@@ -22,9 +22,9 @@ The native adapters in `crates/crypto-backend/c/` provide cryptographic primitiv
 | Metadata / directory | `F7 00 <reference>` or `F7 01 00`; public keys, policies, origin, default-credential and retry information. |
 | Container name | `F5 00/01 <slot>` reads/writes up to 78 bytes of valid UTF-16LE; writes require management authorization and nonempty names must be unique. |
 | Move / delete | `F6 <destination/FF> <source>`; management authorization, ordinary slots only, certificates stay in place. |
-| Retry limits | `FA <PIN limit> <PUK limit>`, empty body; both management and PIN authorization, limits 1..15, resets credentials and revokes grants. |
-| Factory reset | `FB 00 00`, empty body; requires both PIN and PUK blocked. Preserves F9 key/certificate and algorithm mapping. |
-| ADMIN PIV reset | In ADMIN, `04 00 00`, empty body, verified ADMIN PIN; revokes PIV session grants and resets PIV credentials/ordinary keys/objects. Preserves F9 and algorithm mapping. |
+| Retry limits | `FA <PIN limit> <PUK limit>`, empty body; both management and PIN authorization, PIN limit 1–10 and PUK limit 1–15, resets credentials and revokes grants. |
+| PIV reset | `FB 00 00`, empty body, both PIN and PUK blocked. Restores PIV defaults and preserves F9. |
+| ADMIN PIV reset | In ADMIN, `04 00 00`, empty body, verified ADMIN PIN. Same effect as PIV `FB`. |
 | Algorithm mapping | `EE 01/02 00` reads/writes the 16-byte configuration; writes require management authorization. |
 | Attestation | `F9 <slot> 00`, empty body; generated keys only, no authentication, P-384 F9 signer and provisioned F9 certificate required. |
 
@@ -142,8 +142,8 @@ The 16-byte mapping record holds the enable byte, then the wire IDs of Ed25519,
 RSA-3072, RSA-4096, X25519, secp256k1, P-521, SM2, ML-DSA-65, ML-KEM-768,
 ML-DSA-44, ML-KEM-512, Ed448, X448, ML-DSA-87 and ML-KEM-1024. The default is
 `01 E0 05 16 E1 53 15 54 E3 E6 E2 E5 E8 E9 E4 E7`.
-Installation and PIV-only reset require a valid mapping on provisioned devices. An
-incompatible mapping requires erasing and reprovisioning the affected storage.
+Custom mappings survive applet selection and power cycles. After a PIV or
+device reset, clients that need custom IDs must reapply them with `EE 02`.
 All extension IDs must be unique and avoid reserved values, including TDEA03;
 validation also applies with extensions disabled. TDEA keys are unsupported.
 Neither expanded private keys nor complete long messages are stored.
@@ -181,27 +181,42 @@ SHA-384. The response is an 18-segment plan with at most
 key is regenerated for the hashing and response passes, restarting its stream
 after issuer signing can overwrite PKE.
 
+## PIN and PUK
+
+[SP 800-73pt2-5](https://doi.org/10.6028/NIST.SP.800-73pt2-5) §§2.4.3 and
+3.2.1–3.2.3 define the eight-byte fields and security status transitions.
+A PIN contains 6–8 ASCII digits padded on the right with `0xFF`. VERIFY checks
+the supplied PIN, CHANGE PIN checks both fields and RESET RETRY COUNTER checks
+only the replacement PIN. A PUK accepts any eight binary bytes.
+
+Blocking takes precedence over format checks. A malformed PIN in a correctly
+sized command returns `0x6A80` without comparison, writes or grant changes.
+Mismatches follow the [shared retry rules](../architecture/pin-mechanism.md#durable-retry-order).
+An empty VERIFY reports `0x63C0` for a blocked PIN. After either successful
+PIN replacement, PIN Always requires a fresh explicit VERIFY.
+
+The PIN retry ceiling follows [SP 800-73pt1-5](https://doi.org/10.6028/NIST.SP.800-73pt1-5)
+Table 4. CanoKey retains its NFC extension. The Discovery Object advertises
+no VCI (`0x40`). Part 2 Table 2 requires VCI for contactless PIN verification
+and change, and excludes ordinary contactless PUK changes and PIN resets.
+
 ## Storage and lifecycle design
 
-ADMIN, OpenPGP and PIV use the [shared PIN mechanism](../architecture/pin-mechanism.md).
-Applet adapters retain retry-charging and authorization semantics. PIV's
-21-byte PIN/PUK record contains a version, two retry counters, two retry limits,
-and two eight-byte credentials. The session retains retry counts, limits,
-factory-default flags and the PIN grant. Installation and credential operations
-load the pair into a scoped buffer and wipe it on every return. Neither secret
-is cached across commands. A read or commit failure invalidates the metadata
-and revokes PIN authorization until the applet reloads the record. Only
-installation may create a missing record.
-Verification persistently decrements the selected PIN/PUK counter before
-comparison so that cutting power cannot bypass the charge. A match restores
-the retry limit before granting authorization. The prepaid decrement costs
-one extra Flash write on success. Verification patches only that retry byte. Full credential
-changes still publish both credentials and their metadata atomically.
+The 21-byte PIN/PUK record stores a version, two retry counters, two limits
+and both eight-byte credentials. Installation rejects malformed PINs and
+limits outside the supported ranges. Only retry metadata, factory-default
+flags and session authorization remain in memory between commands. A read
+or commit failure invalidates the metadata and revokes PIN access until reload.
+
 Algorithm mapping updates validate the input and atomically patch the fixed
 16-byte record before updating the session cache. Repeated identical mappings
 still write: this infrequent command omits readback/deduplication to reduce ROM.
 
 PIV records use hexadecimal filenames `0e`..`4c`, with no directory prefix.
+A missing key record means the slot has no key. A zero-length record fails
+metadata validation with `6900`. Authorized deletion (`F6 FF`) can still
+remove a malformed ordinary key record.
+
 Keys store a version-2 discriminator byte, private material, the name bytes,
 then six fixed bytes: footer version 3, algorithm, origin, PIN policy, touch
 policy and name length. Unnamed ECC and 32-byte seed records therefore fit the
@@ -215,15 +230,19 @@ PQ generation still publishes only after the final public response chunk.
 Object limits are 6568 bytes per certificate, 3040 per other large object
 and 128 for admin data. Empty `53 00` certificate writes delete the object.
 PUT and key replacement use staging and atomic rename. Interrupted writes
-keep the previous committed record. Provisioning uses a completion marker
-to resume an interrupted explicit reset. Initial provisioning preserves the initialized
-PIN/PUK record; a missing marker with established key/object storage fails closed.
-PIV-only reset (`FB` or ADMIN `04`) preserves F9 and the stored algorithm
-mapping, including when interrupted. A missing or invalid mapping on an
-established card prevents PIV-only reset. [ADMIN factory reset](admin-pass.md#product-capabilities)
-restores the default mapping and clears the F9 name and policy overrides
-while retaining its private key and certificate. Both resets regenerate
-CCC and CHUID and replace the existing objects directly.
+keep the previous committed record.
+
+First installation and PIV reset (`FB` or ADMIN `04`) share a pending marker.
+Startup resumes a pending operation or initializes empty PIV storage. Missing
+or invalid records on a completed installation stop startup without restoring
+credentials. If a storage error interrupts `FB`, reselect PIV to reload the
+records and complete any pending reset before sending more commands.
+
+PIV reset restores the default PIN, PUK, retry limits, management key and
+algorithm mapping. It removes ordinary keys and objects, regenerates CCC and
+CHUID, and preserves F9. [ADMIN factory reset](admin-pass.md#command-admission)
+also clears the F9 label and policy overrides while retaining the issuer key
+and certificate.
 
 `protocol.rs` owns command dispatch and session state. Its child modules handle
 management authentication, keys, metadata, staged objects, provisioning and
@@ -256,7 +275,7 @@ reset. The parser rejects duplicate GA tags and invalid DER.
 From the Core checkout:
 
 ```sh
-cmake -S . -B build/piv -DCANOKEY_PROFILE=piv
+cmake -S . -B build/piv -DCANOKEY_PROFILE=piv -DENABLE_TESTS=ON
 cmake --build build/piv
 ctest --test-dir build/piv --output-on-failure
 ```

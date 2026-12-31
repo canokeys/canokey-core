@@ -54,13 +54,11 @@ pub(crate) enum Error {
     Persistence,
     #[cfg(any(feature = "admin", feature = "openpgp"))]
     NoSpace,
-    #[cfg(any(feature = "admin", feature = "openpgp", feature = "piv"))]
-    #[cfg_attr(
-        all(feature = "piv", not(any(feature = "admin", feature = "openpgp"))),
-        expect(dead_code)
-    )]
+    #[cfg(any(feature = "admin", feature = "openpgp"))]
     Length,
+    /// Already blocked before comparison.
     Blocked,
+    /// Failed comparison, including the attempt that exhausted retries.
     Retries(u8),
 }
 
@@ -94,7 +92,7 @@ impl<'a> Credential<'a> {
             limit,
         })
     }
-    /// The caller validates protocol lengths and revokes any previous grant.
+    /// The applet owns format checks and grant transitions.
     /// `commit` atomically persists the changed retry counter. Any error is uncertain:
     /// callers must discard/reload cached state and must not grant authorization.
     pub(crate) fn verify(
@@ -121,10 +119,7 @@ impl<'a> Credential<'a> {
         // combining the length difference without early exit on secret data.
         let stored = &self.bytes[self.value.clone()];
         if !compare(input, stored) {
-            return Err(match self.bytes[self.counter] {
-                0 => Error::Blocked,
-                n => Error::Retries(n),
-            });
+            return Err(Error::Retries(self.bytes[self.counter]));
         }
         self.bytes[self.counter] = self.limit;
         commit(self.bytes)
