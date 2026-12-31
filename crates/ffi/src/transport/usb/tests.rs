@@ -464,12 +464,25 @@ fn usb_controller_control_endpoints_mailboxes_and_reset() {
             assert_ne!(ck_hid_io_epoch(), epoch);
             assert_eq!(ck_ccid_io_generation(), generation);
             assert!(controller().timer.is_some() && controller().ready);
+
+            // A HID IN completion can interrupt before the main loop services
+            // a CCID-only reset. The unrelated lease must still be retired.
+            assert_eq!(ck_usb_submit(EP_HID_IN, payload.as_ptr(), 64, 0), 1);
+            setup(
+                INTERFACE_OUT,
+                SET_INTERFACE,
+                0,
+                u16::from(INTERFACES.ccid()),
+                0,
+            );
+            status();
+            complete(EP_HID_IN);
+            assert_ne!(ck_usb_tx_idle(EP_HID_IN), 0);
+            assert!(!global_reset_pending());
         }
         #[cfg(feature = "usb-webusb")]
-        {
-            web::scenario();
-            generation = ck_ccid_io_generation();
-        }
+        web::scenario();
+        generation = ck_ccid_io_generation();
         // SETUP always reopens EP0 before dispatching the request.
         let opens = controller().data_opens;
         let stalled = controller().stall_writes[1];

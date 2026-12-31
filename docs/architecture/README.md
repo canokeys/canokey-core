@@ -138,7 +138,7 @@ maps applet names to what it compiles, exactly once:
 
 | Crate | Maps applets to |
 | --- | --- |
-| platform-api | the `storage-staging` contract |
+| platform-api | the `storage-staging` contract and applet-specific crypto methods |
 | crypto-backend | Shared Rust capabilities and C primitives (`platform-hmac`, `platform-mac`, `platform-key`, …) |
 | ffi | C-callback capabilities (`storage`, `platform-device`, `platform-serial`) |
 
@@ -149,7 +149,9 @@ exception.
 [crypto-backend](../../crates/crypto-backend/Cargo.toml) maps applets to
 [shared Rust capabilities](../../third_party/canokey-crypto/rust/README.md)
 from the same checkout as the C library. The serialized backend owns one
-native token. PASS selects HMAC-SHA1. OATH selects all three HMACs. CTAP
+native token. PASS requires the HMAC-SHA1 method in the platform contract.
+A native backend built without `platform-hmac` cannot implement that contract
+when PASS is enabled. OATH selects all three HMACs. CTAP
 selects SHA-256 and HMAC-SHA256/512. Core maps MAC selectors and clears
 unused output bytes. `c/mac_crypto.c` checks native reservations against
 the ABI used by Rust.

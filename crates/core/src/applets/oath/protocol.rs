@@ -613,6 +613,7 @@ mod parameter_tests {
     struct NoMac;
     impl crate::platform_api::Crypto for NoMac {
         canokey_platform_api::unsupported_crypto!(
+            hmac_sha1,
             p384_sign,
             sha256,
             aes256_cbc,
@@ -628,9 +629,6 @@ mod parameter_tests {
         fn random(&mut self, out: &mut [u8]) -> Result<(), CryptoError> {
             out.fill(0x5a);
             Ok(())
-        }
-        fn hmac_sha1(&mut self, _: &[u8; 20], _: &[u8], _: &mut [u8; 20]) {
-            panic!("parameter rejection must precede MAC operations")
         }
     }
     struct NoPresence;

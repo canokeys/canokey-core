@@ -15,6 +15,7 @@ const PREVIOUS: &[u8] = b"previous certificate";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Operation {
     Begin,
+    Target,
     Append,
     Commit,
     Abort,
@@ -72,6 +73,7 @@ impl Storage for Stage {
     }
     fn stage_target(&mut self, record: Record, _: Option<u32>) -> Result<(), StorageError> {
         assert_eq!(record, Record::CtapCertificate);
+        self.call(Operation::Target)?;
         self.bound = true;
         Ok(())
     }
@@ -95,6 +97,7 @@ impl Storage for Stage {
 struct NoCrypto;
 impl Crypto for NoCrypto {
     canokey_platform_api::unsupported_crypto!(
+        hmac_sha1,
         p384_sign,
         sha256,
         aes256_cbc,
@@ -109,9 +112,6 @@ impl Crypto for NoCrypto {
     }
     fn mac(&mut self, _: u8, _: &[u8], _: &[u8], _: &mut [u8; 64]) -> Result<(), CryptoError> {
         panic!("staging must not calculate MACs")
-    }
-    fn hmac_sha1(&mut self, _: &[u8; 20], _: &[u8], _: &mut [u8; 20]) {
-        panic!("staging must not calculate PASS HMACs")
     }
 }
 struct NoTouch {
@@ -207,8 +207,31 @@ fn authorized_complete_certificate_publishes_once_without_abort() {
     assert_eq!(fixture.storage.committed, FRAGMENT);
     assert_eq!(
         fixture.storage.calls,
-        vec![Operation::Begin, Operation::Append, Operation::Commit]
+        vec![
+            Operation::Begin,
+            Operation::Target,
+            Operation::Append,
+            Operation::Commit
+        ]
     );
+}
+
+#[test]
+fn failed_certificate_binding_releases_stage_before_command_cleanup() {
+    let mut fixture = Fixture::new();
+    fixture.storage.fail = Some(Operation::Target);
+    let mut admin = Admin::new();
+    let mut p = fixture.platform();
+    assert_eq!(
+        admin.begin(header(), &Grants { admin: true }, &mut p),
+        Err(Sw::UNABLE_TO_PROCESS)
+    );
+    admin.abort_transaction(&mut p);
+    assert_eq!(
+        fixture.storage.calls,
+        [Operation::Begin, Operation::Target, Operation::Abort]
+    );
+    assert_eq!(fixture.storage.committed, PREVIOUS);
 }
 
 #[test]

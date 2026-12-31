@@ -166,7 +166,7 @@ impl OpenPgp {
                 }
                 p.storage.stage_begin().map_err(io)?;
                 p.storage
-                    .stage_target(CERTS[self.occurrence], None)
+                    .stage_target_or_abort(CERTS[self.occurrence], None)
                     .map_err(repo::space)?;
                 Request::Certificate
             }
@@ -223,10 +223,6 @@ impl OpenPgp {
         p.memory.wipe(&mut w.key.bytes);
         p.memory.wipe(w.input);
         self.import = Import::new();
-    }
-    pub fn response_preemptable(&self, total: u32) -> bool {
-        matches!(self.response, Response::Certificate(_))
-            || total > canokey_protocol::apdu::RESPONSE_PREEMPT_BYTES as u32
     }
     pub fn close(
         &mut self,

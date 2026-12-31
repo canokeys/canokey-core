@@ -43,6 +43,7 @@ impl Device for Hardware {
 }
 impl Crypto for Hardware {
     canokey_platform_api::unsupported_crypto!(
+        hmac_sha1,
         p384_sign,
         sha256,
         aes256_cbc,
@@ -56,9 +57,6 @@ impl Crypto for Hardware {
         panic!("configuration cannot run crypto")
     }
     fn mac(&mut self, _: u8, _: &[u8], _: &[u8], _: &mut [u8; 64]) -> Result<(), CryptoError> {
-        unreachable!()
-    }
-    fn hmac_sha1(&mut self, _: &[u8; 20], _: &[u8], _: &mut [u8; 20]) {
         unreachable!()
     }
 }

@@ -17,7 +17,7 @@ openpgp = ["platform-random", "platform-rsa", "platform-x25519", "canokey-platfo
 piv = ["platform-random", "platform-stream", "platform-rsa", "platform-x25519", "canokey-platform-api/piv"]
 ctap = ["platform-mac", "canokey-crypto-native/sha256", "canokey-crypto-native/hmac-sha512", "platform-stream", "platform-key", "canokey-platform-api/ctap"]
 # PASS uses the fixed-key SHA-1 interface. OATH uses the MAC selector.
-platform-hmac = ["canokey-crypto-native/hmac-sha1"]
+platform-hmac = ["canokey-platform-api/pass", "canokey-crypto-native/hmac-sha1"]
 platform-key = ["canokey-crypto-native/ecc-workspace"]
 platform-rsa = ["platform-key"]
 platform-x25519 = ["platform-key"]

@@ -43,5 +43,3 @@ pub const MORE_DATA_SW1: u8 = 0x61;
 // Case-2 GET RESPONSE: CLA 00, INS C0, P1/P2 00, Le 00 (256 bytes).
 pub const GET_RESPONSE: [u8; SHORT_HEADER_BYTES] = [0x00, 0xc0, 0x00, 0x00, 0x00];
 pub const RESPONSE_CHAIN_LIMIT: usize = 256;
-// Shared applet response-preemption policy; bounded short responses retain ownership.
-pub const RESPONSE_PREEMPT_BYTES: usize = 288;

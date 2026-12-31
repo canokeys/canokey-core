@@ -45,33 +45,26 @@ immutable until IN completion; a second request stays queued while IN is busy.
 The `hid-usb` fixture verifies these rules and the USB fixture checks that both
 CCID and WebUSB progress dispatch reach the foreign-HID service.
 
-Completed WebUSB responses retain same-owner authorization until timeout or
-actual takeover. A queued CCID APDU or slot power command, or a valid-channel HID PING/CBOR/WINK
-may immediately take a completed session with no input chain and either no unread Core response or an explicitly
-abandonable applet response source. Polling, keyboard activity, HID INIT/CANCEL and continuation reports
-do not trigger takeover. EP0 reception/execution/transmission remain exclusive.
-The main-loop admission clears WebUSB ownership before resetting Core, so an
-old WebUSB timeout cannot revoke the next owner's grant. USB interrupts and
-progress callbacks never perform this Core inspection or reset.
+### USB ownership and resets
 
-`usb-sessions` covers immediate CCID/HID takeover, same-owner grant retention,
-partial-response protection, pending EP0 bytes, INIT/CANCEL isolation and stale
-timeout cleanup. Certificate/object cursors and explicit crypto streams may be
-abandoned. Ordinary response continuations retain their lease.
+Completing a WebUSB response preserves the card selection and authorization
+for the next command. A CCID transfer or slot power request can take over
+only after EP0 has released its bytes and Core can yield. Input chains,
+unread responses (including certificate cursors and crypto streams) and
+retained workspace state block takeover regardless of response size.
+The main loop releases the old WebUSB session before resetting Core.
+Slot-status polling, keyboard traffic and HID INIT/CANCEL do not take over.
 
-Source admission follows the legacy full-profile sizes (256 response bytes,
-288 command-buffer bytes), not the current chunk size. OpenPGP certificates
-are always abandonable. Other OpenPGP results above 288 bytes use a source.
-PIV object cursors, crypto streams and attestation generators are abandonable,
-as are its results above 288 bytes. NDEF reads above 288 bytes and CTAP results
-above 256 bytes use sources.
-The runtime still excludes input chains and the transport still excludes
-controller-owned bytes. Taking over calls the existing response close/reset
-path, which erases workspace and revokes grants before admitting the new owner.
+Native HID can borrow the workspace while preserving an idle card context.
+Inline control reports need no workspace loan. A USB `SET_INTERFACE` resets
+only the selected interface, so other endpoints still receive completions
+while the main loop processes the reset. Resetting the APDU owner during
+a HID loan marks the retained context for revocation. Core clears its grants
+at handoff before admitting another APDU. Resetting HID releases its staging
+and native session without cancelling another interface's response.
 
-CCID PowerOn/PowerOff use the same completed-WebUSB admission as APDU Transfer.
-They revoke the WebUSB grant immediately when preemption is allowed; an ordinary
-pending continuation still excludes them. The USB session fixture verifies ATR
-and inactive-slot status, grant revocation, delayed WebUSB cleanup isolation and
-PowerOn waiting until GET RESPONSE completes. Slot-status discovery alone does
-not request takeover.
+A bus reset or configuration change invalidates all class mailboxes. The
+global generation keeps class admission closed until the main loop finishes
+cleanup for that generation, including the shared Core reset. IRQs never
+enter Core. The `usb-sessions` fixture exercises cross-interface ownership,
+staged HID input, live responses, grant revocation and slot power.

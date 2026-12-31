@@ -58,24 +58,6 @@ impl Slot<'_> {
         }
     }
 }
-pub trait Crypto {
-    fn hmac(&mut self, key: &[u8; KEY_LENGTH], challenge: &[u8], output: &mut [u8; KEY_LENGTH]);
-}
-pub fn challenge_response(
-    slot: Slot<'_>,
-    challenge: &[u8],
-    output: &mut [u8; KEY_LENGTH],
-    crypto: &mut (impl Crypto + ?Sized),
-) -> Result<(), Error> {
-    if challenge.len() > CHALLENGE_LIMIT {
-        return Err(Error::Length);
-    }
-    let Slot::Hmac(key) = slot else {
-        return Err(Error::Kind);
-    };
-    crypto.hmac(key, challenge, output);
-    Ok(())
-}
 pub fn write_output(slot: Slot<'_>, output: &mut [u8]) -> Result<usize, Error> {
     let Slot::Static { password, enter } = slot else {
         return Ok(0);

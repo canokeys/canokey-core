@@ -8,7 +8,8 @@ publish = false
 [features]
 default = []
 # Applet contracts compiled into this crate. Applets that stage record updates
-# need the staging contract; ADMIN and PASS use no applet-gated contracts.
+# need the staging contract. PASS requires fixed-key HMAC-SHA-1.
+pass = []
 oath = ["storage-staging"]
 openpgp = ["storage-staging"]
 piv = ["storage-staging"]

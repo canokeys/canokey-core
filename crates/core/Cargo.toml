@@ -30,7 +30,7 @@ static-backend = []
 default = []
 # Applets forward only their names; each dependency maps names to its own needs.
 admin = []
-pass = []
+pass = ["canokey-platform-api/pass"]
 oath = ["canokey-platform-api/oath"]
 openpgp = ["canokey-platform-api/openpgp"]
 piv = ["canokey-platform-api/piv"]

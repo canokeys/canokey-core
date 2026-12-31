@@ -75,6 +75,17 @@ pub trait Storage {
     fn stage_target(&mut self, _record: Record, _total: Option<u32>) -> Result<(), StorageError> {
         Ok(())
     }
+    /// Bind after stage_begin, before transferring cleanup to the command.
+    /// A failed bind has no command owner yet, so release it here.
+    #[cfg(feature = "storage-staging")]
+    fn stage_target_or_abort(
+        &mut self,
+        record: Record,
+        total: Option<u32>,
+    ) -> Result<(), StorageError> {
+        self.stage_target(record, total)
+            .inspect_err(|_| self.stage_abort())
+    }
     #[cfg(feature = "storage-staging")]
     fn stage_append(&mut self, _bytes: &[u8]) -> Result<(), StorageError> {
         Err(StorageError::Unavailable)
@@ -112,6 +123,7 @@ pub trait Storage {
         }
         Ok(())
     }
+    /// Success initializes the whole output. A short read must return an error.
     fn read_at(
         &mut self,
         _record: Record,

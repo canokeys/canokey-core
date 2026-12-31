@@ -54,27 +54,25 @@ Run `cargo test -p canokey-transport` and the owning products' transport
 and USB composition suites. A host test does not qualify physical USB/RF IO or
 prove an embedded stack budget; the linked product ELF needs its own review.
 
-`ccid::Transport<P, I>` shares envelope draining, dispatch, reply and endpoint
-completion state. `Buffered` retains one short APDU for CanoKey; receive uses a
-no-op backend and cannot enter the application. `Streaming` retains only begin
-and timeout metadata and feeds the product's existing application owner.
-`ShortApdu` supplies the common CanoKey card contract: slot/control-envelope
-validation precedence, automatic voltage selection, read-only T=1 parameters,
-ATR and success sentinel. Products alias this policy instead of copying its
-validation. Streaming checks the complete header before reserving application
-input; buffered receive stays application-free until dispatch.
-GetParameters matches ATR BWI6/CWI5 and IFSC254: at the declared 4 MHz clock,
-BWI1 would expire before the 500 ms time-extension interval. The common logical
-slot may activate on an accepted short APDU, including after PowerOff; power
-and USB reset still revoke application selection and authentication. The facade owns reply storage and its in-flight
-lease. `Polling<P>` handles asynchronous status/cancel with only a five-byte
-prefix and cannot borrow a backend. Header progress and remaining u32 payload
-are separate counters, so UINT32_MAX payloads cannot overflow header addition.
-Neither ingress strategy admits extended APDUs; NFC admission is independent.
-Completed TRANSFER dispatch checks HID ownership again: a context-preserving
-HID control can start after CCID header admission. Refusal returns `6400`
-without arming or entering the backend; slot-status polling remains available.
+`ccid::Transport<P>` buffers one short APDU. A complete, validated XfrBlock
+header may reserve transport ownership. A refused request drains its declared
+body without entering the application. Dispatch checks HID ownership again
+because a control report can arrive after header admission. Refusal returns
+`0x6400` without arming a time extension. Slot-status polling stays available.
+The facade owns reply storage until endpoint completion.
 
+`ShortApdu` supplies slot and control validation, automatic voltage selection,
+read-only T=1 parameters, ATR and the success sentinel. GetParameters matches
+ATR BWI6/CWI5 and IFSC254. At 4 MHz, BWI1 would expire before the 500 ms
+time-extension interval. An accepted short APDU can activate an inactive
+slot. Slot power and bus resets revoke selection and authorization.
+
+`Polling<P>` uses the same header validation for asynchronous status and
+cancel requests. It retains at most five body bytes and has no backend.
+After a timeout, an incomplete header is discarded. With a complete header,
+the receiver drains the rest of the declared body and reports a length error
+for that sequence. Separate header and payload counters support the full
+`u32` length range without adding the header size to the payload length.
 
 `ctaphid::Session<P>` owns channel allocation, framing, receipt timestamps,
 sequence checks, response splitting and final endpoint completion. Static

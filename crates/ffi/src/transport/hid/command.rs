@@ -127,6 +127,9 @@ pub unsafe fn reset<P: Provider>() {
     // SAFETY: The serialized main loop owns Core, and this call uses the installed Provider.
     unsafe {
         hid().reset(&mut RequestScratch::<P>(core::marker::PhantomData));
+        #[cfg(feature = "usb-device")]
+        engine::with_core::<P, _>(|core, p| core.reset_hid(p));
+        #[cfg(not(feature = "usb-device"))]
         engine::reset::<P>();
     }
 }

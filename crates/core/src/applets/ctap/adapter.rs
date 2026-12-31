@@ -15,7 +15,7 @@ impl<S: canokey_platform_api::Storage + ?Sized> canokey_ctap::platform_api::Cert
     fn begin(&mut self) -> Result<(), Self::Error> {
         self.0.stage_begin()?;
         self.0
-            .stage_target(crate::platform_api::Record::CtapCertificate, None)
+            .stage_target_or_abort(crate::platform_api::Record::CtapCertificate, None)
     }
     fn append(&mut self, bytes: &[u8]) -> Result<(), Self::Error> {
         self.0.stage_append(bytes)

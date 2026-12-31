@@ -3,7 +3,6 @@
 #[cfg(feature = "ctap")]
 use super::owners::OWNER_CTAP;
 use super::owners::{OWNER_INVALID, OWNER_NFC, OWNER_WEBUSB};
-#[cfg(any(feature = "ctap", feature = "pass"))]
 use crate::platform_api::Platform;
 #[cfg(any(feature = "ctap", feature = "pass"))]
 use canokey_protocol::response::StatusWord as Sw;
@@ -17,12 +16,14 @@ impl common::OwnerPolicy for CanoKeyOwners {
     const EXTENDED_USB: u8 = OWNER_WEBUSB;
 }
 #[cfg(feature = "ctap")]
-pub struct NativeHandoff {
-    previous: Option<u8>,
+pub enum NativeHandoff {
+    None,
+    Retained(u8),
+    Revoked,
 }
 #[cfg(feature = "ctap")]
 impl common::Handoff for NativeHandoff {
-    const INITIAL: Self = Self { previous: None };
+    const INITIAL: Self = Self::None;
     fn recover<C, R: Dispatch<C>>(
         &mut self,
         owner: &mut Option<u8>,
@@ -31,7 +32,16 @@ impl common::Handoff for NativeHandoff {
     ) {
         if *owner == Some(OWNER_CTAP) {
             router.yield_native(context);
-            *owner = self.previous.take();
+            *owner = match core::mem::replace(self, Self::None) {
+                Self::Retained(id) => Some(id),
+                Self::Revoked => {
+                    // HID has now released the workspace. Clear the old card
+                    // grants before any APDU can reach the retained applet.
+                    router.reset(context);
+                    None
+                }
+                Self::None => None,
+            };
         }
     }
 }
@@ -59,13 +69,37 @@ impl Core {
             runtime: Runtime::with_router(super::registry::Registry::new()),
         }
     }
+    /// A class reset cannot close a foreign response or erase a borrowed
+    /// workspace. Revoke a suspended APDU context at its next handoff.
+    pub fn reset_apdu_interface(
+        &mut self,
+        interface: u8,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
+    ) {
+        if self.runtime.owner() == Some(interface) {
+            self.runtime.reset(p);
+        }
+        #[cfg(feature = "ctap")]
+        if matches!(self.runtime.handoff_mut(), NativeHandoff::Retained(id) if *id == interface) {
+            *self.runtime.handoff_mut() = NativeHandoff::Revoked;
+        }
+    }
+
+    #[cfg(feature = "ctap")]
+    pub fn reset_hid(&mut self, p: &mut Platform<'_, impl crate::platform_api::Backends>) {
+        if self.runtime.owner() == Some(OWNER_CTAP) {
+            self.runtime.router_mut().reset_ctap(p);
+        }
+    }
+
     #[cfg(feature = "ctap")]
     pub fn begin_ctap(&mut self, p: &mut Platform<'_, impl crate::platform_api::Backends>) {
         // Admission has excluded pending APDU input/output and endpoint TX.
         // Keep card context separate from the temporary execution owner.
         if self.runtime.owner() != Some(OWNER_CTAP) {
             let previous = self.runtime.replace_owner(Some(OWNER_CTAP));
-            self.runtime.handoff_mut().previous = previous;
+            *self.runtime.handoff_mut() =
+                previous.map_or(NativeHandoff::None, NativeHandoff::Retained);
         }
         self.runtime.router_mut().close_ctap(p);
     }

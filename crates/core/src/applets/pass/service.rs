@@ -4,7 +4,9 @@ use crate::applets::pass::{
     codec::{FILE_SIZE, Layout},
     domain::{self, Error, Slot, SlotIndex},
 };
-use crate::platform_api::{Memory, Platform, Record, Storage, StorageError};
+#[cfg(feature = "pass")]
+use crate::platform_api::{Crypto as _, Platform};
+use crate::platform_api::{Memory, Record, Storage, StorageError};
 pub struct Pass {
     slots: [u8; FILE_SIZE],
     available: bool,
@@ -135,6 +137,7 @@ impl Pass {
     pub fn touch(&self, index: u8, out: &mut [u8]) -> Result<usize, Error> {
         domain::write_output(self.slot(index)?, out)
     }
+    #[cfg(feature = "pass")]
     pub fn challenge(
         &self,
         index: u8,
@@ -142,18 +145,15 @@ impl Pass {
         out: &mut [u8; super::domain::KEY_LENGTH],
         p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Error> {
-        domain::challenge_response(self.slot(index)?, input, out, &mut Crypto(p.crypto))
-    }
-}
-struct Crypto<'a, C: crate::platform_api::Crypto + ?Sized>(&'a mut C);
-impl<C: crate::platform_api::Crypto + ?Sized> domain::Crypto for Crypto<'_, C> {
-    fn hmac(
-        &mut self,
-        key: &[u8; super::domain::KEY_LENGTH],
-        input: &[u8],
-        out: &mut [u8; super::domain::KEY_LENGTH],
-    ) {
-        self.0.hmac_sha1(key, input, out);
+        let slot = self.slot(index)?;
+        if input.len() > domain::CHALLENGE_LIMIT {
+            return Err(Error::Length);
+        }
+        let Slot::Hmac(key) = slot else {
+            return Err(Error::Kind);
+        };
+        p.crypto.hmac_sha1(key, input, out);
+        Ok(())
     }
 }
 

@@ -363,6 +363,7 @@ pub struct Polling<P: Policy> {
     frame: Frame,
     prefix: [u8; POLL_PREFIX_BYTES],
     last: u32,
+    draining: bool,
     pub ended: bool,
     pub cancelled: bool,
     policy: PhantomData<P>,
@@ -378,6 +379,7 @@ impl<P: Policy> Polling<P> {
             frame: Frame::new(),
             prefix: [0x00; POLL_PREFIX_BYTES],
             last: 0,
+            draining: false,
             ended: false,
             cancelled: false,
             policy: PhantomData,
@@ -394,14 +396,23 @@ impl<P: Policy> Polling<P> {
         output: &mut [u8; HEADER + POLL_REPLY_BYTES],
     ) -> Option<usize> {
         if self.receiving() && now.wrapping_sub(self.last) >= RECEIVE_TIMEOUT_MS {
-            self.frame = Frame::new();
             self.prefix.fill(0x00);
+            // Preserve the declared boundary and sequence until the late body
+            // is drained. A partial header has no trusted length to drain.
+            if self.frame.has_header() {
+                self.draining = true;
+            } else {
+                // Match Transport::timeout: drop the packet that exposed the
+                // expired header instead of parsing its suffix as a command.
+                self.frame = Frame::new();
+                return None;
+            }
         }
         self.last = now;
         let prefix = &mut self.prefix;
         let trailing = self.frame.feed(bytes, |fragment| {
             if let Fragment::Body { offset, bytes } = fragment {
-                if offset < prefix.len() {
+                if !self.draining && offset < prefix.len() {
                     let length = bytes.len().min(prefix.len() - offset);
                     prefix[offset..offset + length].copy_from_slice(&bytes[..length]);
                 }
@@ -415,9 +426,15 @@ impl<P: Policy> Polling<P> {
         let length = self.frame.length();
         let slot = header[SLOT_OFFSET];
         let kind = response_type(command);
-        let mut error = if slot != 0x00 { BAD_SLOT } else { SLOT_BUSY };
+        let receive_error = if self.draining || trailing != 0 {
+            BAD_LENGTH
+        } else {
+            0x00
+        };
+        let mut error = P::validate(header, receive_error);
         let mut reply_bytes = 0;
-        if trailing == 0 && slot == 0x00 {
+        if error == 0x00 {
+            error = SLOT_BUSY;
             match command {
                 POWER_OFF if length == 0 => {
                     self.ended = true;
@@ -471,6 +488,7 @@ impl<P: Policy> Polling<P> {
             0x00,
         );
         self.frame = Frame::new();
+        self.draining = false;
         self.prefix.fill(0x00);
         Some(HEADER + reply_bytes)
     }

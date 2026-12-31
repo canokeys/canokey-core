@@ -32,7 +32,7 @@ use crate::sys::ck_usb_dcd_stall;
 use crate::sys::ck_usb_dcd_start;
 use crate::sys::ck_usb_dcd_stop;
 use crate::sys::ck_usb_dcd_write;
-use crate::transport::ccid::io::{ck_ccid_io_generation, ck_ccid_packet_out, ck_ccid_packet_reset};
+use crate::transport::ccid::io::{ck_ccid_packet_out, ck_ccid_packet_reset};
 #[cfg(feature = "usb-hid")]
 use crate::transport::hid::io::{ck_hid_packet_out, ck_hid_packet_reset};
 #[cfg(feature = "usb-keyboard")]
@@ -82,6 +82,9 @@ struct UsbState {
     control_in: ControlIn,
     // IRQ and main loop share lifecycle acknowledgement and IN leases under
     // the USB mask.
+    // Only bus/configuration resets close admission for all classes.
+    // SET_INTERFACE advances just the affected mailbox's generation.
+    global_generation: u32,
     lifecycle: canokey_transport::usb::Lifecycle,
     tx: [Tx; 4],
     control: [u8; CONTROL_BUFFER_BYTES],
@@ -97,6 +100,7 @@ static mut USB: UsbState = UsbState {
     control_source: canokey_core::runtime::usb::bos::Descriptor::Bos,
     descriptor_active: false,
     control_in: ControlIn::new(),
+    global_generation: 0,
     lifecycle: canokey_transport::usb::Lifecycle::new(),
     tx: [Tx::EMPTY; 4],
     control: [0; CONTROL_BUFFER_BYTES],
@@ -194,6 +198,7 @@ unsafe fn endpoints(enabled: bool) {
     unsafe {
         #[cfg(feature = "usb-webusb")]
         crate::transport::webusb::lifecycle_reset();
+        USB.global_generation = USB.global_generation.wrapping_add(1);
         USB.device.configured = false;
         for ep in EP_KEYBOARD..=EP_CCID {
             reset_pipe(ep, enabled && INTERFACES.endpoint(ep as u16), false);
@@ -206,13 +211,20 @@ unsafe fn endpoints(enabled: bool) {
 unsafe fn ready() -> bool {
     // SAFETY: The caller holds the USB interrupt mask while accessing controller and endpoint state.
     unsafe {
-        (&*core::ptr::addr_of!(USB.lifecycle)).ready(USB.device.configured, ck_ccid_io_generation())
+        (&*core::ptr::addr_of!(USB.lifecycle)).ready(USB.device.configured, USB.global_generation)
     }
+}
+
+pub(super) fn global_reset_pending() -> bool {
+    // SAFETY: The mask protects both generations, including during deconfiguration.
+    usb_locked(|| unsafe {
+        !(&*core::ptr::addr_of!(USB.lifecycle)).ready(true, USB.global_generation)
+    })
 }
 
 pub(crate) fn service_generation() -> u32 {
     // SAFETY: The USB interrupt mask serializes the mailbox access inside this closure.
-    usb_locked(|| unsafe { ck_ccid_io_generation() })
+    usb_locked(|| unsafe { USB.global_generation })
 }
 
 /// A reset IRQ during main-loop cleanup invalidates the captured generation.
@@ -221,7 +233,7 @@ pub(crate) fn service_complete(generation: u32) -> bool {
     // SAFETY: The USB interrupt mask serializes the mailbox access inside this closure.
     usb_locked(|| unsafe {
         let Some(changed) = (&mut *core::ptr::addr_of_mut!(USB.lifecycle))
-            .complete(generation, ck_ccid_io_generation())
+            .complete(generation, USB.global_generation)
         else {
             return false;
         };
@@ -339,6 +351,7 @@ pub unsafe fn ck_usb_bus_reset() {
             USB.control_web = false;
         }
         ck_usb_dcd_ready(0);
+        USB.global_generation = USB.global_generation.wrapping_add(1);
         reset_software_pipes();
         USB.suspended = false;
         (&mut *core::ptr::addr_of_mut!(USB.device)).reset();

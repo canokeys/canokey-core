@@ -808,6 +808,10 @@ impl Registry {
     ) -> Result<(), Sw> {
         self.ctap.read(offset, out, &mut self.workspace, p)
     }
+    pub(super) fn reset_ctap(&mut self, p: &mut Platform<'_, impl crate::platform_api::Backends>) {
+        self.ctap.reset(&mut self.workspace, p);
+        self.workspace.wipe_active(p.memory);
+    }
     pub fn close_ctap(&mut self, p: &mut Platform<'_, impl crate::platform_api::Backends>) {
         self.ctap.close(&mut self.workspace, p);
         self.workspace.classic_with(p.memory).clear(p.memory);

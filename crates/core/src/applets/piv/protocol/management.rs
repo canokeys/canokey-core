@@ -65,14 +65,12 @@ impl Piv {
                         .map_err(|_| Sw::UNABLE_TO_PROCESS)?;
                 } else {
                     out[4..20].copy_from_slice(&self.challenge);
-                    let mut expected = [0; 16];
+                    // Keep the expected ciphertext only in the pending exchange.
+                    // auth_clear wipes even partial AES output on failure.
+                    let challenge = (&out[4..20]).try_into().unwrap();
                     p.crypto
-                        .aes192(key, &self.challenge, &mut expected)
+                        .aes192(key, challenge, &mut self.challenge)
                         .map_err(|_| Sw::UNABLE_TO_PROCESS)?;
-                    // In External mode this field now holds the expected
-                    // ciphertext, not the random plaintext sent to the host.
-                    self.challenge = expected;
-                    p.memory.wipe(&mut expected);
                 }
                 self.memory(20);
                 return Ok(20);

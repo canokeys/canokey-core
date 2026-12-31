@@ -3,12 +3,9 @@
 use super::wire::{ins::INS_PUT, otp_selector};
 use crate::{
     Platform,
-    applets::pass::{
-        domain::{CHALLENGE_LIMIT, KEY_LENGTH, Slot},
-        service::Pass,
-    },
+    applets::pass::{domain::CHALLENGE_LIMIT, service::Pass},
 };
-use canokey_platform_api::{Device as _, Memory as _};
+use canokey_platform_api::Device as _;
 use canokey_protocol::{apdu::Header, response::StatusWord as Sw};
 
 pub(super) fn matches(h: Header) -> bool {
@@ -40,15 +37,22 @@ pub(super) fn execute(
     if data.len() > CHALLENGE_LIMIT {
         return Err(Sw::WRONG_LENGTH);
     }
-    let index = u8::from(h.p1 == otp_selector::CHALLENGE_SLOT_2);
-    let pass = pass.ok_or(Sw::INS_NOT_SUPPORTED)?;
-    if !matches!(pass.slot(index), Ok(Slot::Hmac(_))) {
-        return Err(Sw::FILE_NOT_FOUND);
+    #[cfg(not(feature = "pass"))]
+    {
+        let _ = pass;
+        Err(Sw::INS_NOT_SUPPORTED)
     }
-    let mut result = [0; KEY_LENGTH];
-    pass.challenge(index, data, &mut result, p)
-        .map_err(crate::applets::pass::status)?;
-    output[..KEY_LENGTH].copy_from_slice(&result);
-    p.memory.wipe(&mut result);
-    Ok(KEY_LENGTH)
+    #[cfg(feature = "pass")]
+    {
+        use crate::applets::pass::domain::KEY_LENGTH;
+        use canokey_platform_api::Memory as _;
+        let index = u8::from(h.p1 == otp_selector::CHALLENGE_SLOT_2);
+        let pass = pass.ok_or(Sw::INS_NOT_SUPPORTED)?;
+        let mut result = [0; KEY_LENGTH];
+        pass.challenge(index, data, &mut result, p)
+            .map_err(|_| Sw::FILE_NOT_FOUND)?;
+        output[..KEY_LENGTH].copy_from_slice(&result);
+        p.memory.wipe(&mut result);
+        Ok(KEY_LENGTH)
+    }
 }

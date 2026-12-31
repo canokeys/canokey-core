@@ -35,6 +35,8 @@ enum ck_crypto_workspace {
   CK_HASH_STATE_BYTES = 256,
   CK_STREAM_DATA_BYTES = 2384,
   CK_STREAM_DATA_ALIGN = 8,
+  CK_MLDSA_STAGE_BYTES = 1888,
+  CK_MLDSA87_PUBLIC_CHUNK_BYTES = 1312,
 };
 enum ck_key_operation {
   CK_KEY_GENERATE = 0x00,

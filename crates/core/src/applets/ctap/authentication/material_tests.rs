@@ -71,6 +71,7 @@ struct Primitives {
 }
 impl Crypto for Primitives {
     canokey_platform_api::unsupported_crypto!(
+        hmac_sha1,
         p384_sign,
         aes256_cbc,
         digest,
@@ -106,9 +107,6 @@ impl Crypto for Primitives {
     fn random(&mut self, out: &mut [u8]) -> Result<(), CryptoError> {
         out.fill(0x11);
         Ok(())
-    }
-    fn hmac_sha1(&mut self, _: &[u8; 20], _: &[u8], _: &mut [u8; 20]) {
-        unreachable!()
     }
     fn key_operation(
         &mut self,

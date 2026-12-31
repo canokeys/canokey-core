@@ -452,7 +452,8 @@ pub(super) mod tests {
         pub read_calls: usize,
         pub read_bytes: usize,
         pub mutations: usize,
-        aborts: usize,
+        pub aborts: usize,
+        pub fail_bind: bool,
         pub patch_bytes: usize,
         pub(crate) stage: Vec<u8>,
         stage_open: bool,
@@ -555,6 +556,9 @@ pub(super) mod tests {
         }
         fn stage_target(&mut self, record: Record, _: Option<u32>) -> Result<(), StorageError> {
             assert!(self.stage_open);
+            if self.fail_bind {
+                return Err(StorageError::NoSpace);
+            }
             self.stage_record = Some(record);
             Ok(())
         }
@@ -594,6 +598,7 @@ pub(super) mod tests {
     }
     impl Crypto for Records {
         canokey_platform_api::unsupported_crypto!(
+            hmac_sha1,
             p384_sign,
             sha256,
             aes256_cbc,
@@ -607,9 +612,6 @@ pub(super) mod tests {
             unreachable!()
         }
         fn random(&mut self, _: &mut [u8]) -> Result<(), CryptoError> {
-            unreachable!()
-        }
-        fn hmac_sha1(&mut self, _: &[u8; 20], _: &[u8], _: &mut [u8; 20]) {
             unreachable!()
         }
     }

@@ -217,19 +217,10 @@ impl Crypto for CryptoBackend {
             Err(CryptoError::Failure)
         }
     }
+    #[cfg(feature = "platform-hmac")]
     #[inline]
     fn hmac_sha1(&mut self, key: &[u8; 20], input: &[u8], out: &mut [u8; 20]) {
-        #[cfg(feature = "platform-hmac")]
-        {
-            use canokey_crypto_native::api::HmacSha1;
-            self._native.hmac_sha1(key, input, out);
-        }
-        #[cfg(not(feature = "platform-hmac"))]
-        {
-            // Without a provider this infallible ABI leaves output untouched.
-            // Callers needing a digest must enable platform-hmac; there is no
-            // failure return value as there is for mac/random.
-            let _ = (key, input, out);
-        }
+        use canokey_crypto_native::api::HmacSha1;
+        self._native.hmac_sha1(key, input, out);
     }
 }

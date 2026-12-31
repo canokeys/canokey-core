@@ -84,7 +84,14 @@ impl Storage for Backend {
     }
 }
 impl Crypto for Backend {
-    canokey_platform_api::unsupported_crypto!(p384_sign, digest, stream, rewind_public, aes192);
+    canokey_platform_api::unsupported_crypto!(
+        hmac_sha1,
+        p384_sign,
+        digest,
+        stream,
+        rewind_public,
+        aes192
+    );
     fn key_operation(
         &mut self,
         op: KeyOperation,
@@ -188,9 +195,6 @@ impl Crypto for Backend {
             }
         }
         Ok(())
-    }
-    fn hmac_sha1(&mut self, _: &[u8; 20], _: &[u8], _: &mut [u8; 20]) {
-        unreachable!()
     }
 }
 

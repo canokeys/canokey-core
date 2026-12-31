@@ -192,7 +192,7 @@ impl Session {
             self.upload.checksum.fill(0);
             p.storage.stage_begin().map_err(stage_status)?;
             p.storage
-                .stage_target(Record::CtapLargeBlob, Some(u32::from(length.get())))
+                .stage_target_or_abort(Record::CtapLargeBlob, Some(u32::from(length.get())))
                 .map_err(stage_status)?;
             self.upload.state = if required {
                 UploadState::TokenBound
@@ -482,6 +482,26 @@ mod tests {
         assert!(matches!(p.operation, Operation::Get(64)));
         assert_eq!((p.offset, p.total), (33, None));
         assert_eq!((p.protocol, p.auth_len), (0, None));
+    }
+
+    #[test]
+    fn failed_upload_binding_aborts_before_hash_initialization() {
+        let mut params = admission(b"\xa3\x02\x41x\x03\x00\x04\x11", 0).unwrap();
+        let mut storage = Records::default();
+        storage.fail_bind = true;
+        let mut session = Session::new();
+        let memory = canokey_platform_api::default_memory();
+        let mut backing = SessionWorkspace::new();
+        let mut workspace = backing.classic_with(&memory);
+        let mut crypto = Records::default();
+        let mut device = Records::default();
+        let mut p = Platform::new(&mut storage, &mut crypto, &mut device, &memory);
+        assert_eq!(
+            session.large_blob(&mut params, &mut workspace, &mut p),
+            Err(Status::LargeBlobFull)
+        );
+        session.abort_blob(&mut p);
+        assert_eq!(p.storage.aborts, 1);
     }
 
     #[test]

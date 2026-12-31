@@ -75,7 +75,15 @@ impl<P: Provider> Backend for Platform<P> {
     }
     fn reset(&mut self) {
         // SAFETY: The serialized main loop owns Core, and this call uses the installed Provider.
-        unsafe { engine::reset::<P>() }
+        unsafe {
+            #[cfg(feature = "usb-device")]
+            if !crate::transport::usb::global_reset_pending() {
+                return engine::with_core::<P, _>(|core, p| {
+                    core.reset_apdu_interface(OWNER_CCID, p)
+                });
+            }
+            engine::reset::<P>()
+        }
     }
     fn slot_power(&mut self) -> bool {
         // SAFETY: The serialized CCID loop owns the engine and uses the installed Provider for applet calls.

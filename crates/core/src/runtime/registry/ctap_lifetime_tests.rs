@@ -13,6 +13,7 @@ impl Storage for NoIo {
 }
 impl Crypto for NoIo {
     canokey_platform_api::unsupported_crypto!(
+        hmac_sha1,
         p384_sign,
         sha256,
         aes256_cbc,
@@ -27,9 +28,6 @@ impl Crypto for NoIo {
     }
     fn mac(&mut self, _: u8, _: &[u8], _: &[u8], _: &mut [u8; 64]) -> Result<(), CryptoError> {
         panic!("response close must not calculate MACs")
-    }
-    fn hmac_sha1(&mut self, _: &[u8; 20], _: &[u8], _: &mut [u8; 20]) {
-        panic!("response close must not calculate PASS HMACs")
     }
 }
 impl Device for NoIo {
@@ -115,6 +113,7 @@ struct Abort {
 }
 impl Crypto for Abort {
     canokey_platform_api::unsupported_crypto!(
+        hmac_sha1,
         p384_sign,
         sha256,
         aes256_cbc,
@@ -127,9 +126,6 @@ impl Crypto for Abort {
         unreachable!()
     }
     fn mac(&mut self, _: u8, _: &[u8], _: &[u8], _: &mut [u8; 64]) -> Result<(), CryptoError> {
-        unreachable!()
-    }
-    fn hmac_sha1(&mut self, _: &[u8; 20], _: &[u8], _: &mut [u8; 20]) {
         unreachable!()
     }
     fn stream(

@@ -28,8 +28,13 @@ impl Store {
     }
 }
 impl Storage for Store {
-    fn load(&mut self, _: Record, _: &mut [u8]) -> Result<usize, StorageError> {
-        panic!("unexpected whole-record read")
+    fn load(&mut self, record: Record, out: &mut [u8]) -> Result<usize, StorageError> {
+        assert_eq!(record, Record::PivManagement);
+        out.copy_from_slice(&repo::management_record(
+            policy::TOUCH_NEVER,
+            &repo::DEFAULT_MGMT,
+        ));
+        Ok(repo::MANAGEMENT_SIZE)
     }
     fn replace(&mut self, _: Record, _: &[u8]) -> Result<(), StorageError> {
         panic!("a failed public-key read must not write storage")
@@ -65,13 +70,22 @@ impl Storage for Store {
 struct Backend;
 impl Crypto for Backend {
     canokey_platform_api::unsupported_crypto!(
+        hmac_sha1,
         p384_sign,
         sha256,
         aes256_cbc,
         digest,
-        rewind_public,
-        aes192
+        rewind_public
     );
+    fn aes192(
+        &mut self,
+        _: &[u8; 24],
+        _: &[u8; 16],
+        out: &mut [u8; 16],
+    ) -> Result<(), CryptoError> {
+        out[..8].fill(0xac);
+        Err(CryptoError::Failure)
+    }
     fn key_operation(
         &mut self,
         _: KeyOperation,
@@ -95,11 +109,9 @@ impl Crypto for Backend {
     fn mac(&mut self, _: u8, _: &[u8], _: &[u8], _: &mut [u8; 64]) -> Result<(), CryptoError> {
         unreachable!()
     }
-    fn random(&mut self, _: &mut [u8]) -> Result<(), CryptoError> {
-        unreachable!()
-    }
-    fn hmac_sha1(&mut self, _: &[u8; 20], _: &[u8], _: &mut [u8; 20]) {
-        unreachable!()
+    fn random(&mut self, out: &mut [u8]) -> Result<(), CryptoError> {
+        out.fill(0x5a);
+        Ok(())
     }
 }
 impl Device for Backend {
@@ -216,6 +228,7 @@ struct Streaming {
 }
 impl Crypto for Streaming {
     canokey_platform_api::unsupported_crypto!(
+        hmac_sha1,
         p384_sign,
         sha256,
         aes256_cbc,
@@ -282,9 +295,6 @@ impl Crypto for Streaming {
         unreachable!()
     }
     fn random(&mut self, _: &mut [u8]) -> Result<(), CryptoError> {
-        unreachable!()
-    }
-    fn hmac_sha1(&mut self, _: &[u8; 20], _: &[u8], _: &mut [u8; 20]) {
         unreachable!()
     }
 }
@@ -503,6 +513,49 @@ fn classic_unauthorized_signature_does_not_consume_touch() {
 }
 
 #[test]
+fn failed_external_auth_wipes_partial_aes_output() {
+    struct WipeObserver(Cell<bool>);
+    impl Memory for WipeObserver {
+        fn wipe(&self, bytes: &mut [u8]) {
+            if bytes.starts_with(&[0xac; 8]) {
+                self.0.set(true);
+            }
+            bytes.fill(0);
+        }
+    }
+    let memory = WipeObserver(Cell::new(false));
+    let mut p = Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
+        storage: &mut Store::key(alg::P256),
+        crypto: &mut Backend,
+        device: &mut Backend,
+        memory: &memory,
+    };
+    let mut piv = Piv::new();
+    piv.admin = true;
+    let mut workspace = SessionWorkspace::new();
+    let h = Header {
+        cla: 0,
+        ins: INS_GENERAL_AUTHENTICATE,
+        p1: wire_alg::AES192,
+        p2: reference::MANAGEMENT,
+    };
+    piv.begin(h, &mut workspace, &mut p).unwrap();
+    piv.consume(
+        &[ga_tag::TEMPLATE, 2, ga_tag::CHALLENGE, 0],
+        &mut workspace,
+        &mut p,
+    )
+    .unwrap();
+    assert_eq!(
+        piv.finish(h, 256, &mut workspace, &mut p),
+        Err(Sw::UNABLE_TO_PROCESS)
+    );
+    assert!(memory.0.get());
+    assert!(!piv.admin && piv.auth_mode == AuthMode::None);
+    assert_eq!(piv.challenge, [0; 16]);
+}
+
+#[test]
 fn general_authenticate_rejects_f9_before_key_access() {
     // Store panics on any F9 record access and Backend on any primitive, so
     // rejection must precede both, even with PIN authorization present.
@@ -568,6 +621,36 @@ fn sm2_slot() -> (Store, Header) {
         p2: 0x9a,
     };
     (sm2, h)
+}
+
+#[test]
+fn repeated_sm2_start_rejects_before_key_read_and_gesture() {
+    let (mut store, h) = sm2_slot();
+    let footer = 1 + repo::material(alg::SM2);
+    store.bytes[footer + repo::TOUCH_POLICY - repo::META_VERSION] = policy::TOUCH_ALWAYS;
+    let mut piv = Piv::new();
+    let mut workspace = SessionWorkspace::new();
+    let mut crypto = Streaming::default();
+    let mut device = Gesture {
+        samples: 0,
+        cancelled: false,
+    };
+    let mut p = Platform::new(&mut store, &mut crypto, &mut device, &Backend);
+    let start = [ga_tag::TEMPLATE, 2, ga_tag::RESPONSE, 0];
+    piv.begin(h, &mut workspace, &mut p).unwrap();
+    piv.consume(&start, &mut workspace, &mut p).unwrap();
+    piv.finish(h, 256, &mut workspace, &mut p).unwrap();
+    piv.close(&mut workspace, &mut p);
+    let reads = p.storage.material_reads;
+    p.device.samples = 0;
+    piv.begin(h, &mut workspace, &mut p).unwrap();
+    piv.consume(&start, &mut workspace, &mut p).unwrap();
+    assert_eq!(
+        piv.finish(h, 256, &mut workspace, &mut p),
+        Err(Sw::CONDITIONS_NOT_SATISFIED)
+    );
+    assert_eq!((p.storage.material_reads, p.device.samples), (reads, 0));
+    assert!(piv.agreement.is_none());
 }
 
 #[test]

@@ -91,6 +91,8 @@ agreement roles, custom identity binding and 125..128-byte BER transitions.
 Plain ECDH is rejected for SM2. Initiator ephemeral material lives in the shared
 workspace, is checked against its public key and current slot key before use,
 and is cleared on failure, signing GA, non-GA commands, selection and reset.
+A repeated initiator start returns `0x6985` after the PIN check and before
+loading private material, requesting touch or consuming a one-use PIN grant.
 The 228-byte exchange packet has its own wipe on scope exit. Both roles erase
 it even if public-key derivation, point comparison or the static-key reload
 fails before the native exchange.

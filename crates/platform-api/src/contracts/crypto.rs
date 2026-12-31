@@ -180,9 +180,8 @@ pub trait Crypto {
         output: &mut [u8; 64],
     ) -> Result<(), CryptoError>;
     fn random(&mut self, output: &mut [u8]) -> Result<(), CryptoError>;
-    /// Infallible native HMAC capability used only by profiles with a provider.
-    /// Without `platform-hmac`, the native binding leaves output unchanged;
-    /// unlike `mac` and `random`, this method cannot report an unavailable provider.
+    /// PASS requires a fixed-key provider at composition time.
+    #[cfg(feature = "pass")]
     fn hmac_sha1(&mut self, key: &[u8; 20], input: &[u8], output: &mut [u8; 20]);
 }
 /// Audited platform erasure, separate from crypto and storage mutable borrows.
@@ -298,6 +297,10 @@ pub const HASH_STATE_BYTES: usize = 256;
 pub const RSA_OUTPUT_BYTES: usize = 512;
 /// Parameter metadata shared by applet selection, encoding and stream bounds.
 pub mod mldsa {
+    /// Native signature output window shared by all parameter sets.
+    pub const STAGE_BYTES: usize = 1888;
+    /// FIPS 204 ML-DSA-87 splits t1 evenly, with rho in the first chunk.
+    pub const PUBLIC87_CHUNK_BYTES: usize = (DSA87.public_bytes + SEED_BYTES) / 2;
     pub const MU_BYTES: usize = 64;
     pub const SEED_BYTES: usize = 32;
     #[derive(Clone, Copy)]

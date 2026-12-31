@@ -160,7 +160,7 @@ pub fn keyboard_usage<P: Provider>(ch: u8) -> Option<(u8, u8)> {
 ///     with_core::<P, _>(|_, _| ());
 /// }
 /// ```
-#[cfg(any(feature = "ctap", feature = "nfc", feature = "usb-webusb"))]
+#[cfg(any(feature = "ctap", feature = "nfc", feature = "usb-device"))]
 pub unsafe fn with_core<P: Provider, T>(
     run: impl FnOnce(&mut Core, &mut canokey_platform_api::Platform<'_, P::Backends>) -> T,
 ) -> T {

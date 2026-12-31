@@ -40,6 +40,7 @@ impl Storage for StorageBackend {
 struct CryptoBackend;
 impl Crypto for CryptoBackend {
     canokey_platform_api::unsupported_crypto!(
+        hmac_sha1,
         p384_sign,
         sha256,
         aes256_cbc,
@@ -53,9 +54,6 @@ impl Crypto for CryptoBackend {
         unreachable!()
     }
     fn random(&mut self, _: &mut [u8]) -> Result<(), CryptoError> {
-        unreachable!()
-    }
-    fn hmac_sha1(&mut self, _: &[u8; 20], _: &[u8], _: &mut [u8; 20]) {
         unreachable!()
     }
 }
@@ -599,6 +597,7 @@ fn extended_nfc_source_is_bounded_releases_before_crypto_and_resets_old_chain() 
     struct Probe(Rc<Cell<bool>>, usize);
     impl Crypto for Probe {
         canokey_platform_api::unsupported_crypto!(
+            hmac_sha1,
             p384_sign,
             sha256,
             aes256_cbc,
@@ -639,9 +638,6 @@ fn extended_nfc_source_is_bounded_releases_before_crypto_and_resets_old_chain() 
             assert!(!self.0.get());
             out.fill(9);
             Ok(())
-        }
-        fn hmac_sha1(&mut self, _: &[u8; 20], _: &[u8], _: &mut [u8; 20]) {
-            unreachable!()
         }
     }
     struct Source {

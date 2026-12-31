@@ -48,7 +48,14 @@ impl Storage for Backend {
     }
 }
 impl Crypto for Backend {
-    canokey_platform_api::unsupported_crypto!(p384_sign, digest, stream, rewind_public, aes192);
+    canokey_platform_api::unsupported_crypto!(
+        hmac_sha1,
+        p384_sign,
+        digest,
+        stream,
+        rewind_public,
+        aes192
+    );
     fn mac(
         &mut self,
         alg: u8,
@@ -65,9 +72,6 @@ impl Crypto for Backend {
     fn sha256(&mut self, input: &[u8], out: &mut [u8; 32]) -> Result<(), CryptoError> {
         out.copy_from_slice(&Sha256::digest(input));
         Ok(())
-    }
-    fn hmac_sha1(&mut self, _: &[u8; 20], _: &[u8], _: &mut [u8; 20]) {
-        unreachable!()
     }
     fn random(&mut self, out: &mut [u8]) -> Result<(), CryptoError> {
         out.fill(7);

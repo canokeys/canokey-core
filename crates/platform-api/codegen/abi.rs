@@ -76,6 +76,11 @@ fn header() -> String {
         ("CK_HASH_STATE_BYTES", crypto::HASH_STATE_BYTES),
         ("CK_STREAM_DATA_BYTES", crypto::STREAM_DATA_BYTES),
         ("CK_STREAM_DATA_ALIGN", crypto::STREAM_DATA_ALIGN),
+        ("CK_MLDSA_STAGE_BYTES", crypto::mldsa::STAGE_BYTES),
+        (
+            "CK_MLDSA87_PUBLIC_CHUNK_BYTES",
+            crypto::mldsa::PUBLIC87_CHUNK_BYTES,
+        ),
     ] {
         text.push_str(&std::format!("  {name} = {value},\n"));
     }

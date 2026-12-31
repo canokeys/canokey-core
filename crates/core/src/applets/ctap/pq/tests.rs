@@ -41,7 +41,13 @@ impl Storage for Backend {
     }
 }
 impl Crypto for Backend {
-    canokey_platform_api::unsupported_crypto!(aes256_cbc, rewind_public, aes192, key_operation);
+    canokey_platform_api::unsupported_crypto!(
+        hmac_sha1,
+        aes256_cbc,
+        rewind_public,
+        aes192,
+        key_operation
+    );
     fn mac(&mut self, _: u8, _: &[u8], _: &[u8], _: &mut [u8; 64]) -> Result<(), CryptoError> {
         unreachable!()
     }
@@ -123,9 +129,6 @@ impl Crypto for Backend {
         unreachable!()
     }
     fn random(&mut self, _: &mut [u8]) -> Result<(), CryptoError> {
-        unreachable!()
-    }
-    fn hmac_sha1(&mut self, _: &[u8; 20], _: &[u8], _: &mut [u8; 20]) {
         unreachable!()
     }
 }

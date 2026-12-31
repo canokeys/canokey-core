@@ -16,6 +16,8 @@ struct Disk {
     reads: usize,
     writes: usize,
     fail_read: bool,
+    fail_bind: bool,
+    aborts: usize,
     fail_write: Option<Record>,
     applied: bool,
 }
@@ -58,6 +60,12 @@ impl Storage for Disk {
         self.staged.clear();
         Ok(())
     }
+    fn stage_target(&mut self, _: Record, _: Option<u32>) -> Result<(), StorageError> {
+        if self.fail_bind {
+            return Err(StorageError::NoSpace);
+        }
+        Ok(())
+    }
     fn stage_append(&mut self, bytes: &[u8]) -> Result<(), StorageError> {
         self.staged.extend_from_slice(bytes);
         Ok(())
@@ -67,6 +75,7 @@ impl Storage for Disk {
         self.replace(id, &bytes)
     }
     fn stage_abort(&mut self) {
+        self.aborts += 1;
         self.staged.clear();
     }
 
@@ -105,6 +114,7 @@ impl Storage for Disk {
 struct Services;
 impl Crypto for Services {
     canokey_platform_api::unsupported_crypto!(
+        hmac_sha1,
         p384_sign,
         sha256,
         aes256_cbc,
@@ -118,9 +128,6 @@ impl Crypto for Services {
         unreachable!()
     }
     fn random(&mut self, _: &mut [u8]) -> Result<(), CryptoError> {
-        unreachable!()
-    }
-    fn hmac_sha1(&mut self, _: &[u8; 20], _: &[u8], _: &mut [u8; 20]) {
         unreachable!()
     }
 }
@@ -209,6 +216,25 @@ impl Card {
     fn aid(&mut self, expected: Result<(u32, Sw), Sw>) {
         assert_eq!(self.command(0xca, 0x4f, &[]), expected);
     }
+}
+
+#[test]
+fn failed_certificate_binding_aborts_before_the_next_command() {
+    use super::wire::{ins, tag};
+    let mut card = Card::new();
+    card.verify();
+    let aborts = card.disk.aborts;
+    card.disk.fail_bind = true;
+    assert_eq!(
+        card.command(ins::PUT_DATA, tag::CERTIFICATE, b"cert"),
+        Err(Sw::NOT_ENOUGH_MEMORY)
+    );
+    assert_eq!(card.disk.aborts, aborts + 1);
+    card.disk.fail_bind = false;
+    assert_eq!(
+        card.command(ins::PUT_DATA, tag::CERTIFICATE, b"cert"),
+        Ok((0, Sw::SUCCESS))
+    );
 }
 
 #[test]

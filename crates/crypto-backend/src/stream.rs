@@ -76,6 +76,22 @@ impl State {
         self.begin(0, 0, 0);
     }
 
+    // Validate before narrowing the native count or advancing any cursor.
+    // Other algorithms return the entire result in a single buffer.
+    fn accept_chunk(&mut self, length: i32) -> Result<(), CryptoError> {
+        let limit = match self.kind {
+            PUBLIC if self.alg == alg::MLDSA87 => mldsa::PUBLIC87_CHUNK_BYTES,
+            SIGNATURE => mldsa::STAGE_BYTES,
+            _ => STREAM_DATA_BYTES,
+        };
+        if length <= 0 || length > i32::from(self.remaining) || length as usize > limit {
+            return Err(CryptoError::Failure);
+        }
+        self.length = length as u16;
+        self.position = 0;
+        Ok(())
+    }
+
     fn read(&mut self, data: *mut u8, out: &mut [u8]) -> Result<usize, CryptoError> {
         if (self.kind != PUBLIC && self.kind != SIGNATURE)
             || out.len() > usize::from(self.remaining)
@@ -89,11 +105,7 @@ impl State {
             if self.position == self.length {
                 let length =
                     unsafe { ck_stream_refill(data, self.alg, self.kind, self.remaining.into()) };
-                if length < 0 {
-                    return Err(CryptoError::Failure);
-                }
-                self.length = length as u16;
-                self.position = 0;
+                self.accept_chunk(length)?;
             }
             let count = usize::from(self.length - self.position).min(out.len() - written);
             unsafe {
@@ -147,11 +159,10 @@ pub(super) fn operate(
                 // the rest. ML-DSA-87 public keys exceed the workspace.
                 state.begin(PUBLIC, alg, total);
                 let length = ck_stream_public_init(alg, data, input.as_ptr());
-                if length <= 0 || length as usize > total {
+                if state.accept_chunk(length).is_err() {
                     state.abort(data);
                     return Err(CryptoError::Failure);
                 }
-                state.length = length as u16;
                 return Ok(total);
             }
             SignInit | MldsaSignInit
@@ -230,11 +241,10 @@ pub(super) fn operate(
                 state.position = 0;
                 let total = usize::from(state.remaining);
                 let n = ck_stream_sign_final(data, state.alg, total, external_mu);
-                if n < 0 {
+                if state.accept_chunk(n).is_err() {
                     state.abort(data);
                     return Err(CryptoError::Failure);
                 }
-                state.length = n as u16;
                 return Ok(total);
             }
             #[cfg(feature = "piv")]
@@ -292,4 +302,29 @@ pub(super) fn rewind_public(scratch: &mut CryptoScratch) -> bool {
     state.position = 0;
     state.remaining = state.length;
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_chunks_require_progress_within_the_active_window() {
+        let mut scratch = CryptoScratch::default();
+        let (_, state) = parts(&mut scratch);
+        state.begin(SIGNATURE, alg::MLDSA87, mldsa::DSA87.signature_bytes);
+        for n in [-1, 0, mldsa::STAGE_BYTES as i32 + 1, 65537] {
+            assert!(state.accept_chunk(n).is_err());
+        }
+        assert!(state.accept_chunk(mldsa::STAGE_BYTES as i32).is_ok());
+        state.begin(PUBLIC, alg::MLDSA87, mldsa::DSA87.public_bytes);
+        assert!(
+            state
+                .accept_chunk(mldsa::PUBLIC87_CHUNK_BYTES as i32 + 1)
+                .is_err()
+        );
+        state.remaining = 1;
+        assert!(state.accept_chunk(2).is_err());
+        assert!(state.accept_chunk(1).is_ok());
+    }
 }

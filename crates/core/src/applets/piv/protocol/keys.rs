@@ -358,6 +358,11 @@ impl Piv {
         }
         let exp = field(ga_field::EXPONENTIATION);
         self.check_private(m[repo::PIN_POLICY])?;
+        // An initiator already owns the sole exchange slot. Reject before
+        // reading private material or asking for a gesture.
+        if exp.is_none() && self.agreement.is_some() {
+            return Err(Sw::CONDITIONS_NOT_SATISFIED);
+        }
         repo::load(id, m, &mut w.key.bytes, p)?;
         // No peer template (85): initiator step 1 generates an ephemeral
         // key and retains it for a later request on this same key slot.
@@ -366,9 +371,6 @@ impl Piv {
             // Consume the one-use PIN grant only after the gesture
             // succeeds, matching the classic sign/decipher path.
             self.authorize_private(m[repo::PIN_POLICY])?;
-            if self.agreement.is_some() {
-                return Err(Sw::CONDITIONS_NOT_SATISFIED);
-            }
             let identity = own.unwrap_or_default();
             w.agreement[agreement::ID_LENGTH] = identity.len() as u8;
             w.agreement[agreement::ID..agreement::ID + identity.len()].copy_from_slice(identity);

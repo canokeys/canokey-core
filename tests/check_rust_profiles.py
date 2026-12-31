@@ -56,8 +56,23 @@ def check_ctap_transports():
             raise SystemExit(f"{interfaces}: expected {sorted(expected)}, got {sorted(actual)}")
 
 
+def check_pass_requires_hmac():
+    # A different workspace member can enable the PASS contract without
+    # selecting the matching implementation in the native backend.
+    result = subprocess.run(
+        ["cargo", "check", "-p", "canokey-crypto-backend", "--lib",
+         "--no-default-features", "--features", "canokey-platform-api/pass"],
+        cwd=ROOT, text=True, capture_output=True,
+    )
+    if result.returncode == 0:
+        raise SystemExit("PASS compiled without its HMAC provider")
+    if "E0046" not in result.stderr or "hmac_sha1" not in result.stderr:
+        raise SystemExit(result.stderr)
+
+
 def main():
     check_ctap_transports()
+    check_pass_requires_hmac()
     for name, applets in {**PROFILES, **CROSS_APPLET_PROFILES}.items():
         for backend in ("static-backend", "dynamic-backend"):
             check(f"{name}/{backend}", (backend, *applets))

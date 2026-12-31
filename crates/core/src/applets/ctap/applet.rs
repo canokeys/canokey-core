@@ -35,18 +35,6 @@ impl Applet {
         self.session.install();
         Ok(())
     }
-    pub fn response_preemptable(&self) -> bool {
-        // Responses longer than 256 bytes and attestation responses
-        // backed by a certificate source may be preempted between APDU chunks.
-        self.response.len() > 256
-            || matches!(
-                self.response,
-                Response::Authentication {
-                    certificate: Some(_),
-                    ..
-                }
-            )
-    }
     pub fn reset(
         &mut self,
         w: &mut SessionWorkspace,

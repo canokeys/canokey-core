@@ -547,6 +547,7 @@ fn main() {
     explicit_selection();
     let cid = ownership_and_pending();
     preemption(cid);
+    interface_resets(cid);
     applet_streams();
     power_and_irq(cid);
     staging_and_presence(cid);
@@ -858,6 +859,64 @@ fn preemption(cid: u32) {
         web_apdu(QUERY, 0x9000);
     }
 }
+fn interface_resets(cid: u32) {
+    // This fixture enumerates CTAPHID, WebUSB, CCID, then keyboard.
+    const HID: u16 = 0;
+    const WEB: u16 = 1;
+    const CCID: u16 = 2;
+    let reset = |interface| {
+        setup(
+            usb_wire::INTERFACE_OUT,
+            usb_wire::SET_INTERFACE,
+            0,
+            interface,
+            0,
+        );
+        status();
+        loops();
+    };
+
+    // The submitted CCID packet and its live Core cursor must agree.
+    ccid_apdu(SELECT_FIDO, 0x9000);
+    ccid_send(ccid_wire::TRANSFER, INFO_SHORT);
+    assert!(pending(usb_wire::EP_CCID));
+    reset(HID);
+    sw(&ccid_read()[ccid_wire::HEADER..], 0x61ff);
+    ccid_apdu(GET_RESPONSE, 0x61ff);
+    ccid_drain();
+
+    // A local reset must not revoke the other APDU owner's grant.
+    web_apdu(SELECT_ADMIN, 0x9000);
+    web_apdu(VERIFY, 0x9000);
+    reset(CCID);
+    web_apdu(QUERY, 0x9000);
+    reset(WEB);
+    web_apdu(SELECT_ADMIN, 0x9000);
+    web_apdu(QUERY, 0x63c3);
+
+    // A borrowed card context can be revoked while HID still owns PKE.
+    ccid_apdu(SELECT_ADMIN, 0x9000);
+    ccid_apdu(VERIFY, 0x9000);
+    let first = hid_packet(cid, hid_wire::PING, 193);
+    assert_eq!(out(usb_wire::EP_HID, &first), 0);
+    hid_poll();
+    let held = transport::scratch(|s| (s.owner, s.clears));
+    assert_ne!(held.0, 0);
+    reset(CCID);
+    assert_eq!(transport::scratch(|s| (s.owner, s.clears)), held);
+    reset(HID);
+    clean_scratch();
+    ccid_apdu(SELECT_ADMIN, 0x9000);
+    ccid_apdu(QUERY, 0x63c3);
+
+    // A multi-report CTAP response must remain readable after a CCID reset.
+    hid_send(cid, hid_wire::CBOR, &[0x04]);
+    assert!(pending(usb_wire::EP_HID));
+    reset(CCID);
+    let info = hid_read(cid, hid_wire::CBOR);
+    assert!(info.len() > PACKET_BYTES && info[0] == 0);
+}
+
 fn applet_streams() {
     ccid_apdu(SELECT_FIDO, 0x9000);
     ccid_apdu(INFO_SHORT, 0x61ff);

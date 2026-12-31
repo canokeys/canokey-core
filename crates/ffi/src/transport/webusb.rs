@@ -236,6 +236,11 @@ pub(crate) unsafe fn service_reset<P: Provider>() {
             (cleanup, clear)
         });
         if cleanup {
+            #[cfg(not(test))]
+            crate::entry::engine::with_core::<P, _>(|core, p| {
+                core.reset_apdu_interface(OWNER_WEBUSB, p)
+            });
+            #[cfg(test)]
             ck_core_reset::<P>();
         }
         if clear {

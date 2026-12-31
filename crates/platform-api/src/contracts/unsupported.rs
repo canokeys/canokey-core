@@ -7,7 +7,8 @@
 //! expands to the method exactly when the trait declares it.
 
 /// Implement the listed optional `Crypto` methods as unsupported: fallible
-/// methods return `CryptoError::Failure` and `rewind_public` returns `false`.
+/// methods return `CryptoError::Failure`, `rewind_public` returns `false` and
+/// the infallible PASS HMAC method panics on unexpected use.
 /// Methods the trait does not declare under the current features expand to
 /// nothing. Use only in test doubles; production backends implement every
 /// method their applets need.
@@ -15,7 +16,7 @@
 /// ```ignore
 /// impl Crypto for NoCrypto {
 ///     canokey_platform_api::unsupported_crypto!(p384_sign, sha256, stream);
-///     // mac, random and hmac_sha1 are always required.
+///     // mac and random are always required.
 /// }
 /// ```
 #[macro_export]
@@ -28,6 +29,9 @@ macro_rules! unsupported_crypto {
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __unsupported_crypto_method {
+    (hmac_sha1) => {
+        $crate::__unsupported_crypto_hmac_sha1!();
+    };
     (p384_sign) => {
         $crate::__unsupported_crypto_p384_sign!();
     };
@@ -55,6 +59,23 @@ macro_rules! __unsupported_crypto_method {
 }
 
 // Each pair below must use the same condition as the trait method.
+
+#[cfg(feature = "pass")]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __unsupported_crypto_hmac_sha1 {
+    () => {
+        fn hmac_sha1(&mut self, _: &[u8; 20], _: &[u8], _: &mut [u8; 20]) {
+            panic!("unexpected PASS HMAC")
+        }
+    };
+}
+#[cfg(not(feature = "pass"))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __unsupported_crypto_hmac_sha1 {
+    () => {};
+}
 
 #[cfg(feature = "ctap")]
 #[doc(hidden)]

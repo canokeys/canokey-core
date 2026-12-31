@@ -44,7 +44,8 @@ enum ck_stream_kind {
 };
 void ck_stream_abort(void *scratch, uint8_t alg, uint8_t kind);
 const uint8_t *ck_stream_output(const void *scratch, uint8_t alg, uint8_t kind);
-/* Produce the next public or signature chunk; return its length or -1. */
+/* Return -1 on failure, otherwise a positive initialized length bounded by
+ * remaining and the selected output window. Zero never signals completion. */
 int32_t ck_stream_refill(void *scratch, uint8_t alg, uint8_t kind, size_t remaining);
 /* Return the length of the first public-key chunk, or -1. */
 int32_t ck_stream_public_init(uint8_t alg, void *scratch, const uint8_t *input);

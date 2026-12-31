@@ -69,6 +69,7 @@ impl Storage for Store {
 struct Random;
 impl Crypto for Random {
     canokey_platform_api::unsupported_crypto!(
+        hmac_sha1,
         p384_sign,
         sha256,
         aes256_cbc,
@@ -80,9 +81,6 @@ impl Crypto for Random {
     );
     fn mac(&mut self, _: u8, _: &[u8], _: &[u8], _: &mut [u8; 64]) -> Result<(), CryptoError> {
         panic!("reset must not calculate credential MACs")
-    }
-    fn hmac_sha1(&mut self, _: &[u8; 20], _: &[u8], _: &mut [u8; 20]) {
-        panic!("reset must not calculate PASS HMACs")
     }
     fn random(&mut self, output: &mut [u8]) -> Result<(), CryptoError> {
         output.fill(0x5a);

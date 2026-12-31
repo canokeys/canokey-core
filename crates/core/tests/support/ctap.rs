@@ -17,6 +17,7 @@ impl Storage for Backend {
 }
 impl Crypto for Backend {
     canokey_platform_api::unsupported_crypto!(
+        hmac_sha1,
         p384_sign,
         sha256,
         aes256_cbc,
@@ -52,9 +53,6 @@ impl Crypto for Backend {
     }
     fn random(&mut self, _: &mut [u8]) -> Result<(), CryptoError> {
         Err(CryptoError::Failure)
-    }
-    fn hmac_sha1(&mut self, _: &[u8; 20], _: &[u8], _: &mut [u8; 20]) {
-        unreachable!()
     }
 }
 impl Device for Backend {

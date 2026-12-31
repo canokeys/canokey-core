@@ -14,6 +14,7 @@ use super::{
 };
 use crate::platform_api::alg;
 use crate::platform_api::{CryptoScratch, StreamOperation};
+#[cfg(any(feature = "admin", test))]
 use crate::runtime::workspace::SessionWorkspace;
 use canokey_platform_api::{Crypto as _, Device as _, Memory as _, Storage as _};
 mod keys;
@@ -422,15 +423,6 @@ impl Piv {
         }
         p.memory.wipe(w.input);
         r.map(|n| (n, Sw::SUCCESS))
-    }
-    pub fn response_preemptable(&self, total: u32, w: &SessionWorkspace) -> bool {
-        // Object GET RESPONSE had its own file cursor in the legacy applet;
-        // it did not reserve the ordinary APDU continuation buffer.
-        matches!(
-            self.response,
-            ResponseBacking::Object(_) | ResponseBacking::Crypto(_)
-        ) || matches!(w, SessionWorkspace::Attestation(_))
-            || total > canokey_protocol::apdu::RESPONSE_PREEMPT_BYTES as u32
     }
     #[inline(never)]
     fn memory(&mut self, n: usize) {
