@@ -152,9 +152,11 @@ for s in 9d 83; do
 done
 
 echo "=== Phase: Factory reset ==="
-yubico-piv-tool -r "$RDID" -a change-puk -P 12345678 -N 11111111 2>&1 | grep 'Failed verifying puk code, now 2 tries left before blocked'
-yubico-piv-tool -r "$RDID" -a change-puk -P 12345678 -N 11111111 2>&1 | grep 'Failed verifying puk code, now 1 tries left before blocked'
-yubico-piv-tool -r "$RDID" -a change-puk -P 12345678 -N 11111111 2>&1 | grep 'The puk code is blocked'
+# The last wrong PUK returns 63C0. Only a subsequent attempt returns 6983.
+for remaining in 2 1 0; do
+  yubico-piv-tool -r "$RDID" -a change-puk -P 12345678 -N 11111111 2>&1 |
+    grep "Failed verifying puk code, now $remaining tries left before blocked"
+done
 yubico-piv-tool -r "$RDID" -a change-puk -P 87654321 -N 11111111 2>&1 | grep 'The puk code is blocked'
 yubico-piv-tool -r "$RDID" -a verify-pin -P 222222 2>&1 | grep '2 tries left before pin is blocked.'
 yubico-piv-tool -r "$RDID" -a verify-pin -P 222222 2>&1 | grep '1 tries left before pin is blocked.'
