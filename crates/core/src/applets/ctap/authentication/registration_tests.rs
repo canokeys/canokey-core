@@ -11,6 +11,7 @@ enum Fault {
     None,
     Key,
     Sign,
+    CancelAfterSign,
     PublicOpen,
     PublicRead,
     Digest,
@@ -210,7 +211,7 @@ impl Crypto for Primitives {
         }
     }
 }
-struct DeviceFixture;
+struct DeviceFixture(Option<Trace>);
 impl Device for DeviceFixture {
     fn serial(&mut self, _: &mut [u8; 4]) {
         unreachable!()
@@ -228,7 +229,10 @@ impl Device for DeviceFixture {
         true
     }
     fn progress(&mut self) -> bool {
-        true
+        !self
+            .0
+            .as_ref()
+            .is_some_and(|trace| trace.borrow().contains(&"signed"))
     }
     fn led(&mut self, _: bool) {}
 }
@@ -310,6 +314,7 @@ fn actual_registration_stages_before_signing_and_publishes_only_after_complete_c
                 Fault::None,
                 Fault::Key,
                 Fault::Sign,
+                Fault::CancelAfterSign,
                 Fault::PublicOpen,
                 Fault::PublicRead,
                 Fault::Digest,
@@ -338,7 +343,8 @@ fn actual_registration_stages_before_signing_and_publishes_only_after_complete_c
                     trace: trace.clone(),
                     opens: 0,
                 };
-                let mut device = DeviceFixture;
+                let mut device =
+                    DeviceFixture((fault == Fault::CancelAfterSign).then(|| trace.clone()));
                 let memory = canokey_platform_api::default_memory();
                 let mut workspace = SessionWorkspace::new();
                 let mut applet = super::super::Applet::new();
@@ -369,8 +375,13 @@ fn actual_registration_stages_before_signing_and_publishes_only_after_complete_c
                         stream.close(&mut platform);
                     }
                 } else {
+                    let expected = if fault == Fault::CancelAfterSign {
+                        Status::Cancelled
+                    } else {
+                        Status::Other
+                    };
                     assert!(
-                        matches!(response, super::super::Response::Error(Status::Other)),
+                        matches!(response, super::super::Response::Error(status) if *status == expected),
                         "algorithm={algorithm} existing={existing} fault={fault:?}"
                     );
                     assert!(applet.session.auth_response.is_none());
@@ -395,7 +406,6 @@ fn actual_registration_stages_before_signing_and_publishes_only_after_complete_c
                     assert!(events[..at].contains(&"command-returned"));
                     if algorithm != -7 {
                         assert_eq!(crypto.opens, 2);
-                        assert!(events[..at].contains(&"command-returned"));
                     }
                 }
                 if fault != Fault::None {
@@ -428,7 +438,7 @@ fn abandoning_deferred_registration_discards_staging_and_seed_once() {
             trace: trace.clone(),
             opens: 0,
         };
-        let mut device = DeviceFixture;
+        let mut device = DeviceFixture(None);
         let memory = canokey_platform_api::default_memory();
         let mut workspace = SessionWorkspace::new();
         let mut applet = super::super::Applet::new();

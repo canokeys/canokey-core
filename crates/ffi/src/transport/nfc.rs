@@ -398,6 +398,11 @@ unsafe fn reset_link<P: Provider>() {
     // SAFETY: The NFC main loop owns the APDU buffer and link; chip access is serialized by the NFC I/O lock.
     unsafe {
         (&mut *core::ptr::addr_of_mut!(NFC.link)).reset();
+        // Link reset owns the entire allocation after USB has stopped. NFC
+        // retransmissions between resets still retain their last response.
+        #[cfg(feature = "usb-ccid")]
+        crate::transport::ccid::wipe_shared();
+        #[cfg(not(feature = "usb-ccid"))]
         wipe_tail(0);
         NFC.pending = false;
         NFC.length = 0;

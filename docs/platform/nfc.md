@@ -54,6 +54,11 @@ PCB and INF length for exact retransmission from the existing APDU response
 window. ACK, WTX, deselect and asynchronous polling replies use the small
 inline packet.
 
+At startup NFC stops USB before taking the APDU window. Link reset erases
+the entire allocation, including any CCID or WebUSB tail beyond the NFC
+window. Between resets, RF retransmission retains the current response until
+the next accepted I-block.
+
 The APDU window can already contain an accepted request prefix, bytes still
 needed for retransmission, or data owned by an applet while the next RX
 frame is unvalidated. Reusing it for FIFO fragments would overwrite live

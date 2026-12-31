@@ -548,6 +548,7 @@ fn main() {
     let cid = ownership_and_pending();
     preemption(cid);
     interface_resets(cid);
+    reply_deadlines();
     applet_streams();
     power_and_irq(cid);
     staging_and_presence(cid);
@@ -917,6 +918,58 @@ fn interface_resets(cid: u32) {
     assert!(info.len() > PACKET_BYTES && info[0] == 0);
 }
 
+fn reply_deadlines() {
+    use canokey_core::runtime::usb::REPLY_TIMEOUT_MS;
+    // A status poll cannot keep an unread response or its PIN grant alive.
+    web_apdu(SELECT_ADMIN, 0x9000);
+    web_send(VERIFY);
+    advance(REPLY_TIMEOUT_MS - 1);
+    setup(0xc1, 2, 0, 1, 1);
+    assert_eq!(read_control(), [0x00]);
+    advance(1);
+    web_poll();
+    setup(0xc1, 1, 0, 1, 256);
+    assert!(hw(|h| h.halted[1]));
+    web_apdu(SELECT_ADMIN, 0x9000);
+    web_apdu(QUERY, 0x63c3);
+
+    // A stalled EP0 IN is closed before the shared buffer can be reused.
+    web_send(VERIFY);
+    setup(0xc1, 1, 0, 1, 256);
+    assert!(pending(0));
+    advance(REPLY_TIMEOUT_MS);
+    web_poll();
+    assert!(!pending(0) && hw(|h| h.halted[1]));
+    ccid_apdu(SELECT_ADMIN, 0x9000);
+
+    // Completion before timeout service wins even at the deadline.
+    ccid_send(ccid_wire::TRANSFER, VERIFY);
+    advance(REPLY_TIMEOUT_MS);
+    complete(usb_wire::EP_CCID_IN);
+    ccid_poll();
+    ccid_apdu(QUERY, 0x9000);
+
+    ccid_send(ccid_wire::TRANSFER, PARTIAL_CONFIG);
+    advance(REPLY_TIMEOUT_MS - 1);
+    ccid_poll();
+    assert!(pending(usb_wire::EP_CCID));
+    advance(1);
+    ccid_poll();
+    assert!(!pending(usb_wire::EP_CCID));
+    assert!(hw(|h| h.halted[ix(usb_wire::EP_CCID_IN)]));
+    setup(
+        usb_wire::ENDPOINT_OUT,
+        usb_wire::CLEAR_FEATURE,
+        0,
+        u16::from(usb_wire::EP_CCID_IN),
+        0,
+    );
+    status();
+    ccid_apdu(GET_RESPONSE, 0x6986);
+    ccid_apdu(SELECT_ADMIN, 0x9000);
+    ccid_apdu(QUERY, 0x63c3);
+}
+
 fn applet_streams() {
     ccid_apdu(SELECT_FIDO, 0x9000);
     ccid_apdu(INFO_SHORT, 0x61ff);
@@ -1192,7 +1245,21 @@ fn staging_and_presence(cid: u32) {
     let mut pin = vec![6, 0xa3, 1, 1, 2, 2, 0x18, 0x7f, 0x59, 2, 0xbc];
     pin.extend([0xa5; 700]);
     ccid_apdu(VERIFY, 0x9000);
+    // A normal host completes the processing keepalive while Core is still
+    // executing. Request staging must be released before servicing this IRQ.
+    transport::device_hooks(elapsed, || {
+        clean_scratch();
+        let live = progress();
+        if pending(usb_wire::EP_HID) {
+            let report = packet(usb_wire::EP_HID);
+            assert_eq!(report[4], hid_wire::KEEPALIVE);
+            assert_eq!(report[7], hid_wire::STATUS_PROCESSING);
+            complete(usb_wire::EP_HID_IN);
+        }
+        live
+    });
     hid_send(cid, hid_wire::CBOR, &pin);
+    transport::device_hooks(elapsed, progress);
     let bytes = hid_read(cid, hid_wire::CBOR);
     assert!(bytes.len() > 64 && bytes[0] == 0);
     clean_scratch();

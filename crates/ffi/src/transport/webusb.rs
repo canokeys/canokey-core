@@ -224,6 +224,11 @@ pub(crate) unsafe fn service_reset<P: Provider>() {
     // SAFETY: The serialized main loop owns the WebUSB session; each mailbox access keeps its USB mask.
     unsafe {
         let (cleanup, clear) = usb_locked(|| {
+            if !WEBUSB.cleanup
+                && (&*core::ptr::addr_of!(WEBUSB.transport)).reply_expired(ck_platform_now())
+            {
+                crate::transport::usb::abort_web_reply();
+            }
             let cleanup = WEBUSB.cleanup;
             if cleanup {
                 WEBUSB.cleanup = false;

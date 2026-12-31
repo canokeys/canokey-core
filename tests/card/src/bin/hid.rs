@@ -374,6 +374,13 @@ fn main() {
     )));
     clear_output();
     let at = ck_platform_now();
+    // authenticatorLargeBlobs GET, one byte at offset zero. The first
+    // processing callback consumes CANCEL before a blob source is published.
+    hw(|h| h.injected = vec![(at + 1, packet(cid, wire::CANCEL, 0))]);
+    command(cid, wire::CBOR, &[0x0c, 0xa2, 0x01, 0x01, 0x03, 0x00]);
+    assert_eq!(response(cid, wire::CBOR), [0x2d]);
+    clear_output();
+    let at = ck_platform_now();
     let mut init = packet(cid, wire::INIT, nonce.len());
     init[7..15].copy_from_slice(&nonce);
     hw(|h| h.injected = vec![(at + 3, init)]);

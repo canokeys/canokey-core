@@ -281,6 +281,13 @@ if(BUILD_TESTING)
     --target-dir ${CMAKE_CURRENT_BINARY_DIR}/cargo-tests
     -p canokey-protocol -p canokey-core --features "${RUST_TEST_FEATURES}")
   set_tests_properties(rust-normal PROPERTIES TIMEOUT 120)
+  if(CANOKEY_APPLET_CTAP)
+    add_test(NAME rust-ctap COMMAND ${CARGO} +${CANOKEY_RUST_TOOLCHAIN} test
+      --manifest-path ${CANOKEY_ROOT}/Cargo.toml
+      --target-dir ${CMAKE_CURRENT_BINARY_DIR}/cargo-ctap-tests
+      -p canokey-ctap --features streaming,schema)
+    set_tests_properties(rust-ctap PROPERTIES TIMEOUT 120)
+  endif()
   add_test(NAME rust-transports COMMAND "${Python3_EXECUTABLE}"
     "${CANOKEY_ROOT}/tests/test_rust_transports.py"
     --target-dir "${CMAKE_CURRENT_BINARY_DIR}/cargo-transports")

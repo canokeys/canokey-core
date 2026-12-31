@@ -637,10 +637,14 @@ fn repeated_sm2_start_rejects_before_key_read_and_gesture() {
     };
     let mut p = Platform::new(&mut store, &mut crypto, &mut device, &Backend);
     let start = [ga_tag::TEMPLATE, 2, ga_tag::RESPONSE, 0];
+    p.storage.bytes[footer + repo::PIN_POLICY - repo::META_VERSION] = policy::PIN_ALWAYS;
+    piv.pins.grant = PinGrant::Fresh;
     piv.begin(h, &mut workspace, &mut p).unwrap();
     piv.consume(&start, &mut workspace, &mut p).unwrap();
     piv.finish(h, 256, &mut workspace, &mut p).unwrap();
     piv.close(&mut workspace, &mut p);
+    assert!(piv.pins.grant == PinGrant::Session);
+    piv.pins.grant = PinGrant::Fresh;
     let reads = p.storage.material_reads;
     p.device.samples = 0;
     piv.begin(h, &mut workspace, &mut p).unwrap();
@@ -650,6 +654,7 @@ fn repeated_sm2_start_rejects_before_key_read_and_gesture() {
         Err(Sw::CONDITIONS_NOT_SATISFIED)
     );
     assert_eq!((p.storage.material_reads, p.device.samples), (reads, 0));
+    assert!(piv.pins.grant == PinGrant::Fresh);
     assert!(piv.agreement.is_none());
 }
 

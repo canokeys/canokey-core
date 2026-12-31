@@ -63,7 +63,7 @@ pub struct Transport {
     phase: Phase,
     length: usize,
     received: usize,
-    last_setup: u32,
+    since: u32,
 }
 impl Default for Transport {
     fn default() -> Self {
@@ -76,7 +76,7 @@ impl Transport {
             phase: Phase::Idle,
             length: 0,
             received: 0,
-            last_setup: 0,
+            since: 0,
         }
     }
     pub fn status(&self) -> u8 {
@@ -101,7 +101,7 @@ impl Transport {
     }
     /// Release only a completed transport reservation, never an APDU context.
     pub fn expire(&mut self, now: u32) {
-        if self.phase == Phase::Hold && now.wrapping_sub(self.last_setup) > HOLD_TIMEOUT_MS {
+        if self.phase == Phase::Hold && now.wrapping_sub(self.since) > HOLD_TIMEOUT_MS {
             self.phase = Phase::Idle;
         }
     }
@@ -117,7 +117,7 @@ impl Transport {
         }
         self.length = length;
         self.received = 0;
-        self.last_setup = now;
+        self.since = now;
         self.phase = if length == 0 {
             Phase::Queued
         } else {
@@ -157,7 +157,7 @@ impl Transport {
     }
     /// Publish only after the input borrow has ended and Core has written the
     /// response. False means reset/abort invalidated this command's result.
-    pub fn finish(&mut self, length: usize, _now: u32) -> bool {
+    pub fn finish(&mut self, length: usize, now: u32) -> bool {
         if self.phase == Phase::Discarding {
             *self = Self::new();
             return false;
@@ -170,15 +170,16 @@ impl Transport {
             return false;
         }
         self.length = length;
+        self.since = now;
         self.phase = Phase::Response;
         true
     }
     pub fn response(&mut self, requested: usize, now: u32) -> Option<usize> {
-        if self.phase != Phase::Response {
+        if self.phase != Phase::Response || self.reply_expired(now) {
             return None;
         }
         self.phase = Phase::Sending;
-        self.last_setup = now;
+        self.since = now;
         Some(self.length.min(requested))
     }
     /// Called only on actual endpoint completion, never on elapsed time.
@@ -188,7 +189,14 @@ impl Transport {
         }
     }
     pub fn keepalive(&mut self, now: u32) {
-        self.last_setup = now;
+        if self.phase == Phase::Hold {
+            self.since = now;
+        }
+    }
+    /// The facade must stop any live EP0 transfer before resetting the owner.
+    pub fn reply_expired(&self, now: u32) -> bool {
+        matches!(self.phase, Phase::Response | Phase::Sending)
+            && now.wrapping_sub(self.since) >= super::usb::REPLY_TIMEOUT_MS
     }
     /// Requires hardware quiescence. The facade separately resets Core in the
     /// main loop, after any running call returns, before admitting another owner.

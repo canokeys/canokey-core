@@ -316,7 +316,7 @@ fn status_keepalive_extends_only_completed_hold() {
 }
 
 #[test]
-fn incomplete_transactions_do_not_expire() {
+fn receive_and_execution_time_do_not_consume_the_reply_deadline() {
     let mut t = Transport::new();
     assert!(t.command(17, 0, true));
     assert_eq!(t.receive(16, 0), Some(0));
@@ -327,11 +327,28 @@ fn incomplete_transactions_do_not_expire() {
     assert_eq!(t.execute(), Some(17));
     t.expire(9000);
     assert!(t.finish(2, 9000));
-    t.expire(12000);
-    assert_eq!(t.response(2, 12000), Some(2));
-    t.expire(15000);
-    assert_eq!(t.status(), 2);
-    t.completed(15000);
-    t.expire(15000);
-    assert_eq!(t.status(), 255);
+    use canokey_core::runtime::usb::REPLY_TIMEOUT_MS;
+    let end = 9000 + REPLY_TIMEOUT_MS;
+    t.keepalive(end - 1);
+    assert!(!t.reply_expired(end - 1));
+    assert!(t.reply_expired(end));
+    assert_eq!(t.response(2, end), None);
+}
+
+#[test]
+fn sending_deadline_survives_clock_wrap_without_releasing_the_in_lease() {
+    use canokey_core::runtime::usb::REPLY_TIMEOUT_MS;
+    let mut t = Transport::new();
+    let start = u32::MAX - 500;
+    assert!(t.command(0, start, true));
+    assert_eq!(t.execute(), Some(0));
+    assert!(t.finish(2, start));
+    assert_eq!(t.response(2, start), Some(2));
+    let end = start.wrapping_add(REPLY_TIMEOUT_MS);
+    assert!(!t.reply_expired(end - 1));
+    assert!(t.reply_expired(end));
+    assert!(!t.completed_transaction());
+    t.completed(end);
+    assert!(!t.reply_expired(end));
+    assert!(t.completed_transaction());
 }

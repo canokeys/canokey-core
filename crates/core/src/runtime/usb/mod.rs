@@ -9,6 +9,10 @@ use descriptors::Configuration;
 pub type Reply = canokey_transport::usb::Reply<bos::Descriptor>;
 pub type Device = canokey_transport::usb::Device<CanoKey, CONTROL_BUFFER_BYTES>;
 
+/// Bound each pending APDU output phase, excluding command execution and
+/// completed GET RESPONSE continuations. Polling status never renews a reply.
+pub const REPLY_TIMEOUT_MS: u32 = 30_000;
+
 pub struct CanoKey {
     idle: [u8; 2],
     pub leds: u8,

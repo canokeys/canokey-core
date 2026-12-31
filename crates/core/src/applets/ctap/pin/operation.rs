@@ -38,6 +38,7 @@ impl<B: crate::platform_api::Backends> Operation<'_, '_, '_, B> {
         record[RETRIES] = MAX_RETRIES;
         record[PIN_LENGTH] = count as u8;
         record[FLAGS] &= !FORCE_CHANGE;
+        super::super::check_cancel(p.device)?;
         save(record, p)?;
         self.session.clear_token(p.memory);
         w.output[0] = 0x00;
@@ -72,7 +73,9 @@ impl<B: crate::platform_api::Backends> operation::Backend for Operation<'_, '_, 
             self.shared,
             self.workspace,
             self.platform,
-        )
+        )?;
+        // Do not interrupt the retry charge / comparison transaction.
+        super::super::check_cancel(self.platform.device)
     }
     fn authenticate_new_pin(&mut self, _: &(), changing: bool) -> Result<(), Status> {
         let cp = &mut *self.parameters;
@@ -125,6 +128,7 @@ impl<B: crate::platform_api::Backends> operation::Backend for Operation<'_, '_, 
                 Status::PinPolicy
             });
         }
+        super::super::check_cancel(p.device)?;
         self.session.clear_token(p.memory);
         self.session
             .pin

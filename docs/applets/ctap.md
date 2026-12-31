@@ -96,10 +96,11 @@ through its platform profile.
 
 Admin configures SM2 COSE identifiers. SM2 settings reserve standard COSE
 identifiers supported by the applet, including -9, -51 and -19.
-Idle/late bounded CANCEL is silent. During fragmented RX, same-channel CANCEL
-is an unexpected initial report and returns HID sequence error; a foreign
-CANCEL returns busy without altering RX. While a command executes, matching
-zero-length CANCEL uses the transport progress path and returns CTAP `2d`.
+Idle or late CANCEL is silent. During fragmented RX, same-channel CANCEL
+is an unexpected initial report and returns a HID sequence error. A foreign
+CANCEL returns busy without altering RX. During execution a matching,
+zero-length CANCEL observed at a [progress check](#ownership-and-streaming)
+returns CTAP `0x2d`.
 
 ## Credentials and large blobs
 
@@ -312,7 +313,10 @@ Sequences started without a token keep their own limits.
 `getAssertion` with `up: false` preserves permissions. User presence consumes
 all permissions except large-blob write. When none remain, Core erases the
 token secret and RP binding but retains the clocks for the assertion sequence.
-GetNextAssertion refreshes only its own inactivity window.
+The assertion inactivity clock starts when the signed response is ready.
+GetNextAssertion refreshes only that clock. Credential authorization is
+checked at admission before the presence wait. The wait does not renew the
+token or grant permission for a subsequent command.
 
 ## Ownership and streaming
 
@@ -321,21 +325,17 @@ GetNextAssertion refreshes only its own inactivity window.
 deadline and response position. `crates/ffi/src/transport/hid/` owns endpoint reports and the ISR/main-loop
 handoff. USB interrupts never enter the core or use PKE.
 
-There is one queued report. The main loop copies it to a 64-byte local before
-rearming OUT and lending the copy to Rust. This lets CANCEL arrive during a
-presence wait without modifying Rust's borrowed input. An interrupt arriving
-during an empty poll remains queued for the next poll. The endpoint driver
-retains another 64-byte RX report; none is an entire request. Short requests use a 192-byte inline buffer. Larger requests use
-`pke_buffer_read/write`, with a public message limit of 1296 bytes. There are no
-transport files, Flash caches, heap allocations or full-request RAM buffers.
+The main loop takes the queued report into a 64-byte local before rearming
+OUT. A CANCEL can then arrive during execution without changing the borrowed
+input. An interrupt during an empty poll leaves the report for the next poll.
+Short requests use a 192-byte inline buffer. Larger ones use a single PKE
+lease up to the 1296-byte request limit.
 
-Before request staging, the FFI adapter requires CCID to be idle. Active
-APDU input chains and ordinary pending responses retain their owner until
-completion or an explicit lifecycle event; elapsed idle time does not release
-them. Native HID execution borrows the shared workspace without revoking the
-retained APDU selection or PIN grant. A completed, preemptable session may yield
-to an actual competing command. Rejected admission, INIT/CANCEL traffic and
-passive polling must not revoke another interface's grant.
+Before borrowing the workspace, HID checks that CCID is idle. Active APDU
+input chains and unread continuations retain their owner until completion,
+replacement or reset. Native HID can borrow an idle card context while
+preserving its selection and PIN grant. Rejected admission, INIT/CANCEL
+traffic and passive polling leave other interfaces' grants intact.
 
 CCID slot discovery and power requests remain responsive as permitted by
 execution/ownership state; slot power revokes APDU context. Active HID execution
@@ -359,33 +359,40 @@ A source must not become a persistent collection of offsets into PKE.
 CTAP certificate and large-blob response segments require exact record reads.
 A failed read closes the response source without publishing the failed chunk.
 
-PING is a transport-only exception: it echoes the staged request in ascending
-chunks, without invoking applets/crypto, while retaining exclusive ownership.
-The source closes once, after final IN completion or on abort/reset/error.
-Rust rejects source results above the 7609-byte HID framing limit with
-ERR_INVALID_LEN before sending a report, closing the response exactly once.
-This response limit is distinct from the advertised 1296-byte request limit. Each
-outgoing report remains owned by C until USB completes it; host retries never
-repeat source reads or execute an operation again.
+PING echoes its staged request in ascending chunks without applet or crypto
+execution. As with CBOR, the source closes once on final IN completion, abort,
+reset or error. The HID framing limit is 7609 response bytes. Larger results
+fail with ERR_INVALID_LEN before submission. Each endpoint report stays
+immutable until completion or controller reset. Retries do not reread the
+source or repeat an operation.
 
-Execution begins only after request storage closes. Transport-only C progress
-callbacks send KEEPALIVE every 100 ms while Rust waits; status is UPNEEDED for
-presence and PROCESSING otherwise. A separate 64-byte control report remains
-endpoint-owned until IN completion and never aliases the final Rust response.
-The callback handles same-channel CANCEL, foreign-channel busy replies and USB
-reset without reentering Rust or using PKE. Same-channel INIT is left queued;
-the interrupted response is discarded before normal Rust INIT processing.
-The final response waits for any control IN completion; after a one-second stall,
-its obsolete reply is discarded and the in-flight control bytes remain untouched.
-Long, non-cooperative crypto calls still need their own progress integration before
-credential signing is enabled. CCID waits retain the existing time-extension path.
+CBOR execution begins after releasing request staging. Progress callbacks
+can send KEEPALIVE at 100 ms intervals, with UPNEEDED during presence waits
+and PROCESSING otherwise. A separate 64-byte control report remains under
+endpoint ownership until IN completes. The callback handles same-channel
+CANCEL, foreign-channel busy replies and USB reset without reentering Core
+or using PKE. Same-channel INIT stays queued until the interrupted response
+has been discarded. The final response waits for any control IN completion.
+After a one-second stall, the link discards the logical reply while preserving
+the in-flight control bytes.
+
+Cancellation is cooperative. A synchronous primitive can finish before the
+next progress check. Credential operations poll before signing work and again
+after response preparation, before publishing a staged registration or sending
+the first response byte. Late preparation failure closes the stream, aborts
+staging and resets the CTAP session. A signature counter can already have
+advanced. ClientPIN polls after key agreement and before changing a PIN or
+issuing a token. The retry charge and comparison remain a single operation.
+Config, credential management and large-blob writes check cancellation before
+publication. A completed commit is final. Cancellation after the last check
+can race normal completion. CCID retains its time-extension path.
 
 Presence uses the common runtime gesture implementation. A predating press must
 be released before a fresh press/release; successful, timed-out and cancelled
 attempts all consume the gesture for PASS keyboard-output inhibition. Timeout is
 CTAP `2f`; reset outside the power-on window is `30`. Neither command accepts a body.
 
-Receive timeout occurs strictly after800 ms since the last packet's **receipt** timestamp, using
+Receive timeout occurs strictly after 800 ms since the last packet's **receipt** timestamp, using
 wrapping subtraction. Process queued input before checking current time. A foreign
 CID gets CHANNEL_BUSY without altering the current transaction; same-CID INIT
 resynchronizes it. Wrong sequence, timeout and staging failure release unfinished
@@ -449,32 +456,27 @@ length/type checks. Missing parameters return 0x14, wrong types 0x11, malformed 
 
 ## Transport-specific extended APDUs
 
-CCID accepts short APDU envelopes up to261 bytes and rejects bounded extended
-encoding with6700 before applet routing. Oversized XfrBlock payloads drain to
-the declared length without PKE or a receive-gap deadline, then return the
-command-specific CCID error (valid XfrBlock parameters: bError01). Short ISO
+CCID accepts short APDU envelopes up to 261 bytes and rejects bounded extended
+encoding with `0x6700` before applet routing. Oversized XfrBlock payloads drain
+to the declared length without PKE or a receive-gap deadline. Short ISO
 command chaining and streamed GET RESPONSE remain available for PQ operations.
 
-WebUSB admits structurally valid APDUs within a288-byte envelope, with no
-large-body exception. It receives the complete envelope in the shared CCID/EP0
-IO allocation before parsing, so a superseding SETUP aborts partial RX without
-revoking prior selection, PIN authorization or APDU chains. Foreign context
-preparation is likewise deferred until complete command dispatch. A completed
-transport changes Hold to Idle only after strictly more than2000 ms since the
-last WebUSB SETUP; status polls refresh this tick and IN completion does not.
-This releases the transport reservation, not the retained applet context.
-Pending APDU continuations still block foreign takeover after transport Idle.
-USB lifecycle reset remains a separate context-revoking operation.
+WebUSB receives a complete APDU of up to 288 bytes in the shared CCID/EP0
+allocation before routing it. A superseding SETUP aborts partial RX without
+revoking prior selection, PIN authorization or APDU chains. See
+[USB ownership and resets](../platform/device.md#usb-ownership-and-resets)
+for reply deadlines and completed-session retention.
 
-NFC admits extended Lc<=279 inline to ordinary applet
-checks. Above279, only standalone selected FIDO CLA80/INS10 with valid P1/P2
-may stage a CTAP body in PKE; non-FIDO requests drain and return6700. Exactly
-seven bytes are Case2E (Le, no body) and do not borrow PKE. PIV retains its own
-extended-APDU rejection after transport admission.
+NFC admits extended Lc up to 279 for ordinary applet checks. Above 279,
+only standalone selected FIDO CLA `0x80`, INS `0x10` with valid P1/P2 may
+stage a CTAP body in PKE. Non-FIDO requests drain and return `0x6700`.
+Exactly seven bytes are Case 2E (Le, no body) and do not borrow PKE. PIV
+rejects extended APDUs after transport admission.
 
-The current logical CTAP request limit is1296 and matches GetInfo. NFC stores
-only the envelope in its261-byte window plus27-byte tail; staged body input
-must be parsed and closed before crypto, presence or progress can reuse PKE.
+The logical CTAP request limit is 1296 bytes and matches GetInfo. The NFC
+envelope uses a 261-byte APDU window and a separate 27-byte request tail.
+Staged input must be parsed and closed before crypto, presence or progress
+can reuse PKE.
 NFC FIDO extended responses aggregate within the current command's Le budget;
 finite exhausted Le leaves a continuation for external GET RESPONSE.
 An opposite-block-number R(NAK) replies with R(ACK) without advancing output.

@@ -150,7 +150,6 @@ impl Session {
         p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<usize, Status> {
         let algorithm = credential::open(id, self.sm2, &self.assertion.rp, w.key, p)?;
-        self.assertion.continuation.refresh((), p.device.now());
         respond(
             &Signing {
                 id,
@@ -278,6 +277,7 @@ fn respond(
     p: &mut Platform<'_, impl crate::platform_api::Backends>,
     response: &mut Option<super::Response>,
 ) -> Result<usize, Status> {
+    super::check_cancel(p.device)?;
     let counter = credential::counter(p)?;
     let built = construct_auth_data(request, &counter, w, p)?;
     let auth_len = match built {

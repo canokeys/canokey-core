@@ -473,6 +473,7 @@ impl<B: crate::platform_api::Backends> canokey_ctap::management::Backend
             if entry.id != id {
                 return Ok(None);
             }
+            super::check_cancel(p.device)?;
             self.session
                 .finish_management(&authenticated, entry.rp_hash, p)?;
             if delete {

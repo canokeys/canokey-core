@@ -2,6 +2,17 @@
 //! Shared CTAP parsing, PIN session and prepared responses for HID and APDU.
 
 use canokey_platform_api::{Crypto as _, Device as _, Memory as _, Storage as _};
+
+/// Poll only after request staging has ended and before publishing a result.
+/// The device can service transport mailboxes but cannot reenter Core.
+fn check_cancel(device: &mut (impl canokey_platform_api::Device + ?Sized)) -> Result<(), Status> {
+    if device.progress() {
+        Ok(())
+    } else {
+        Err(Status::Cancelled)
+    }
+}
+
 mod adapter;
 #[cfg(test)]
 mod agreement;
@@ -445,6 +456,7 @@ impl Session {
             if n != 64 {
                 return Err(Status::Other);
             }
+            check_cancel(p.device)?;
             Ok(encoding::key_agreement(
                 w.output,
                 (&w.input[..64]).try_into().unwrap(),

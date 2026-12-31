@@ -47,7 +47,22 @@ CCID and WebUSB progress dispatch reach the foreign-HID service.
 
 ### USB ownership and resets
 
-Completing a WebUSB response preserves the card selection and authorization
+CanoKey allows 30 seconds for a pending USB APDU reply. CCID starts the
+timer when execution returns, including any wait for an outstanding time
+extension. WebUSB allows 30 seconds to fetch a prepared response and another
+30 seconds to complete its IN transfer. Status polls cannot prolong these
+deadlines. The main loop checks expiry with wrapping millisecond ticks.
+Completion before abort wins. Time alone never releases controller-owned bytes.
+
+On expiry the USB facade closes any outstanding IN lease under the USB mask
+before the main loop clears the response and resets the owning interface.
+CCID halts bulk IN so the host can synchronize the data toggle with
+`CLEAR_FEATURE(ENDPOINT_HALT)`. A new SETUP reopens EP0 after an aborted
+WebUSB fetch. Unrelated interfaces keep their sessions.
+
+Once a WebUSB response completes, Hold changes to Idle after more than
+2000 ms from the fetch SETUP or the latest Hold status poll. This releases
+the transport reservation while preserving card selection and authorization
 for the next command. A CCID transfer or slot power request can take over
 only after EP0 has released its bytes and Core can yield. Input chains,
 unread responses (including certificate cursors and crypto streams) and

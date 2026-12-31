@@ -152,6 +152,7 @@ impl<B: crate::platform_api::Backends> group::update::Backend for ResidentUpdate
             .map_err(space_status)
     }
     fn stage_commit(&mut self) -> Result<(), Status> {
+        super::check_cancel(self.platform.device)?;
         self.platform
             .storage
             .stage_commit(self.record)

@@ -72,6 +72,7 @@ impl Session {
                 }
                 _ => return Err(Status::InvalidParameter),
             }
+            super::check_cancel(p.device)?;
             pin::save(&record, p)?;
             if record[pin::FLAGS] & pin::FORCE_CHANGE != 0 {
                 self.clear_token(p.memory);

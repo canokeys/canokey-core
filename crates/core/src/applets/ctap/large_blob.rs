@@ -128,7 +128,7 @@ impl Session {
                     return Err(Status::InvalidParameter);
                 }
                 let n = usize::from(count).min(total - offset);
-                processing(p);
+                processing(p)?;
                 w.output[0] = 0;
                 let mut e = Encoder::new(&mut w.output[1..]);
                 e.map(1)
@@ -208,7 +208,7 @@ impl Session {
         if end > usize::from(self.upload.length) {
             return Err(Status::InvalidParameter);
         }
-        processing(p);
+        processing(p)?;
         // An active upload retains a parsed length in 17..=LIMIT.
         let data_end = usize::from(self.upload.length.wrapping_sub(16));
         let hashed = n.min(data_end.saturating_sub(offset));
@@ -246,6 +246,7 @@ impl Session {
             if !equal(&digest[..16], &self.upload.checksum) {
                 return Err(Status::IntegrityFailure);
             }
+            super::check_cancel(p.device)?;
             p.storage
                 .stage_commit(Record::CtapLargeBlob)
                 .map_err(stage_status)?;
@@ -264,13 +265,11 @@ fn stage_status(error: crate::platform_api::StorageError) -> Status {
     }
 }
 
-fn processing(p: &mut Platform<'_, impl crate::platform_api::Backends>) {
+fn processing(p: &mut Platform<'_, impl crate::platform_api::Backends>) -> Result<(), Status> {
     if !p.device.contactless() {
         p.device.keepalive(false);
-        // Match C's best-effort KEEPALIVE point after validation. The transport
-        // observes lifecycle cancellation; this callback cannot borrow Core.
-        let _ = p.device.progress();
     }
+    super::check_cancel(p.device)
 }
 
 #[cfg(test)]

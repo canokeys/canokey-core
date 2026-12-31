@@ -39,6 +39,11 @@ pub trait Backend {
     /// This is idempotent and must not cancel the previous applet input/output,
     /// selection or authorization. Slot/bus resets use reset instead.
     fn release(&mut self) {}
+    /// Timestamp after execution, including any wait for a time extension IN.
+    /// Clock-free backends do not service output deadlines.
+    fn reply_time(&self) -> u32 {
+        0
+    }
     fn slot_power(&mut self) -> bool {
         self.reset();
         true
@@ -289,11 +294,19 @@ impl<P: Policy> Transport<P> {
         #[allow(clippy::cast_possible_truncation)]
         let reply_len = (HEADER + length) as u16;
         self.reply_len = reply_len;
+        self.last = backend.reply_time();
         self.phase = Phase::Reply;
     }
     /// In-flight bytes are owned by the facade's separate endpoint lease.
     pub fn reply<'a>(&self, output: &'a [u8]) -> Option<&'a [u8]> {
         (self.phase == Phase::Reply).then(|| &output[..usize::from(self.reply_len)])
+    }
+    /// Expiry alone never releases a controller-owned reply.
+    pub fn reply_expired(&self, now: u32, limit: u32) -> bool {
+        matches!(self.phase, Phase::Reply | Phase::InFlight) && now.wrapping_sub(self.last) >= limit
+    }
+    pub fn in_flight(&self) -> bool {
+        self.phase == Phase::InFlight
     }
     pub fn submitted(&mut self) {
         self.phase = Phase::InFlight;

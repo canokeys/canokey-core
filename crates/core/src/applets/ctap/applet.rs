@@ -2,6 +2,7 @@
 //! Shared CTAP session, execution and response backing for all transports.
 use super::{Response, Session};
 use crate::{platform_api::Platform, runtime::workspace::SessionWorkspace};
+use canokey_platform_api::Device as _;
 use canokey_protocol::response::StatusWord as Sw;
 
 pub struct Applet {
@@ -131,14 +132,18 @@ impl Applet {
         w: &mut SessionWorkspace,
         p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) {
-        let prepared = if let Response::Pending(plan) = self.response {
-            // Request/Command frames have returned. Only this staged record
-            // capability survives until public hashing/signing/reopen succeeds.
-            super::pq::Stream::prepare(plan, w, p).map(|length| {
-                self.response = Response::Stream(length);
-            })
-        } else {
-            Ok(())
+        // Observe CANCEL queued during a synchronous signature before any
+        // resident publication or first reply byte. The common error path
+        // aborts staging and closes the stream. Never cancel a completed commit.
+        let prepared = match self.response {
+            Response::Pending(plan) => super::check_cancel(p.device)
+                .and_then(|()| super::pq::Stream::prepare(plan, w, p))
+                .and_then(|length| {
+                    self.response = Response::Stream(length);
+                    super::check_cancel(p.device)
+                }),
+            Response::Authentication { .. } => super::check_cancel(p.device),
+            _ => Ok(()),
         };
         if let Err(error) = self
             .session
@@ -149,6 +154,12 @@ impl Applet {
             w.wipe_active(p.memory);
             self.session.reset(p.memory);
             self.response = Response::Error(error);
+        } else if self.session.assertion.remaining != 0 {
+            // Signing time is not client inactivity. Leave token clocks untouched.
+            self.session
+                .assertion
+                .continuation
+                .refresh((), p.device.now());
         }
     }
     pub fn close(

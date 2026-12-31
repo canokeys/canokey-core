@@ -55,6 +55,9 @@ cmake --build build/host --parallel 2
 ctest --test-dir build/host --output-on-failure
 ```
 
+When the CTAP applet is enabled, CTest `rust-ctap` runs the portable schema
+and streaming suites, including ClientPIN field lengths and cancellation.
+
 The Rust feature test matrix runs the empty, single-applet and full Core
 profiles. FFI covers empty, CTAP-only and full. The portable CTAP crate
 exposes mechanism features and tests empty, streaming-only and full.

@@ -55,6 +55,10 @@ struct Platform<P> {
     provider: core::marker::PhantomData<P>,
 }
 impl<P: Provider> Backend for Platform<P> {
+    #[cfg(feature = "usb-device")]
+    fn reply_time(&self) -> u32 {
+        io::now()
+    }
     fn admit(&mut self) -> bool {
         // The shared receiver calls this only after a complete, valid
         // bounded XfrBlock header. Fragmented headers therefore cannot
@@ -247,6 +251,13 @@ pub unsafe fn poll<P: Provider>() {
         // Retire the previous reply before another request can use SharedIo.
         if ck_ccid_io_idle() != 0 {
             retire_reply(transport);
+        }
+        #[cfg(feature = "usb-device")]
+        if transport.reply_expired(io::now(), canokey_core::runtime::usb::REPLY_TIMEOUT_MS)
+            && crate::transport::usb::abort_ccid_reply(generation, transport.in_flight())
+        {
+            service_reset::<P>();
+            return;
         }
         if transport.can_receive() && !receive_packet(transport, &mut platform, pending) {
             return;

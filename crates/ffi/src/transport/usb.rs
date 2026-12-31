@@ -193,6 +193,41 @@ unsafe fn reset_pipe(ep: u8, enabled: bool, receive: bool) {
         }
     }
 }
+/// A late completion wins until the mask is held. Flush only the IN FIFO,
+/// then signal a halt so the host resynchronizes its data toggle on CLEAR_FEATURE.
+pub(super) fn abort_ccid_reply(generation: u32, in_flight: bool) -> bool {
+    // SAFETY: The mask covers the generation check, controller close and mailbox reset.
+    usb_locked(|| unsafe {
+        if generation != crate::transport::ccid::io::ck_ccid_io_generation()
+            || (in_flight && !USB.tx[EP_CCID as usize].active)
+        {
+            return false;
+        }
+        ck_usb_dcd_close(EP_CCID_IN);
+        USB.tx[EP_CCID as usize] = Tx::EMPTY;
+        ck_ccid_packet_reset();
+        ck_usb_dcd_open(EP_CCID_IN);
+        USB.halted |= halt_bit(EP_CCID_IN);
+        ck_usb_dcd_stall(EP_CCID_IN, 1);
+        ck_usb_dcd_receive(EP_CCID);
+        true
+    })
+}
+
+#[cfg(feature = "usb-webusb")]
+pub(super) unsafe fn abort_web_reply() {
+    // SAFETY: Called under the USB mask. Close ends the IN buffer lease.
+    // A fresh SETUP reopens EP0. Never disturb an unrelated control transfer.
+    unsafe {
+        if USB.control_web {
+            ck_usb_dcd_close(DIRECTION_IN);
+            stall();
+        } else {
+            crate::transport::webusb::reset();
+        }
+    }
+}
+
 unsafe fn endpoints(enabled: bool) {
     // SAFETY: The caller holds the USB interrupt mask while accessing controller and endpoint state.
     unsafe {

@@ -99,6 +99,12 @@ fn nfc_receive(bytes: &[u8], fido: bool) -> Vec<u8> {
     }
     let result = request.finish(&inline, &mut stage);
     let malformed = request.is_malformed();
+    // This direct Link fixture has a live RF field and no USB execution lease.
+    // The separate NFC facade fixture drives field loss and IRQ progress.
+    transport::device_hooks(elapsed, || {
+        clean_scratch();
+        true
+    });
     let reply = unsafe {
         engine::with_core::<Fake, _>(|core, p| {
             let mut error = match result {
@@ -133,6 +139,7 @@ fn nfc_receive(bytes: &[u8], fido: bool) -> Vec<u8> {
             output[..n].to_vec()
         })
     };
+    transport::device_hooks(elapsed, progress);
     clean_scratch();
     reply
 }

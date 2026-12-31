@@ -468,12 +468,20 @@ fn nfc_link_chaining_wtx_reset_and_fido_aggregation() {
     controller().now += 1000;
     poll();
     assert_eq!(controller().resets, 1);
+    #[cfg(feature = "usb-ccid")]
+    const ALLOCATION: usize = crate::transport::ccid::SHARED_IO_BYTES;
+    #[cfg(not(feature = "usb-ccid"))]
+    const ALLOCATION: usize = apdu::SHORT_FRAME_BYTES;
+    // SAFETY: The serialized NFC fixture exclusively owns the shared allocation.
+    unsafe {
+        core::slice::from_raw_parts_mut(response_buffer(), ALLOCATION)[apdu::SHORT_FRAME_BYTES..]
+            .fill(0xa5);
+    }
     activate();
     poll();
     assert_eq!(controller().resets, 2);
-    // SAFETY: The serialized fixture owns the entire short APDU allocation after reset.
-    let released =
-        unsafe { core::slice::from_raw_parts(response_buffer(), apdu::SHORT_FRAME_BYTES) };
+    // SAFETY: The serialized fixture still owns the allocation after reset.
+    let released = unsafe { core::slice::from_raw_parts(response_buffer(), ALLOCATION) };
     assert!(released.iter().all(|&byte| byte == 0));
     controller().waiting_in_core = true;
     frame(&COMMAND);

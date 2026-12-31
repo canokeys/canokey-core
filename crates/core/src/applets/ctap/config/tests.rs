@@ -102,7 +102,7 @@ impl Crypto for Backend {
 }
 impl Device for Backend {
     fn progress(&mut self) -> bool {
-        unreachable!()
+        true
     }
     fn now(&mut self) -> u32 {
         self.now
