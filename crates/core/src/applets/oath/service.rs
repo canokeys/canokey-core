@@ -89,18 +89,6 @@ pub fn find(
     }
     Err(Error::Missing)
 }
-pub fn put(
-    repository: &mut (impl Repository + ?Sized),
-    crypto: &mut (impl Crypto + ?Sized),
-    record: &Credential,
-) -> Result<CredentialId, Error> {
-    match find(repository, crypto, record.name()) {
-        Ok(_) => return Err(Error::Duplicate),
-        Err(Error::Missing) => (),
-        Err(error) => return Err(error),
-    }
-    repository.insert(record)
-}
 pub fn rename(
     repository: &mut (impl Repository + ?Sized),
     crypto: &mut (impl Crypto + ?Sized),
@@ -121,7 +109,21 @@ pub fn rename(
     record.clear(crypto);
     result
 }
-/// Counter update precedes calculation, exactly as in C oath_calculate.
+// Only Increasing compares fixed-width unsigned big-endian values. PUT
+// initializes the lower bound to zero, so the first challenge must be positive.
+pub(super) fn check_increasing<'a>(
+    challenge: &'a [u8],
+    previous: &[u8; 8],
+) -> Result<&'a [u8; 8], Error> {
+    let value: &[u8; 8] = challenge
+        .try_into()
+        .map_err(|_| Error::IncreasingChallenge)?;
+    if value <= previous {
+        return Err(Error::IncreasingChallenge);
+    }
+    Ok(value)
+}
+/// Commit the moving factor before producing a digest.
 /// Call only after the adapter has checked its session's OATH access grant.
 pub fn calculate(
     repository: &mut (impl Repository + ?Sized),
@@ -178,12 +180,8 @@ pub(super) fn calculate_loaded(
                 return Err(Error::Invalid);
             }
             if record.properties().increasing() {
-                if challenge.len() != auth::CHALLENGE_BYTES
-                    || challenge < &record.moving_factor()[..]
-                {
-                    return Err(Error::IncreasingChallenge);
-                }
-                repository.update_counter(id, challenge.try_into().map_err(|_| Error::Invalid)?)?;
+                let value = check_increasing(challenge, &record.moving_factor())?;
+                repository.update_counter(id, value)?;
             }
             challenge
         }

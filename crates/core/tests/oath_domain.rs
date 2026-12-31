@@ -206,7 +206,7 @@ fn hotp_preserves_c_preincrement_and_persistence() {
         [0; 8],
     )
     .unwrap();
-    let id = service::put(&mut store, &mut crypto, &record).unwrap();
+    let id = store.insert(&record).unwrap();
     // RFC 4226 counters 1 and 2: C increments before computing (not counter 0).
     for (counter, expected) in [(1, 287082), (2, 359152)] {
         let mut digest =
@@ -239,7 +239,7 @@ fn totp_rfc6238_all_existing_algorithms() {
         ),
     ] {
         let record = credential(&[alg as u8], key, Kind::Totp, alg, 0);
-        let id = service::put(&mut store, &mut crypto, &record).unwrap();
+        let id = store.insert(&record).unwrap();
         let mut result = service::calculate(
             &mut store,
             &mut crypto,
@@ -265,37 +265,53 @@ fn increasing_challenge_and_confirmed_touch() {
         Algorithm::Sha1,
         3,
     );
-    let id = service::put(&mut store, &mut crypto, &record).unwrap();
-    for value in [1u64, 1, 2] {
-        // C accepts an equal challenge; the requirement is nondecreasing.
-        let mut result = service::calculate(
+    let id = store.insert(&record).unwrap();
+    for (value, accepted) in [
+        (0u64, false),
+        (255, true),
+        (255, false),
+        (254, false),
+        (256, true),
+    ] {
+        let writes = store.writes;
+        let result = service::calculate(
             &mut store,
             &mut crypto,
             id,
             &value.to_be_bytes(),
             Presence::Confirmed,
-        )
-        .unwrap();
-        assert_eq!(store.load(id).unwrap().moving_factor(), value.to_be_bytes());
-        result.clear(&mut crypto);
+        );
+        if accepted {
+            result.unwrap().clear(&mut crypto);
+            assert_eq!(store.load(id).unwrap().moving_factor(), value.to_be_bytes());
+        } else {
+            assert_eq!(result.err(), Some(Error::IncreasingChallenge));
+            assert_eq!(store.writes, writes);
+        }
     }
 }
 #[test]
 fn naming_enumeration_and_explicit_codec_reload() {
     let mut store = Store::default();
     let mut crypto = Primitives::default();
-    let first = service::put(
-        &mut store,
-        &mut crypto,
-        &credential(b"first", b"secret", Kind::Hotp, Algorithm::Sha1, 0),
-    )
-    .unwrap();
-    let second = service::put(
-        &mut store,
-        &mut crypto,
-        &credential(b"second", b"secret", Kind::Totp, Algorithm::Sha256, 0),
-    )
-    .unwrap();
+    let first = store
+        .insert(&credential(
+            b"first",
+            b"secret",
+            Kind::Hotp,
+            Algorithm::Sha1,
+            0,
+        ))
+        .unwrap();
+    let second = store
+        .insert(&credential(
+            b"second",
+            b"secret",
+            Kind::Totp,
+            Algorithm::Sha256,
+            0,
+        ))
+        .unwrap();
     service::rename(&mut store, &mut crypto, b"first", b"renamed").unwrap();
     assert_eq!(
         service::find(&mut store, &mut crypto, b"renamed").unwrap(),

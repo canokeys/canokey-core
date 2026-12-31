@@ -339,6 +339,8 @@ func TestOath(t *testing.T) {
 				err = oath.Rename(name, newName)
 				So(err, ShouldBeNil)
 
+				// Renaming preserves the last Only Increasing time step.
+				someDay += 30
 				otp, err = oath.Calculate(newName, nil)
 				So(err, ShouldBeNil)
 				if allKeys[name].Type() == "hotp" {

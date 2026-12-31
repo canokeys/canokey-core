@@ -179,6 +179,30 @@ impl<S: Storage + ?Sized, M: Memory + ?Sized> Store<'_, S, M> {
         let entry = self.locate(id)?;
         codec::fields(&entry.header)
     }
+    // Preflight reads only headers and counters. HOTP and touch-required
+    // credentials produce markers in CALCULATE ALL and consume no challenge.
+    pub(super) fn check_bulk_challenge(&mut self, challenge: &[u8]) -> Result<(), Error> {
+        let mut offset = FILE_HEADER_BYTES;
+        while let Some(entry) = self.read_entry(offset)? {
+            let header = codec::fields(&entry.header)?;
+            if header.kind == super::credential::Kind::Totp
+                && header.properties.increasing()
+                && !header.properties.touch()
+            {
+                let mut previous = [0; codec::COUNTER_BYTES];
+                self.storage
+                    .read_at(
+                        Record::OathRecords,
+                        entry.end - codec::COUNTER_BYTES as u32,
+                        &mut previous,
+                    )
+                    .map_err(io)?;
+                super::service::check_increasing(challenge, &previous)?;
+            }
+            offset = entry.end;
+        }
+        Ok(())
+    }
     /// Publish a complete copy with the entry replaced or removed. Entries
     /// change length, so this is one atomic staged rename, never a shift.
     fn rewrite(&mut self, id: CredentialId, value: Option<&Credential>) -> Result<(), Error> {

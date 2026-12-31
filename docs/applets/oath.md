@@ -1,19 +1,10 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # OATH implementation and normal validation
 
-The explicit ADMIN + PASS + OATH composition runs through the independent Rust
-core and USB CCID. No legacy C applet, dispatcher or session manager is linked.
-`crates/core/src/applets/oath/` groups the APDU-free domain/authentication modules,
-record codec, protocol adapter and repository. The adapter uses common APDU and
-byte-TLV primitives; repository and MAC borrow disjoint storage/crypto capabilities.
-The safe core is allocation-free `no_std`; FFI lives in a separate crate.
-CTAP/PIV/OpenPGP/NFC remain absent.
-
-`flows/oath_pass.rs` coordinates reference unlinking/deletion and HOTP default
-binding. The protocol adapter retains authorization, parsing and status precedence;
-`legacy_otp.rs` handles the serial/HMAC compatibility route before the OATH gate.
-Unlink failure prevents deletion. Delete failure after unlink leaves the credential
-present with no active PASS references, so retry or record reuse is safe.
+The OATH applet implements HOTP and TOTP with the command set below.
+It uses the [YKOATH protocol](https://developers.yubico.com/OATH/YKOATH_Protocol.html)
+for credential operations. Reset requires an authenticated ADMIN session.
+The OATH AID does not implement unauthenticated RESET (`00 04 DE AD`).
 
 ## Command coverage
 
@@ -24,9 +15,9 @@ access code requires successful OATH authentication; ADMIN PIN is separate.
 | Command | Parameters/body | Implemented behavior |
 | --- | --- | --- |
 | SELECT A4 | P1=04, P2=00, AID | Version 6.0.0, stable handle; challenge/algorithm when locked |
-| PUT 01 | P1/P2=0, name/key, optional properties/counter | Create credential, reject duplicate names; SHA-1/256/512, HOTP/TOTP |
+| PUT 01 | P1/P2=0, name/key, optional properties/counter | Create or replace by name with the supplied key, type, digits, properties and initial counter |
 | DELETE 02 | P1/P2=0, name | Clear PASS references before removing the record |
-| RENAME 05 | P1/P2=0, old/new names | Preserve logical ID and enumeration position |
+| RENAME 05 | P1/P2=0, old/new names | Preserve ID, position and counter. An occupied destination returns `0x6985` |
 | SET CODE 03 | P1/P2=0, key/challenge/proof to set, empty body or only `73 00` to clear | Set or clear the 16-byte access key |
 | VALIDATE A3 | P1/P2=0, proof/host challenge | Session grant and mutual HMAC-SHA1 proof |
 | LIST A1 | P1/P2=0, empty body | Name/type metadata in insertion order |
@@ -41,7 +32,8 @@ After authorization and parameter checks, extra bytes in SET CODE, SET DEFAULT
 or LIST return `0x6700` before changing the access key, binding a PASS slot or
 starting enumeration.
 
-Name/key lengths are 1–64 bytes, digits 4–8, TOTP challenge length 1–8.
+HOTP and TOTP support SHA-1, SHA-256 and SHA-512. Names and keys are
+1–64 bytes, digits 4–8, and ordinary TOTP challenges 1–8 bytes.
 Properties use raw tag 78 plus flags, not a BER length. HOTP initial counter
 zero calculates counter one first, committing the increment before HMAC.
 HOTP CALCULATE ignores bytes after NAME, including the timestamp sent by
@@ -55,11 +47,17 @@ revokes the access grant. A new SELECT generates a new challenge and clears
 authorization, so the previous selection's proof is not accepted.
 VALIDATE has no retry limit, matching YubiKey OATH. For password-derived
 access codes, the guessing cost depends on the host's PBKDF2 derivation.
-Increasing credentials require eight-byte, nondecreasing challenges and accept
-equality in both CALCULATE and CALCULATE ALL. Rejected challenges return 6982;
-the former C CALCULATE ALL bypass is intentionally removed. Enumeration is not
-a multi-record transaction: earlier accepted updates can already be durable
-when a later record rejects the request. An error aborts the continuation.
+
+Only Increasing (`0x01`) requires an eight-byte, unsigned big-endian TOTP
+challenge strictly above the stored value. PUT initializes this value to
+zero. CALCULATE and CALCULATE ALL reject equal or smaller values with
+`0x6982`. Before emitting the first page, CALCULATE ALL checks all eligible
+credentials so a replay cannot advance earlier entries. HOTP and
+touch-required entries return markers and consume no challenge.
+
+Each accepted counter is committed before HMAC. A storage or crypto failure
+aborts the continuation. Prior commits survive, including those on earlier
+pages. After an interrupted calculation, use a fresh higher challenge.
 
 The adapter owns at most 288 command bytes and a 256-byte response page.
 GET RESPONSE consumes prepared bytes; A5 advances the applet cursor. No full
@@ -78,33 +76,31 @@ development version 0.0.0, matching the common version policy.
   to the 64-byte name and key limits. A typical 24-byte name with a 20-byte
   key stores 62 bytes instead of a 146-byte fixed slot.
 - Insertion appends one entry and assigns `max(next, largest live ID + 1)`,
-  never `u32::MAX`. Deletion and rename stage a complete copy with the entry
-  removed or replaced and publish it by atomic rename; deletion raises the
-  stored next-ID bound above the deleted ID. A stale PASS binding cannot alias
-  a new credential, even after deleting every credential and rebooting. Full
-  OATH reset clears PASS bindings before resetting IDs.
-- LIST/CALCULATE ALL enumerate entries in insertion order; deletion and rename
-  preserve the relative order of the remaining credentials.
+  never `u32::MAX`. Deletion raises the stored lower bound above the
+  deleted ID. Only a full OATH reset clears the ID history.
+- Same-name PUT and RENAME preserve the entry's ID and enumeration position.
+  Both operations and DELETE publish a staged copy by atomic rename.
+  A failed staging write leaves the original credential intact.
+- Before replacing or deleting a credential, `flows/oath_pass.rs` clears
+  all matching PASS bindings in one write. A failed unlink stops the
+  operation. If the subsequent OATH write fails, the old credential remains
+  unbound. Binding a replacement HOTP credential requires SET DEFAULT again.
 - `00`: two compact PASS slots. OATH slots store ID and display name, never
   the key. No previous-format upgrade path is included.
 - Insertion is one append patch and counter updates patch eight bytes. The CIU
   backend uses one LittleFS open/write/close transaction, relying on its
   copy-on-write data and atomic metadata commit. LittleFS can still copy the
   suffix after an early-file write; this is not an eight-byte physical Flash
-  write guarantee. Deletion and rename copy the file through 256-byte stack
+  write guarantee. Staged rewrites copy the file through 256-byte stack
   chunks into the staging file. File caches are word aligned. OATH keeps no
   space reserve of its own: the platform storage backend admits insertion and
   staged rewrites and reports `StorageError::NoSpace`, which OATH returns as
   `0x6A84`. The CIU backend reserves room for the largest record copy, which
-  covers the staged copy for a later deletion or rename. A failed mount of an
-  initialized volume stops startup. Provision fresh storage: old empty and populated OATH files are
-  rejected by the `OAT3` header check, not imported or silently reinterpreted.
-  Uncertain writes disable storage until remount.
+  allows a later staged rewrite within that size. A failed mount of an
+  initialized volume stops startup. Uncertain writes disable storage until remount.
 
-Rust owns the 30-second request-bound press/release wait. C only polls raw
-input/ticks and services CCID time extensions without reentering Rust. A
-consumed OATH touch cannot also trigger PASS output. This is synchronous
-main-loop operation.
+On USB the applet waits up to 30 seconds for a fresh press and release.
+A consumed OATH touch cannot also trigger PASS output.
 
 ## Validation
 
@@ -114,8 +110,7 @@ documents the physical command and persistence tests. They reset OATH/PASS
 and use throwaway credentials on a dedicated DevKit. The persistence test
 checks the access key, HOTP counter and PASS binding across reset and CIU
 power off/on, and verifies revocation of the session grant.
-The September 2026 DevKit run exercised physical OATH touch. The host
-keyboard fixtures verify HID bytes, while physical typing requires a
+Host keyboard fixtures verify HID bytes. Physical typing requires a
 separate device run.
 
 ## Command admission and continuation

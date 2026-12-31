@@ -72,7 +72,7 @@ def run(library):
                 unlock()
                 cmd(3, le=None)
                 assert 0x74 not in oath()
-                put(b'FH'); put(b'FH',sw=0x6985)
+                put(b'FH')
                 cmd(0xa1, data=b'\x00', le=1, sw=0x6700)
                 cmd(0xa5, sw=0x6985)
                 cmd(0x55, 1, data=tlv(0x71, b'FH') + b'\x00', le=None, sw=0x6700)
@@ -82,8 +82,24 @@ def run(library):
                 inject();calculate(b'FH',1,sw=0x6900);calculate(b'FH',1);calculate(b'FH',2)
                 put(b'FI',0x21,extra=b'\x78\x01')
                 inject();calculate(b'FI',2,0x21,sw=0x6900);calculate(b'FI',2,0x21)
-                calculate(b'FI',1,0x21,sw=0x6982);calculate(b'FI',2,0x21);calculate(b'FI',3,0x21)
-                calculate(b'FI',2,0x21,sw=0x6982)
+                put(b'FJ',0x21,extra=b'\x78\x01')
+                calculate(b'FJ',5,0x21)
+                # A later page must not consume FI's challenge on rejection.
+                assert not cmd(0xa4,p2=1,data=tlv(0x74,(5).to_bytes(8,'big')),le=22,sw=0x6982)
+                calculate(b'FI',5,0x21)
+                challenge=tlv(0x74,(6).to_bytes(8,'big'))
+                inject()
+                assert not cmd(0xa4,p2=1,data=challenge,sw=0x6900)
+                assert cmd(0xa4,p2=1,data=challenge)
+                # Reopen the persisted image in a new process.
+                driver.close()
+                os.environ['CANOKEY_VIRT_RESET_STORAGE']='0'
+                driver=Host(library)
+                assert driver.command("SLOT_POWER") == b"\x90\x00"
+                oath()
+                calculate(b'FI',6,0x21,sw=0x6982)
+                calculate(b'FJ',6,0x21,sw=0x6982)
+                calculate(b'FI',7,0x21)
                 put(b'FP');cmd(0x55,1,data=tlv(0x71,b'FP'),le=None)
                 admin();assert cmd(0x43)==bytes([1,2])+b'FP'+b'\x00\x00';oath()
                 inject();touch(0,failure=True);touch(0,b'287082')
@@ -92,6 +108,17 @@ def run(library):
                     touch(0,code)
                 cmd(2,data=tlv(0x71,b'FP'),le=None);touch(0,b'')
                 admin();assert cmd(0x43)==b'\x00\x00';oath()
+                # Failed replacement retains the original HOTP key and counter.
+                inject();put(b'FH',0x21,key=b'new',sw=0x6900)
+                calculate(b'FH',3)
+                for slot in (1,2): cmd(0x55,slot,data=tlv(0x71,b'FH'),le=None)
+                put(b'FH',key=b'new')
+                assert driver.command("INSTALL") == b"\x90\x00"
+                touch(0,b'');touch(1,b'')
+                oath();cmd(0x55,1,data=tlv(0x71,b'FH'),le=None)
+                put(b'FH',0x21)
+                admin();assert cmd(0x43)==b'\x00\x00';oath()
+                calculate(b'FH',1,0x21)
                 # A failed PASS unlink must prevent OATH deletion, even with two bindings.
                 put(b'unlink')
                 for slot in (1,2): cmd(0x55,slot,data=tlv(0x71,b'unlink'),le=None)
@@ -130,7 +157,7 @@ def run(library):
                 put(b'abc',0x21,key=bytes([0,1,2]))
                 value=tlv(0x71,b'abc')+tlv(0x74,bytes.fromhex('2106000102'))
                 assert cmd(0xa2,p2=1,data=value)==bytes.fromhex('7605067ff136be')
-                cmd(0xa2,p2=1,data=value[:-1]+b'\x01')  # Non-increasing-only TOTP.
+                cmd(0xa2,p2=1,data=value[:-1]+b'\x01')  # Ordinary TOTP accepts a smaller challenge.
                 for data in [value[:-1],value[:1],value[:2],value[:5]]:
                     cmd(0xa2,p2=1,data=data,sw=0x6700)
                 for n in (0,9,255):

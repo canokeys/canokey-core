@@ -131,19 +131,23 @@ def run(card, host, touch, expected_version=None, standalone=False):
     put(b'increasing',0x20,1,keys[1],prop=1)
     entries.append((b'increasing',1,keys[1],8,0x20,1))
     calculate(b'increasing',1,keys[1],(2).to_bytes(8,'big'),True)
-    calculate(b'increasing',1,keys[1],(2).to_bytes(8,'big'),True)
-    cmd('calculate_all_rejects_decreasing', 0xa4, p2=1, data=tlv(0x74,(1).to_bytes(8,'big')), status=0x6982)
-    calculate(b'increasing',1,keys[1],(2).to_bytes(8,'big'),True)
-    put(b'touch',0x20,1,keys[1],prop=2)
-    entries.append((b'touch',1,keys[1],8,0x20,2))
+    for ins, prefix in [(0xa2, tlv(0x71, b'increasing')), (0xa4, b'')]:
+        for value in (1, 2):
+            body = prefix + tlv(0x74, value.to_bytes(8, 'big'))
+            assert not cmd('reject_replayed_challenge', ins, p2=1, data=body, status=0x6982)
+    # Bulk calculation must skip touch-required entries even when their
+    # Only Increasing value already matches the challenge.
+    put(b'touch',0x20,1,keys[1],prop=3)
+    entries.append((b'touch',1,keys[1],8,0x20,3))
     if touch:
         print('Touch the CIU once when the OATH request is pending.', flush=True)
     if host or touch:
         calculate(b'touch',1,keys[1],(3).to_bytes(8,'big'),True)
     listing = pages(0xa1, le=45)
     assert listing == [(0x72, bytes([kind|alg])+name) for name,alg,key,digits,kind,prop in entries]
-    for truncate in (False, True):
-        result = pages(0xa4, int(truncate), tlv(0x74,(3).to_bytes(8,'big')), le=100)
+    for value, truncate in enumerate((False, True), start=3):
+        challenge = value.to_bytes(8, 'big')
+        result = pages(0xa4, int(truncate), tlv(0x74, challenge), le=100)
         expect=[]
         for name,alg,key,digits,kind,prop in entries:
             expect.append((0x71,name))
@@ -152,8 +156,13 @@ def run(card, host, touch, expected_version=None, standalone=False):
             elif prop&2:
                 expect.append((0x7c,bytes([digits])))
             else:
-                expect.extend(fields(expected(alg,key,(3).to_bytes(8,'big'),digits,truncate)))
+                expect.extend(fields(expected(alg,key,challenge,digits,truncate)))
         assert result==expect
+    # Replace a middle entry with a different algorithm and key length.
+    put(b'totp-2', 0x20, 3, keys[3])
+    calculate(b'totp-2', 3, keys[3], challenge, True)
+    entries[1] = (b'totp-2', 3, keys[3], 8, 0x20, 0)
+    assert pages(0xa1) == [(0x72, bytes([kind|alg])+name) for name,alg,_,_,kind,_ in entries]
     cmd('rename',5,data=tlv(0x71,b'totp-1')+tlv(0x71,b'renamed'),le=None)
     calculate(b'renamed',1,keys[1],(4).to_bytes(8,'big'),True)
     if not standalone:
@@ -183,6 +192,7 @@ def run(card, host, touch, expected_version=None, standalone=False):
         assert cmd('yk_hmac_before_auth',1,0x38,data=b'Hi There')==hmac.digest(b'\x0b'*20,b'Hi There','sha1')
     assert len(cmd('yk_serial',1,0x10))==4
     cmd('locked_list',0xa1,status=0x6982)
+    cmd('locked_overwrite', 1, data=tlv(0x71, b'renamed') + tlv(0x73, b'\x21\x06new'), le=None, status=0x6982)
     data=cmd('validate',0xa3,data=tlv(0x75,hmac.digest(key,locked[0x74],'sha1'))+tlv(0x74,challenge))
     assert data==tlv(0x75,proof)
     cmd('authenticated_list',0xa1)

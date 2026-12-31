@@ -5,9 +5,9 @@ use crate::{
     applets::{
         oath::{
             self,
-            credential::Kind,
+            credential::{Credential, Kind},
             repository::{Mac, Store},
-            service::{self, Repository},
+            service::{self, CredentialId, Repository},
         },
         pass::{
             domain::{self, Slot, SlotIndex},
@@ -22,22 +22,48 @@ pub(crate) enum Error {
     NotHotp,
 }
 
-pub(crate) fn delete(
+fn unlink(
     name: &[u8],
     pass: Option<&mut Pass>,
     p: &mut Platform<'_, impl crate::platform_api::Backends>,
-) -> Result<(), Error> {
+) -> Result<CredentialId, Error> {
     let id = service::find(
         &mut Store::new(p.storage, p.memory),
         &mut Mac::new(p.crypto, p.memory),
         name,
     )
     .map_err(Error::Oath)?;
-    // Unlink first: an erased/reused OATH record must never reactivate a slot.
+    // A slot authorizes the old secret only. If the subsequent OATH write
+    // fails, the old credential remains available for explicit rebinding.
     if let Some(pass) = pass {
         pass.remove_oath(Some(id.0), p.storage, p.memory)
             .map_err(Error::Pass)?;
     }
+    Ok(id)
+}
+
+pub(crate) fn put(
+    record: &Credential,
+    pass: Option<&mut Pass>,
+    p: &mut Platform<'_, impl crate::platform_api::Backends>,
+) -> Result<(), Error> {
+    let existing = unlink(record.name(), pass, p);
+    let mut store = Store::new(p.storage, p.memory);
+    match existing {
+        Ok(id) => store.replace(id, record).map_err(Error::Oath),
+        Err(Error::Oath(oath::Error::Missing)) => {
+            store.insert(record).map(|_| ()).map_err(Error::Oath)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+pub(crate) fn delete(
+    name: &[u8],
+    pass: Option<&mut Pass>,
+    p: &mut Platform<'_, impl crate::platform_api::Backends>,
+) -> Result<(), Error> {
+    let id = unlink(name, pass, p)?;
     Store::new(p.storage, p.memory)
         .delete(id)
         .map_err(Error::Oath)

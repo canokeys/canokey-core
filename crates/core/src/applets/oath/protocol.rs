@@ -213,22 +213,13 @@ impl State {
     }
     #[inline(never)]
     fn execute_put(
-        &mut self,
-        mut c: &mut ByteCursor<'_>,
-        store: &mut Store<
-            '_,
-            impl crate::platform_api::Storage + ?Sized,
-            impl crate::platform_api::Memory + ?Sized,
-        >,
-        mac: &mut Mac<
-            '_,
-            impl crate::platform_api::Crypto + ?Sized,
-            impl crate::platform_api::Memory + ?Sized,
-        >,
+        c: &mut ByteCursor<'_>,
+        pass: Option<&mut Pass>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Sw> {
-        let name = name(&mut c)?;
+        let name = name(c)?;
         let key = bounded_field(
-            &mut c,
+            c,
             tag::KEY,
             KEY_HEADER_BYTES + 1,
             KEY_HEADER_BYTES + OATH_KEY_LIMIT,
@@ -246,7 +237,7 @@ impl State {
         // The wire HOTP initial counter is four bytes; storage uses
         // an eight-byte big-endian moving factor. TOTP cannot set it.
         if c.peek() == Some(tag::INITIAL_COUNTER) {
-            let counter = field(&mut c, tag::INITIAL_COUNTER)?;
+            let counter = field(c, tag::INITIAL_COUNTER)?;
             if counter.len() != 4 || kind != Kind::Hotp {
                 return Err(Sw::WRONG_DATA);
             }
@@ -265,34 +256,34 @@ impl State {
             moving,
         )
         .map_err(status)?;
-        let result = service::put(store, mac, &record).map_err(status);
-        record.clear(mac);
-        result?;
-        Ok(())
+        let result = oath_pass::put(&record, pass, p).map_err(workflow_status);
+        record.clear(&mut Mac::new(p.crypto, p.memory));
+        result
     }
 
     fn execute_delete_rename(
-        &mut self,
         h: Header,
-        mut c: &mut ByteCursor<'_>,
+        c: &mut ByteCursor<'_>,
         pass: Option<&mut Pass>,
         p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Sw> {
-        let mut store = Store::new(p.storage, p.memory);
-        let mut mac = Mac::new(p.crypto, p.memory);
-        let old = name(&mut c)?;
+        let old = name(c)?;
         if h.ins == INS_RENAME {
-            let new = name(&mut c)?;
+            let new = name(c)?;
             if !c.is_empty() {
                 return Err(Sw::WRONG_LENGTH);
             }
-            service::rename(&mut store, &mut mac, old, new).map_err(status)?;
+            service::rename(
+                &mut Store::new(p.storage, p.memory),
+                &mut Mac::new(p.crypto, p.memory),
+                old,
+                new,
+            )
+            .map_err(status)?;
         } else {
             if !c.is_empty() {
                 return Err(Sw::WRONG_LENGTH);
             }
-            drop(store);
-            drop(mac);
             oath_pass::delete(old, pass, p).map_err(workflow_status)?;
         }
         Ok(())
@@ -300,22 +291,15 @@ impl State {
 
     fn execute_set_code(
         &mut self,
-        mut c: &mut ByteCursor<'_>,
-        store: &mut Store<
-            '_,
-            impl crate::platform_api::Storage + ?Sized,
-            impl crate::platform_api::Memory + ?Sized,
-        >,
-        mac: &mut Mac<
-            '_,
-            impl crate::platform_api::Crypto + ?Sized,
-            impl crate::platform_api::Memory + ?Sized,
-        >,
+        c: &mut ByteCursor<'_>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Sw> {
+        let store = &mut Store::new(p.storage, p.memory);
+        let mac = &mut Mac::new(p.crypto, p.memory);
         let key = if c.is_empty() {
             &[][..]
         } else {
-            field(&mut c, tag::KEY)?
+            field(c, tag::KEY)?
         };
         if key.is_empty() {
             if !c.is_empty() {
@@ -330,8 +314,8 @@ impl State {
                 return Err(Sw::WRONG_DATA);
             }
             // Access-code proofs use a host nonce, not the bounded TOTP counter.
-            let challenge = field(&mut c, tag::CHALLENGE)?;
-            let response = field(&mut c, tag::RESPONSE)?;
+            let challenge = field(c, tag::CHALLENGE)?;
+            let response = field(c, tag::RESPONSE)?;
             if !c.is_empty() {
                 return Err(Sw::WRONG_LENGTH);
             }
@@ -351,22 +335,15 @@ impl State {
 
     fn execute_validate(
         &mut self,
-        mut c: &mut ByteCursor<'_>,
-        store: &mut Store<
-            '_,
-            impl crate::platform_api::Storage + ?Sized,
-            impl crate::platform_api::Memory + ?Sized,
-        >,
-        mac: &mut Mac<
-            '_,
-            impl crate::platform_api::Crypto + ?Sized,
-            impl crate::platform_api::Memory + ?Sized,
-        >,
+        c: &mut ByteCursor<'_>,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Sw> {
-        let response = field(&mut c, tag::RESPONSE)?
+        let store = &mut Store::new(p.storage, p.memory);
+        let mac = &mut Mac::new(p.crypto, p.memory);
+        let response = field(c, tag::RESPONSE)?
             .try_into()
             .map_err(|_| Sw::WRONG_DATA)?;
-        let challenge = field(&mut c, tag::CHALLENGE)?;
+        let challenge = field(c, tag::CHALLENGE)?;
         if !c.is_empty() {
             return Err(Sw::WRONG_LENGTH);
         }
@@ -385,18 +362,18 @@ impl State {
     fn execute_calculate(
         &mut self,
         h: Header,
-        mut c: &mut ByteCursor<'_>,
+        c: &mut ByteCursor<'_>,
         p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Sw> {
         let mut store = Store::new(p.storage, p.memory);
         let mut mac = Mac::new(p.crypto, p.memory);
-        let name = name(&mut c)?;
+        let name = name(c)?;
         let id = service::find(&mut store, &mut mac, name).map_err(status)?;
         let metadata = store.metadata(id).map_err(status)?;
         let kind = metadata.kind;
         let touch = metadata.properties.touch();
         let input = if kind == Kind::Totp {
-            challenge(&mut c)?
+            challenge(c)?
         } else {
             &[]
         };
@@ -423,7 +400,7 @@ impl State {
     fn execute_set_default(
         &mut self,
         h: Header,
-        mut c: &mut ByteCursor<'_>,
+        c: &mut ByteCursor<'_>,
         pass: Option<&mut Pass>,
         p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Sw> {
@@ -433,7 +410,7 @@ impl State {
         if (h.p1 < 0x01 || h.p1 > 0x02) || h.p2 > 0x01 {
             return Err(Sw::WRONG_P1P2);
         }
-        let name = name(&mut c)?;
+        let name = name(c)?;
         if !c.is_empty() {
             return Err(Sw::WRONG_LENGTH);
         }
@@ -474,26 +451,12 @@ impl State {
             }
             return self.page(le, p);
         }
-        let mut store = Store::new(p.storage, p.memory);
-        let mut mac = Mac::new(p.crypto, p.memory);
         let mut c = ByteCursor::new(data);
         match h.ins {
-            INS_PUT => {
-                self.execute_put(&mut c, &mut store, &mut mac)?;
-            }
-            INS_DELETE | INS_RENAME => {
-                // Store borrows the shared storage/memory handles; release it
-                // before the delete helper creates its transactional Store.
-                drop(store);
-                drop(mac);
-                self.execute_delete_rename(h, &mut c, pass, p)?;
-            }
-            INS_SET_CODE => {
-                self.execute_set_code(&mut c, &mut store, &mut mac)?;
-            }
-            INS_VALIDATE => {
-                self.execute_validate(&mut c, &mut store, &mut mac)?;
-            }
+            INS_PUT => Self::execute_put(&mut c, pass, p)?,
+            INS_DELETE | INS_RENAME => Self::execute_delete_rename(h, &mut c, pass, p)?,
+            INS_SET_CODE => self.execute_set_code(&mut c, p)?,
+            INS_VALIDATE => self.execute_validate(&mut c, p)?,
             INS_CALCULATE_ALL => {
                 // P1=00; P2=00 returns full MACs, P2=01 dynamic truncation.
                 // The challenge is in the body and applies to the whole list.
@@ -501,6 +464,11 @@ impl State {
                 if !c.is_empty() {
                     return Err(Sw::WRONG_LENGTH);
                 }
+                // Check every page before committing the first counter. A5 resumes
+                // this enumeration and must not recheck already consumed values.
+                Store::new(p.storage, p.memory)
+                    .check_bulk_challenge(challenge)
+                    .map_err(status)?;
                 self.challenge[..challenge.len()].copy_from_slice(challenge);
                 self.challenge_len = challenge.len();
                 self.page = Page::Calculate {
@@ -508,16 +476,8 @@ impl State {
                 };
                 return self.page(le, p);
             }
-            INS_CALCULATE => {
-                drop(store);
-                drop(mac);
-                self.execute_calculate(h, &mut c, p)?;
-            }
-            INS_SET_DEFAULT => {
-                drop(store);
-                drop(mac);
-                self.execute_set_default(h, &mut c, pass, p)?;
-            }
+            INS_CALCULATE => self.execute_calculate(h, &mut c, p)?,
+            INS_SET_DEFAULT => self.execute_set_default(h, &mut c, pass, p)?,
             _ => return Err(Sw::INS_NOT_SUPPORTED),
         }
         Ok(Sw::SUCCESS)
