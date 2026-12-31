@@ -14,7 +14,7 @@ access code requires successful OATH authentication; ADMIN PIN is separate.
 
 | Command | Parameters/body | Implemented behavior |
 | --- | --- | --- |
-| SELECT A4 | P1=04, P2=00, AID | Version 6.0.0, stable handle; challenge/algorithm when locked |
+| SELECT A4 | P1=04, P2=00, AID | Platform-configured version, stable handle and, when locked, challenge and algorithm |
 | PUT 01 | P1/P2=0, name/key, optional properties/counter | Create or replace by name with the supplied key, type, digits, properties and initial counter |
 | DELETE 02 | P1/P2=0, name | Clear PASS references before removing the record |
 | RENAME 05 | P1/P2=0, old/new names | Preserve ID, position and counter. An occupied destination returns `0x6985` |
