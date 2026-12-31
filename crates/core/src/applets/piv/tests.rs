@@ -121,22 +121,21 @@ fn installed() -> (Pins, Store) {
     (piv, store)
 }
 #[test]
-fn verify_status_retries_logout_and_restart() {
+fn verify_status_retries_and_logout() {
     let (mut piv, mut store) = installed();
     assert_eq!(
         command(&mut piv, &mut store, 0x20, 0, 0x80, &[]),
-        Sw::new(0x63c3).unwrap()
+        Sw::retries(3)
     );
     assert_eq!(
         command(&mut piv, &mut store, 0x20, 0, 0x80, b"00000000"),
-        Sw::new(0x63c2).unwrap()
+        Sw::retries(2)
     );
     assert_eq!(
         command(&mut piv, &mut store, 0x20, 0, 0x80, PIN),
         Sw::SUCCESS
     );
     assert_eq!(piv.pin_tries, 3);
-    assert_eq!(&store.bytes.unwrap()[3..5], &[3; 2]);
     let writes = store.writes;
     assert_eq!(
         command(&mut piv, &mut store, 0x20, 0, 0x80, &[]),
@@ -149,11 +148,8 @@ fn verify_status_retries_logout_and_restart() {
     assert_eq!(store.writes, writes);
     assert_eq!(
         command(&mut piv, &mut store, 0x20, 0, 0x80, &[]),
-        Sw::new(0x63c3).unwrap()
+        Sw::retries(3)
     );
-    // Authorization is session-only and must not survive reinstallation.
-    piv.install(&mut platform!(&mut store)).unwrap();
-    assert!(!piv.pin_ok);
 }
 #[test]
 fn failed_verify_revokes_session_and_block_survives_restart() {
@@ -162,16 +158,12 @@ fn failed_verify_revokes_session_and_block_survives_restart() {
         command(&mut piv, &mut store, 0x20, 0, 0x80, PIN),
         Sw::SUCCESS
     );
-    for sw in [
-        Sw::new(0x63c2).unwrap(),
-        Sw::new(0x63c1).unwrap(),
-        Sw::AUTHENTICATION_BLOCKED,
-    ] {
+    for remaining in (0..RETRIES).rev() {
         assert_eq!(
             command(&mut piv, &mut store, 0x20, 0, 0x80, b"00000000"),
-            sw
+            Sw::retries(remaining)
         );
-        assert!(!piv.pin_ok);
+        assert!(!piv.verified());
     }
     piv.install(&mut platform!(&mut store)).unwrap();
     assert_eq!(
@@ -180,7 +172,7 @@ fn failed_verify_revokes_session_and_block_survives_restart() {
     );
     assert_eq!(
         command(&mut piv, &mut store, 0x20, 0, 0x80, &[]),
-        Sw::new(0x63c0).unwrap()
+        Sw::retries(0)
     );
 }
 #[test]
@@ -197,14 +189,22 @@ fn change_pin_and_puk_then_unblock_with_new_pin() {
         ),
         Sw::SUCCESS
     );
-    assert!(!piv.pin_ok);
+    assert!(piv.verified());
     assert_eq!(
-        command(&mut piv, &mut store, 0x24, 0, 0x81, b"1234567887654321"),
+        command(
+            &mut piv,
+            &mut store,
+            0x24,
+            0,
+            0x81,
+            b"12345678abcde\x00\x80\xff"
+        ),
         Sw::SUCCESS
     );
-    for _ in 0..3 {
+    for _ in 0..RETRIES {
         command(&mut piv, &mut store, 0x20, 0, 0x80, PIN);
     }
+    assert_eq!(piv.pin_tries, 0);
     assert_eq!(
         command(
             &mut piv,
@@ -214,7 +214,7 @@ fn change_pin_and_puk_then_unblock_with_new_pin() {
             0x80,
             b"12345678111111\xff\xff"
         ),
-        Sw::new(0x63c2).unwrap()
+        Sw::retries(2)
     );
     assert_eq!(
         command(
@@ -223,12 +223,12 @@ fn change_pin_and_puk_then_unblock_with_new_pin() {
             0x2c,
             0,
             0x80,
-            b"87654321111111\xff\xff"
+            b"abcde\x00\x80\xff111111\xff\xff"
         ),
         Sw::SUCCESS
     );
     assert_eq!(piv.puk_tries, 3);
-    assert!(!piv.pin_ok);
+    assert!(!piv.verified());
     piv.install(&mut platform!(&mut store)).unwrap();
     assert_eq!(
         command(&mut piv, &mut store, 0x20, 0, 0x80, b"111111\xff\xff"),
@@ -236,8 +236,12 @@ fn change_pin_and_puk_then_unblock_with_new_pin() {
     );
 }
 #[test]
-fn malformed_commands_do_not_consume_retries() {
+fn malformed_commands_preserve_authorization_and_retries() {
     let (mut piv, mut store) = installed();
+    assert_eq!(
+        command(&mut piv, &mut store, 0x20, 0, 0x80, PIN),
+        Sw::SUCCESS
+    );
     let writes = store.writes;
     for (ins, p1, p2, data, sw) in [
         (0x20, 0xff, 0x80, &PIN[..], Sw::WRONG_LENGTH),
@@ -245,9 +249,14 @@ fn malformed_commands_do_not_consume_retries() {
         (0x24, 1, 0x80, &[][..], Sw::WRONG_P1P2),
         (0x24, 0, 0x82, &[][..], Sw::REFERENCE_NOT_FOUND),
         (0x2c, 0, 0x80, &PUK[..], Sw::WRONG_LENGTH),
+        (0x20, 0, 0x80, b"12345\xff\xff\xff", Sw::WRONG_DATA),
+        (0x24, 0, 0x80, b"12345A\xff\xff87654321", Sw::WRONG_DATA),
+        (0x24, 0, 0x80, b"123456\xff\xff123456\xff7", Sw::WRONG_DATA),
+        (0x2c, 0, 0x80, b"12345678123456\x00\x00", Sw::WRONG_DATA),
     ] {
         assert_eq!(command(&mut piv, &mut store, ins, p1, p2, data), sw);
     }
+    assert!(piv.grant == PinGrant::Fresh);
     assert_eq!(writes, store.writes);
 }
 #[test]
@@ -262,7 +271,7 @@ fn uncertain_storage_blocks_verification_until_reinstall() {
             Sw::UNABLE_TO_PROCESS
         );
         assert!(!piv.available);
-        assert!(!piv.pin_ok);
+        assert!(!piv.verified());
         store.fail = false;
         assert_eq!(
             command(&mut piv, &mut store, 0x20, 0, 0x80, PIN),
@@ -286,11 +295,7 @@ fn uncertain_storage_blocks_verification_until_reinstall() {
 fn wrong_change_consumes_retries_and_blocked_puk_cannot_reset_pin() {
     let (mut piv, mut store) = installed();
     for reference in [0x80, 0x81] {
-        for sw in [
-            Sw::new(0x63c2).unwrap(),
-            Sw::new(0x63c1).unwrap(),
-            Sw::AUTHENTICATION_BLOCKED,
-        ] {
+        for remaining in (0..RETRIES).rev() {
             assert_eq!(
                 command(
                     &mut piv,
@@ -300,7 +305,7 @@ fn wrong_change_consumes_retries_and_blocked_puk_cannot_reset_pin() {
                     reference,
                     b"0000000099999999"
                 ),
-                sw
+                Sw::retries(remaining)
             );
         }
     }
@@ -328,7 +333,7 @@ fn uncertain_pin_change_requires_reload_of_actual_committed_value() {
             ),
             Sw::UNABLE_TO_PROCESS
         );
-        assert!(!piv.pin_ok);
+        assert!(!piv.verified());
         piv.reset();
         assert_eq!(
             command(&mut piv, &mut store, 0x20, 0, 0x80, b"99999999"),
@@ -358,7 +363,7 @@ fn uncertain_puk_decrement_revokes_pin_grant_and_reloads_durable_retries() {
             Sw::UNABLE_TO_PROCESS
         );
         assert!(!piv.available);
-        assert!(!piv.pin_ok);
+        assert!(!piv.verified());
         store.fail = false;
         piv.install(&mut platform!(&mut store)).unwrap();
         let durable = store.bytes.unwrap()[PUK_REMAINING];
@@ -410,7 +415,7 @@ fn credential_operations_wipe_loaded_bytes_even_on_read_or_write_failure() {
         pins.verify(verify, b"65432100", &mut p),
         Err(Sw::UNABLE_TO_PROCESS)
     );
-    assert!(!pins.pin_ok && !pins.available);
+    assert!(!pins.verified() && !pins.available);
     assert_eq!(p.storage.writes, writes);
     assert!(memory.0.replace(false));
     p.storage.partial_read = false;

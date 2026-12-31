@@ -6,7 +6,8 @@ Core implementations of an open-source security key, supporting:
 
 * FIDO2 with ES256, ES384, Ed25519, Ed448 and hmac-secret
 * OpenPGP Card V3.4, [Supported Algorithm List](https://docs.canokeys.org/userguide/openpgp/#supported-algorithm)
-* PIV (NIST SP 800-73-4 plus CanoKey RSA, EC, Ed/X25519, Ed/X448, SM2, and PQC
+* PIV (NIST SP 800-73-4 with [PIN and PUK handling](piv.md#pin-and-puk)
+  based on SP 800-73-5, plus CanoKey RSA, EC, Ed/X25519, Ed/X448, SM2, and PQC
   algorithm extensions)
 * HOTP / TOTP
 * NDEF
@@ -39,7 +40,8 @@ The APDU tests cover both protocols through memory and source-backed parsers.
 
 ### PIN Retry Configuration Extensions
 
-This core implements vendor APDUs for configuring PIV and OpenPGP retry limits. Retry counts must be in the range `1..15`; `15` is the maximum because failed-verification warnings are returned as `63Cx`.
+The [PIV](piv.md#command-coverage) and [OpenPGP](openpgp.md) applets
+provide vendor commands to configure their retry limits.
 
 The PIV management key in slot 9B uses AES-192 (`0x0A`) exclusively. Its factory value remains `010203040506070801020304050607080102030405060708`, matching YubiKey 5.7 and later.
 

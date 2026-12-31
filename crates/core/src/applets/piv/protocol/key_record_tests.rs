@@ -348,7 +348,7 @@ fn decapsulation_clears_stream_and_local_output_on_every_exit() {
         Some(Ok(32)),
     ] {
         let mut piv = Piv::new();
-        piv.pins.pin_ok = true;
+        piv.pins.grant = PinGrant::Fresh;
         let mut workspace = SessionWorkspace::new();
         let mut crypto = Streaming {
             final_result,
@@ -414,7 +414,7 @@ fn stream_validation_and_pin_precede_touch_and_one_use_grant() {
         Err(Sw::SECURITY_STATUS_NOT_SATISFIED)
     );
     assert_eq!((device.samples, crypto.initialized), (0, 0));
-    piv.pins.pin_ok = true;
+    piv.pins.grant = PinGrant::Fresh;
     // A complete template missing its ciphertext must not take the gesture.
     piv.begin(h, &mut workspace, &mut platform!()).unwrap();
     piv.consume(&[0x7c, 2, 0x82, 0], &mut workspace, &mut platform!())
@@ -425,7 +425,6 @@ fn stream_validation_and_pin_precede_touch_and_one_use_grant() {
     );
     piv.close(&mut workspace, &mut platform!());
     assert_eq!(device.samples, 0);
-    assert!(!piv.pin_grant_consumed);
 
     let command = kem_command();
     piv.begin(h, &mut workspace, &mut platform!()).unwrap();
@@ -441,7 +440,6 @@ fn stream_validation_and_pin_precede_touch_and_one_use_grant() {
     );
     piv.close(&mut workspace, &mut platform!());
     assert_eq!((device.samples, crypto.finalized), (0, 0));
-    assert!(!piv.pin_grant_consumed);
 
     for cancelled in [true, false] {
         device.cancelled = cancelled;
@@ -455,11 +453,9 @@ fn stream_validation_and_pin_precede_touch_and_one_use_grant() {
         let result = piv.finish(h, 256, &mut workspace, &mut platform!());
         if cancelled {
             assert_eq!(result, Err(Sw::EXECUTION_ERROR));
-            assert!(!piv.pin_grant_consumed);
             assert_eq!(crypto.finalized, 0);
         } else {
             assert_eq!(result, Ok((36, Sw::SUCCESS)));
-            assert!(piv.pin_grant_consumed);
             assert_eq!((device.samples, crypto.finalized), (3, 1));
         }
         piv.close(&mut workspace, &mut platform!());

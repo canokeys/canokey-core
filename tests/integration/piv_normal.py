@@ -393,7 +393,7 @@ def retry_configuration(c):
     c.auth()
     c.cmd("retry_limits_need_pin", 0xFA, 4, 5, status=0x6982)
     c.verify()
-    for pin, puk in ((0, 5), (4, 16)):
+    for pin, puk in ((0, 5), (11, 5), (4, 16)):
         c.cmd("invalid_retry_limits", 0xFA, pin, puk, status=0x6A86)
     c.cmd("retry_limits_reject_data", 0xFA, 4, 5, b"x", status=0x6700)
     c.cmd("set_distinct_retry_limits", 0xFA, 4, 5)
@@ -418,8 +418,8 @@ def retry_configuration(c):
             assert fields(c.cmd("failed_retry_write_preserves_limits", 0xF7, 0, reference))[6] == bytes([limit, limit])
     c.auth()
     c.verify()
-    c.cmd("maximum_retry_limits", 0xFA, 15, 15)
-    assert fields(c.cmd("maximum_retry_metadata", 0xF7, 0, 0x80))[6] == b"\x0f\x0f"
+    c.cmd("maximum_retry_limits", 0xFA, 10, 15)
+    assert fields(c.cmd("maximum_retry_metadata", 0xF7, 0, 0x80))[6] == b"\x0a\x0a"
     c.auth()
     c.verify()
     c.cmd("restore_retry_limits", 0xFA, 3, 3)
@@ -1424,8 +1424,19 @@ def slots(c):
     c.cmd("absent_metadata", 0xF7, 0, 0x9A, status=0x6A88)
     c.cmd("delete", 0xF6, 0xFF, 0x82, le=None)
     c.generate(0, 0x9C)
-    c.verify()
     digest = hashlib.sha256(b"once").digest()
+    c.verify()
+    changed_pin = b"7654321\xff"
+    c.cmd("change_pin", 0x24, 0, 0x80, PIN + changed_pin, le=None)
+    c.cmd("change_preserves_pin_status", 0x20, 0, 0x80, le=None)
+    c.ga(0, 0x9C, digest, status=0x6982)
+    c.cmd("verify_changed_pin", 0x20, 0, 0x80, changed_pin, le=None)
+    c.cmd("reset_pin", 0x2C, 0, 0x80, b"12345678" + PIN, le=None)
+    c.cmd("reset_preserves_pin_status", 0x20, 0, 0x80, le=None)
+    c.ga(0, 0x9C, digest, status=0x6982)
+    c.cmd("reset_bad_puk", 0x2C, 0, 0x80, b"0000000087654321", le=None, status=0x63C2)
+    c.get(0x5FC109, status=0x6982)
+    c.verify()
     c.ga(0, 0x9C, digest)
     c.cmd("query_does_not_reauthorize_always_pin", 0x20, 0, 0x80, le=None)
     c.ga(0, 0x9C, digest, status=0x6982)
@@ -1446,20 +1457,10 @@ def reset_and_persistence(c, issuer_key, issuer):
     assert c.cmd("persistent_algorithms", 0xEE, 1, 0) == config
     c.cmd("reset_clears_pin", 0x20, 0, 0x80, le=None, status=0x63C5)
     c.auth(new)
-    for i in range(5):
-        c.cmd(
-            "block_pin", 0x20, 0, 0x80, b"00000000", le=None, status=0x63C4 - i if i < 4 else 0x6983
-        )
-    for i in range(4):
-        c.cmd(
-            "block_puk",
-            0x24,
-            0,
-            0x81,
-            b"0000000012345678",
-            le=None,
-            status=0x63C3 - i if i < 3 else 0x6983,
-        )
+    for remaining in reversed(range(5)):
+        c.cmd("block_pin", 0x20, 0, 0x80, b"00000000", le=None, status=0x63C0 + remaining)
+    for remaining in reversed(range(4)):
+        c.cmd("block_puk", 0x24, 0, 0x81, b"0000000012345678", le=None, status=0x63C0 + remaining)
     c.cmd("piv_reset", 0xFB, le=None)
     assert c.cmd("reset_session_algorithms", 0xEE, 1) == DEFAULT_ALGORITHMS
     c.wire.command("RESET")

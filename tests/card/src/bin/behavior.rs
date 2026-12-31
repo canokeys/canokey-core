@@ -138,7 +138,7 @@ fn authenticate(f: &mut Fixture) {
 #[cfg(all(feature = "admin", feature = "pass"))]
 fn factory_reset(f: &mut Fixture, expected: Sw) {
     const INS_FACTORY_RESET: u8 = 0x50;
-    for status in [Sw::retries(2), Sw::retries(1), Sw::AUTHENTICATION_BLOCKED] {
+    for status in [Sw::retries(2), Sw::retries(1), Sw::retries(0)] {
         f.command(INS_VERIFY, 0, 0, b"000000", None, status);
     }
     f.command(INS_FACTORY_RESET, 0, 0, b"RESET", None, expected);

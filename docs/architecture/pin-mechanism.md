@@ -1,29 +1,14 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # Shared PIN mechanism
 
-ADMIN, OpenPGP and PIV use `crates/core/src/mechanisms/pin.rs`. This module owns
-credential comparison and durable retry transitions. It has no APDU status words,
-credential roles, session grants, crypto/KDF changes or default credentials.
-OATH challenge-response remains a separate authentication mechanism.
+ADMIN, OpenPGP and PIV share credential comparison and durable retry
+accounting in `crates/core/src/mechanisms/pin.rs`. Each applet owns input
+validation, status words and session grants.
 
-## Boundaries
-
-| Layer | Responsibility |
-|---|---|
-| `mechanisms/pin.rs` | Checked borrowed credential view, prepaid retry charge, comparison without secret-dependent early exit, blocked/remaining/persistence results |
-| `mechanisms/pin/record.rs` | ADMIN/OpenPGP four-byte header plus actual PIN bytes; record validation, creation, update, counter configuration, scoped loading and wiping |
-| `applets/admin/pin.rs` | ADMIN record/default, 6–64 byte policy, fixed three retries, length-first error precedence |
-| `applets/openpgp/pin.rs` | PW1/PW3/reset-code record selection, role lengths, configurable limits, domain-error mapping |
-| PIV credential adapter in `applets/piv/pin.rs` | Eight-byte PIN/PUK policy, 21-byte atomic pair record, metadata invalidation and APDU error mapping |
-| Applet service/session | Revoke old grants before verification; issue a scoped grant only after success; reset/change/unblock and operation-specific consumption |
-
-`Credential` borrows a mutable encoded record, a secret byte range, a counter
-offset and a retry limit. Construction rejects invalid ranges, overlapping
-counter/secret bytes, zero limits and counters above the limit. A synchronous
-commit callback persists the retry transition atomically. No heap, global
-buffer or extra persistent file is introduced. Input and record bytes must be
-stable for the synchronous call; callbacks are storage-only and cannot re-enter
-the session. PIV materializes just its existing 21-byte credential record.
+`Credential` borrows an encoded record, a secret byte range, a counter
+offset and a retry limit. The counter must lie outside the secret range.
+A synchronous storage callback persists retry changes without re-entering
+the session. Updates use the caller's record buffer.
 
 ## Durable retry order
 
@@ -32,39 +17,25 @@ interrupted attempt can consume a retry even before comparison. A successful
 comparison commits the restored limit before the caller can grant authorization.
 Either commit failure returns `Persistence`.
 
-ADMIN validates supplied length before loading or checking blocking. OpenPGP
-loads and checks blocking before validating supplied length. PIV retains its
-APDU validation before calling the mechanism. These different error priorities
-stay in the adapters rather than becoming a configurable universal APDU policy.
+| Comparison result | APDU status | Persistent effect |
+|---|---|---|
+| Mismatch with attempts left | `0x63Cx` | Keep the decrement. The low nibble gives the remaining attempts. |
+| Last mismatch | `0x63C0` | Keep the decrement to zero. |
+| Already blocked | `0x6983` | Skip comparison and writes. |
+
+ADMIN checks length before loading the record. OpenPGP checks blocking
+before length. PIV checks the command length, then blocking, then PIN format.
 
 ## Storage and authorization
 
-ADMIN/OpenPGP records use a four-byte header (version, length, remaining retries,
-retry limit) followed by the actual credential bytes; the default records are
-10 or 12 bytes and disabled reset code is 4 bytes. Fixed RAM buffers are not
-persisted as padding. ADMIN requires length
-6–64 and limit 3. OpenPGP permits an empty disabled reset code, which creation
-encodes with zero remaining retries. An empty credential remains disabled after
-retry-limit changes. Credential replacement resets its retry count in the same
-atomic write. Low-level creation rejects oversized values and zero retry limits
-before writing, rather than risking a slice panic or an unreadable record.
+ADMIN and OpenPGP store a four-byte header (version, length, remaining
+attempts and limit) followed by the credential. Replacement resets the
+counter in the same atomic write. ADMIN requires 6–64 bytes and a limit
+of 3. An empty OpenPGP reset code stays disabled with zero remaining
+attempts even when its limit changes.
 
-PIV reloads its [21-byte PIN/PUK record](../applets/piv.md) for each
-credential operation. Verification patches only the selected retry byte.
-A change or unblock updates the same borrowed record after verification and
-publishes it atomically. All three adapters wipe their local record on success
-and failure, including partial reads. Session authorization is never serialized.
-
-## Validation
-
-Shared tests assert durable counter-write sequences for
-correct and incorrect credentials, length mismatch, blocking and failure at
-each commit (both committed and uncommitted failure outcomes). Record tests cover
-layout, cleanup on errors, replacement, disabled reset codes, adjustable limits
-and ADMIN error precedence. Existing PIV tests cover the compact-record adapter,
-PIN/PUK changes, persistent blocking, session state and uncertain writes.
-
-Run the Rust workspace tests with all features, feature-isolated tests, and the
-existing ADMIN/OATH/OpenPGP host APDU suites. Build the independent DevKit
-ADMIN/PASS, OpenPGP and PIV profiles with their mandatory boot/recovery gates.
-No device-format migration or user credential reset is required.
+PIV reloads the [PIN/PUK pair](../applets/piv.md#storage-and-lifecycle-design)
+for each credential operation. Verification patches only the selected retry
+byte. Changes and unblocks publish the entire record atomically after
+verification. Each applet wipes its record buffer even on partial reads.
+Session grants are never serialized.

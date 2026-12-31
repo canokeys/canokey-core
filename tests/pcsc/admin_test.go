@@ -454,7 +454,7 @@ func TestAdminApplet(t *testing.T) {
 
 						_, code, err = app.Send([]byte{0x00, 0x20, 0x00, 0x00, 0x07, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37})
 						So(err, ShouldBeNil)
-						So(code, ShouldEqual, 0x6983)
+						So(code, ShouldEqual, 0x63C0)
 						_, code, err = app.Send([]byte{0x00, 0x20, 0x00, 0x00})
 						So(err, ShouldBeNil)
 						So(code, ShouldEqual, 0x63C0)

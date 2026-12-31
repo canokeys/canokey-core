@@ -674,7 +674,7 @@ func TestAppletReset(t *testing.T) {
 		})
 
 		Convey("Wrong Admin PIN", func(ctx C) {
-			for _, expected := range []uint16{0x63C2, 0x63C1, 0x6983} {
+			for _, expected := range []uint16{0x63C2, 0x63C1, 0x63C0} {
 				_, code, err := app.Send([]byte{0x00, 0x20, 0x00, 0x83, 0x08, 0x30, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38})
 				So(err, ShouldBeNil)
 				So(code, ShouldEqual, expected)

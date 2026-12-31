@@ -63,7 +63,7 @@ def run(wire):
     # FB runs in the live PIV session. A failed mapping write must block
     # commands until SELECT reloads the committed state and finishes reset.
     for ref in (0x80, 0x81):
-        for status in (0x63C2, 0x63C1, 0x6983):
+        for status in (0x63C2, 0x63C1, 0x63C0):
             card.cmd("block_credential", 0x24, 0, ref, b"0000000099999999", le=None, status=status)
     wire.command("FAIL_WRITE 16")  # PivConfig
     card.cmd("interrupted_piv_reset", 0xFB, le=None, status=0x6900)
@@ -73,8 +73,9 @@ def run(wire):
 
     # Factory recovery clears every enabled applet, not only ADMIN/PASS.
     card.cmd("select_admin", 0xA4, 4, data=ADMIN)
-    for status in (0x63C2, 0x63C1, 0x6983):
+    for status in (0x63C2, 0x63C1, 0x63C0):
         card.cmd("block_admin", 0x20, data=b"000000", le=None, status=status)
+    card.cmd("admin_already_blocked", 0x20, data=b"123456", le=None, status=0x6983)
     # A damaged issuer key would survive every replay. Reject the request
     # before publishing the reset marker or erasing the user's key.
     f9_record, reset_record = 0x29, 0x6F

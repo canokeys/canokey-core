@@ -46,11 +46,9 @@ both set to `0x00`. The runtime handles SELECT and GET RESPONSE.
 | 13 | 0 | Empty | ADMIN grant; atomically clear both PASS slots |
 | 50 | 0 | ASCII `RESET` | Locked PIN and strong presence; reset compiled applets, user switches and ADMIN PIN |
 
-Verification checks the input length first. It persistently decrements the retry
-counter before comparing the PIN to prevent a power cut from bypassing the
-charge. A match restores the retry limit before granting authorization. The
-prepaid decrement costs one extra Flash write on success. A storage error
-revokes authorization. Wrong PIN returns `63Cx`, with `6983` when blocked.
+ADMIN checks input length before reading the PIN record. Verification uses
+the [shared retry rules](../architecture/pin-mechanism.md#durable-retry-order).
+A comparison failure or storage error revokes authorization.
 
 ## Records and backend
 
