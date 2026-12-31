@@ -377,19 +377,25 @@ fn apdu_input_abort_preserves_response_backing() {
 }
 
 #[test]
-fn native_msg_is_rejected_without_acquiring_request_storage() {
+fn unsupported_commands_are_rejected_without_acquiring_request_storage() {
+    const LOCK: u8 = wire::CMD_INIT_BIT | 0x04; // CTAP 2.3 §11.2.9.2.2.
     let mut hid = Transport::new();
     let mut memory = Memory::default();
     let mut out = [0; 64];
-    for length in [7, 256] {
+    for (command, length, payload) in [
+        (wire::MSG, 7, &[0; 7][..]),
+        (wire::MSG, 256, &[0; 7][..]),
+        (LOCK, 1, &[3][..]),
+    ] {
         assert!(hid.receive(
-            &initial(1, wire::MSG, length, &[0; 7]),
+            &initial(1, command, length, payload),
             0,
             &mut out,
             &mut memory
         ));
         assert_eq!(&out[4..8], &[wire::ERROR, 0, 1, Error::Command as u8]);
         assert!(!memory.leased);
+        assert_eq!(memory.closes, 0);
     }
 }
 

@@ -404,7 +404,7 @@ impl<B: crate::platform_api::Backends> canokey_ctap::signing::Primitive
             self.platform
                 .crypto
                 .sha256(&w.input[..self.message_end], output)
-                .unwrap_or_default();
+                .map_err(|_| Status::Other)?;
         } else {
             let length = self
                 .platform

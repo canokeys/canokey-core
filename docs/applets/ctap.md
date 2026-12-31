@@ -31,8 +31,9 @@ writes and measures capacity across credential sizes.
 The `ctap` feature enables the Rust applet. A product selects its transports
 through its platform profile.
 
-- CTAPHID supports INIT, PING, WINK, LOCK and CBOR. INIT advertises WINK,
-  CBOR and NMSG (`0x0d`). CTAPHID MSG returns INVALID_CMD (`01`).
+- CTAPHID supports INIT, PING, WINK, CANCEL and CBOR. INIT advertises WINK,
+  CBOR and NMSG (`0x0d`). On an idle channel, MSG and LOCK return
+  INVALID_CMD (`0x01`).
 - FIDO SELECT (`00 A4 04 00`) returns `FIDO_2_0`. USB CCID and WebUSB use
   AID `F043414E4F464944`, and NFC uses `A0000006472F0001`.
   Legacy U2F APDU instructions return `6D00` after selecting FIDO.
@@ -107,7 +108,9 @@ signature counter. A 34-byte credential ID contains the credential scheme,
 policy flags, a 16-byte nonce and a 16-byte authentication tag. The scheme
 distinguishes both COSE identifiers in each pair, including when credential
 management exports the public key. Nonresident credentials use no per-credential
-Flash. Counters commit before signatures are published.
+Flash. The counter commits before signing. If SHA-256 fails on the P-256
+assertion transcript, GetAssertion and GetNextAssertion return `0x7f` without
+signing or rolling back the counter.
 
 The internal KDF follows NIST SP 800-108r1-upd1 §4.1 in Counter Mode. The
 HMAC input is `BE32(1) || Label || 0x00 || Context || BE32(L)`, where

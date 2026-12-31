@@ -2,17 +2,19 @@
 extern crate std;
 use super::*;
 use crate::platform_api::*;
-use crate::runtime::workspace::SessionWorkspace;
+use canokey_platform_api::MemoryBackend;
 use std::{vec, vec::Vec};
 
 const PRIVATE_BYTES: usize = canokey_ctap::provision::PRIVATE_KEY_BYTES;
+const RP_HASH: [u8; 32] = [0x31; 32];
 const KEY_BYTE: u8 = 0x37;
 const WORKSPACE_BYTE: u8 = 0xa5;
 struct Store {
     certificate: Result<usize, StorageError>,
     key: Result<usize, StorageError>,
     events: Vec<&'static str>,
-    counter_writes: usize,
+    counter: u32,
+    pin_set: bool,
 }
 impl Store {
     fn new(certificate: Result<usize, StorageError>, key: Result<usize, StorageError>) -> Self {
@@ -20,7 +22,8 @@ impl Store {
             certificate,
             key,
             events: Vec::new(),
-            counter_writes: 0,
+            counter: 0,
+            pin_set: false,
         }
     }
 }
@@ -37,6 +40,16 @@ impl Storage for Store {
                 output.fill(KEY_BYTE);
                 self.key
             }
+            Record::CtapPin if self.pin_set => {
+                output[pin::RETRIES] = pin_protocol::MAX_RETRIES;
+                output[pin::PIN_LENGTH] = pin_protocol::MIN_CODE_POINTS;
+                output[pin::MIN_PIN_LENGTH] = pin_protocol::MIN_CODE_POINTS;
+                Ok(pin::RP_HASHES)
+            }
+            Record::CtapCounter if self.counter != 0 => {
+                output.copy_from_slice(&self.counter.to_be_bytes());
+                Ok(4)
+            }
             Record::CtapPin | Record::CtapCounter | Record::CtapSm2 => Err(StorageError::Missing),
             Record::CtapMaster => {
                 output.copy_from_slice(&[0x69; 32]);
@@ -45,17 +58,16 @@ impl Storage for Store {
             _ => panic!("unexpected material-selection read: {record:?}"),
         }
     }
-    fn replace(&mut self, record: Record, _: &[u8]) -> Result<(), StorageError> {
-        // Ordinary nonresident registration still reserves a counter before
-        // material selection. This fixture does not model a resident commit.
+    fn replace(&mut self, record: Record, bytes: &[u8]) -> Result<(), StorageError> {
         assert_eq!(record, Record::CtapCounter);
-        self.counter_writes += 1;
+        self.counter += 1;
+        assert_eq!(bytes, self.counter.to_be_bytes());
         Ok(())
     }
 }
 #[derive(Default)]
 struct Primitives {
-    signs: usize,
+    failed_digest: bool,
 }
 impl Crypto for Primitives {
     canokey_platform_api::unsupported_crypto!(
@@ -66,8 +78,18 @@ impl Crypto for Primitives {
         rewind_public,
         aes192
     );
-    fn sha256(&mut self, _: &[u8], out: &mut [u8; 32]) -> Result<(), CryptoError> {
-        out.fill(0x31);
+    fn sha256(&mut self, input: &[u8], out: &mut [u8; 32]) -> Result<(), CryptoError> {
+        // Allow the RP hash. Fail only on the authorized assertion transcript.
+        if input.len() == auth_data::HEADER_BYTES + canokey_ctap::signing::DIGEST_BYTES {
+            assert_eq!(
+                input[auth_data::FLAGS_OFFSET],
+                auth_data::UP | auth_data::UV
+            );
+            self.failed_digest = true;
+            out[..6].fill(0xf3);
+            return Err(CryptoError::Failure);
+        }
+        *out = RP_HASH;
         Ok(())
     }
     fn mac(
@@ -102,9 +124,8 @@ impl Crypto for Primitives {
                 output[..64].fill(0x44);
                 Ok(64)
             }
-            KeyOperation::EcSignSha384 => {
-                self.signs += 1;
-                panic!("material rejection must precede signing")
+            KeyOperation::EcSign | KeyOperation::EcSignSha384 => {
+                panic!("credential failure must precede signing")
             }
             _ => unreachable!(),
         }
@@ -132,13 +153,6 @@ impl Device for DeviceFixture {
     }
     fn led(&mut self, _: bool) {}
 }
-struct Wipes;
-impl Memory for Wipes {
-    fn wipe(&self, output: &mut [u8]) {
-        output.fill(0x00);
-    }
-}
-
 fn make_parameters() -> Parameters {
     let mut wire = [0x00; 128];
     let mut encoder = Encoder::new(&mut wire[..]);
@@ -217,8 +231,6 @@ fn actual_credential_failure_never_signs_or_publishes_and_erases_all_caller_work
         let params = make_parameters();
         let mut store = Store::new(certificate, key);
         let mut crypto = Primitives::default();
-        let mut device = DeviceFixture;
-        let memory = Wipes;
         let mut backing = SessionWorkspace::new();
         let workspace = backing.classic();
         workspace.key.bytes.fill(WORKSPACE_BYTE);
@@ -228,30 +240,89 @@ fn actual_credential_failure_never_signs_or_publishes_and_erases_all_caller_work
         let response = session.execute(
             &mut Ok(super::super::Command::Credential(params)),
             &mut backing,
-            &mut Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
-                storage: &mut store,
-                crypto: &mut crypto,
-                device: &mut device,
-                memory: &memory,
-            },
+            &mut Platform::new(&mut store, &mut crypto, &mut DeviceFixture, &MemoryBackend),
         );
-        let workspace = backing.classic();
         assert!(matches!(
             response,
             super::super::Response::Error(Status::Other)
         ));
         assert_eq!(store.events, events);
-        assert_eq!(store.counter_writes, 1);
-        assert_eq!(crypto.signs, 0);
-        assert!(session.auth_response.is_none());
-        assert!(
-            workspace
-                .key
-                .bytes
-                .iter()
-                .chain(workspace.input.iter())
-                .chain(workspace.output.iter())
-                .all(|byte| *byte == 0x00)
-        );
+        assert_eq!(store.counter, 1);
+        assert_cleared(&session, &mut backing);
     }
+}
+
+fn assert_cleared(session: &Session, backing: &mut SessionWorkspace) {
+    let workspace = backing.classic();
+    assert!(session.auth_response.is_none());
+    assert!(
+        workspace
+            .key
+            .bytes
+            .iter()
+            .chain(workspace.input.iter())
+            .chain(workspace.output.iter())
+            .all(|byte| *byte == 0x00)
+    );
+}
+
+#[test]
+fn get_assertion_sha256_failure_stops_before_sign_and_publication() {
+    let mut store = Store::new(Err(StorageError::Missing), Err(StorageError::Missing));
+    store.pin_set = true;
+    store.counter = 9;
+    let mut crypto = Primitives::default();
+    let mut device = DeviceFixture;
+    let mut p = Platform::new(&mut store, &mut crypto, &mut device, &MemoryBackend);
+    let mut backing = SessionWorkspace::new();
+    let mut session = Session::new();
+    let id = credential::create(
+        credential::Scheme::P256,
+        0x01, // userVerificationOptional
+        session.sm2,
+        &RP_HASH,
+        backing.classic().key,
+        &mut p,
+    )
+    .unwrap();
+    // UP normally preserves largeBlobWrite. An internal error must revoke it too.
+    session.pin.start_token(
+        pin_protocol::PERMISSION_ASSERT | pin::PERMISSION_LARGE_BLOB_WRITE,
+        0,
+    );
+    session.pin.with_token_secret_mut(|key| key.fill(0x07));
+    let mut wire = [0x00; 160];
+    let mut encoder = Encoder::new(&mut wire[..]);
+    // GetAssertion: rpId, clientDataHash, allowList, pinUvAuthParam, pinUvAuthProtocol.
+    encoder
+        .map(5)
+        .u8(0x01)
+        .str("x")
+        .u8(0x02)
+        .bytes(&[0x42; 32])
+        .u8(0x03)
+        .array(1)
+        .map(2)
+        .str("id")
+        .bytes(&id)
+        .str("type")
+        .str("public-key")
+        .u8(0x06)
+        .bytes(&[0x22; pin_protocol::auth_bytes(pin_protocol::V1)])
+        .u8(0x07)
+        .u8(pin_protocol::V1)
+        .finish()
+        .unwrap();
+    let remaining = encoder.writer().len();
+    let mut parser = super::super::credential_request::Parser::new(false);
+    parser.consume(&wire[..wire.len() - remaining]);
+    let response = session.execute(&mut parser.finish(), &mut backing, &mut p);
+    assert!(crypto.failed_digest);
+    assert!(matches!(
+        response,
+        super::super::Response::Error(Status::Other)
+    ));
+    assert_eq!(store.counter, 10);
+    assert_eq!(session.pin.token().permissions(), 0);
+    assert_cleared(&session, &mut backing);
 }
