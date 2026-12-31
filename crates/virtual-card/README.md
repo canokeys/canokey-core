@@ -114,9 +114,9 @@ The default image path remains `/tmp/lfs-root`, overridable with
 `CANOKEY_VIRT_LFS_ROOT`; reset/keep behavior uses `CANOKEY_VIRT_RESET_STORAGE` as
 above. PC/SC preserves an existing touch-counter file. It reads contactless mode
 from `CANOKEY_TEST_NFC`, then `CANOKEY_VIRT_NFC`, then `/tmp/canokey-test-nfc`.
-Short and extended APDUs execute through the Rust engine. Normal replies retain
-GET RESPONSE chaining; NFC FIDO requests aggregate those chunks up to caller
-capacity, preserving the previous IFD behavior. Overflow while producing a
+Short and extended APDUs execute through the Rust engine. Short replies use
+GET RESPONSE chaining on both transports. Extended NFC FIDO requests aggregate
+those chunks up to caller capacity. Overflow while producing a
 response returns no successful prefix and clears the pending session/response;
 an invalid buffer is rejected before executing the command.
 

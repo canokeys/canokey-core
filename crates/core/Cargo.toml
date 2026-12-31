@@ -39,7 +39,7 @@ ndef = ["canokey-platform-api/ndef"]
 
 [dev-dependencies]
 canokey-platform-api = { path = "../platform-api" }
-sha2 = "0.10.9"
+sha2 = "0.11.3"
 
 [lints]
 workspace = true

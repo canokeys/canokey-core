@@ -22,13 +22,13 @@ sudo apt-get build-dep -q -y pinentry-tty
 mkdir -p gnupg
 pushd gnupg
 
-if [ ! -d pinentry-1.2.1 ]; then
-    wget https://gnupg.org/ftp/gcrypt/pinentry/pinentry-1.2.1.tar.bz2
-    tar -xf pinentry-1.2.1.tar.bz2
-    rm -f pinentry-1.2.1.tar.bz2
+if [ ! -d pinentry-1.3.3 ]; then
+    wget https://gnupg.org/ftp/gcrypt/pinentry/pinentry-1.3.3.tar.bz2
+    tar -xf pinentry-1.3.3.tar.bz2
+    rm -f pinentry-1.3.3.tar.bz2
 fi
 
-pushd pinentry-1.2.1
+pushd pinentry-1.3.3
 patch -p1 --forward < ../../tests/pcsc/pinentry-mock.patch || true
 ./configure --disable-pinentry-qt --enable-pinentry-tty --disable-pinentry-curses --disable-pinentry-gtk2
 make -j2

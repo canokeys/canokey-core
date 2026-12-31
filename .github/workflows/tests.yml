@@ -15,7 +15,7 @@ jobs:
     - name: Check native C formatting
       run: |
         python3 -m venv "$RUNNER_TEMP/format"
-        "$RUNNER_TEMP/format/bin/pip" install clang-format==23.1.5
+        "$RUNNER_TEMP/format/bin/pip" install clang-format==23.1.8
         git ls-files -z 'crates/*.c' 'crates/*.h' 'native/*.c' 'native/*.h' \
           'tests/*.c' 'tests/*.h' ':!crates/platform-api/include/platform_abi.h' \
           | xargs -0 "$RUNNER_TEMP/format/bin/clang-format" --dry-run --Werror
@@ -235,8 +235,6 @@ jobs:
         print("fido2_version:", importlib.metadata.version("fido2"))
         print("fido2_path:", pathlib.Path(fido2.__file__).resolve())
         PY
-        which fido2-token
-        ldd "$(command -v fido2-token)"
 
     - name: Install - Rust virtual card toolchain and tests
       run: |
@@ -293,6 +291,13 @@ jobs:
         CANOKEY_TEST_USB_RESET: "1"
       run: |
         echo 1 >/tmp/canokey-test-nfc # Emulate the NFC mode for PCSC/NFC tests
+        # A short PC/SC reply must be paged. libfido2 can silently fall
+        # back to U2F on a failed GetInfo and still exit successfully.
+        info=$(fido2-token -I pcsc://slot0)
+        echo "$info"
+        grep -Eq '^version strings: .*FIDO_2_3(,|$)' <<<"$info"
+        grep -Fx 'transports for reset strings: usb' <<<"$info"
+        grep -Fx 'maxpinlen: 63' <<<"$info"
         cd fido2-tests
         .venv/bin/python -m pytest --color=yes --vendor canokeys --nfc \
           --ignore=tests/standard/u2f --ignore=tests/standard/fido2/test_ctap1_interop.py tests/standard/

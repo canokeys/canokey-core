@@ -136,22 +136,34 @@ def run(library):
             admin(); edit(0x6982)
             card.cmd('fido', 0xa4, 4, data=bytes.fromhex('f043414e4f464944'))
 
-            # Source-backed APDU output caps data at250 bytes; NFC FIDO mode aggregates it.
             getinfo = bytes.fromhex('80100000010400')
-            rc, response, n = d.raw(getinfo)
-            assert rc == 0 and n == 252 and response[-2] == 0x61
-            data = response[:-2]
-            while response[-2] == 0x61:
-                rc, response, n = d.raw(bytes.fromhex('00c0000000'))
-                assert rc == 0
-                data += response[:-2]
-            assert data[0] == 0 and cbor.decode(data[1:])[4]['credMgmt']
+
+            def read_short(request, response_cla):
+                # libfido2 has a 264-byte PC/SC buffer and uses CLA 80
+                # for CTAP GET RESPONSE. Python clients also use CLA 00.
+                data = bytearray()
+                for page in range(16):
+                    rc, response, n = d.raw(request, capacity=264)
+                    assert rc == 0 and 2 <= n <= 258
+                    if page == 0 and request == getinfo:
+                        assert n == 252 and response[-2] == 0x61
+                    data.extend(response[:-2])
+                    if response[-2] != 0x61:
+                        assert response[-2:] == b'\x90\x00'
+                        return bytes(data)
+                    request = bytes([response_cla, 0xc0, 0, 0, response[-1]])
+                raise AssertionError("unterminated GET RESPONSE chain")
+
+            data = read_short(getinfo, 0x00)
+            assert len(data) > 256 and data[0] == 0 and cbor.decode(data[1:])[4]['credMgmt']
             os.environ['CANOKEY_TEST_NFC'] = '1'
             assert d.raw(getinfo)[1] == b'\x6a\x82'
             card.cmd('NFC FIDO', 0xa4, 4, data=bytes.fromhex('a0000006472f0001'))
-            rc, aggregate, n = d.raw(bytes.fromhex('80108000010400'))
+            assert read_short(getinfo, 0x80) == data
+            extended = bytes.fromhex('80108000000001040000')
+            rc, aggregate, n = d.raw(extended)
             assert rc == 0 and aggregate == data+b'\x90\x00' and n > 258
-            assert d.raw(getinfo, capacity=257)[0] == 618
+            assert d.raw(extended, capacity=257)[0] == 618
             assert d.raw(bytes.fromhex('00c0000000'))[1] == b'\x69\x86'
             # Logical1296 bytes plus the largest extended header/Le is1305.
             assert d.raw(bytes(1306))[0] == 618
@@ -176,14 +188,16 @@ def run(library):
                         chunk = payload[at:at+128]
                         last = at+len(chunk) == len(payload)
                         apdu = bytes([0x80 if last else 0x90, 0x10, 0x80, 0, len(chunk)])+chunk+b'\0'
-                        rc, result, _ = d.raw(apdu)
+                        result = read_short(apdu, 0x00)
                         if not last:
-                            assert rc == 0 and result == b'\x90\x00'
+                            assert not result
                 else:
                     apdu = b'\x80\x10\x80\x00\x00'+len(payload).to_bytes(2,'big')+payload
                     rc, result, _ = d.raw(apdu)
-                assert rc == 0 and result[-2:] == b'\x90\x00' and result[0] == expected, (rc, result.hex())
-                return cbor.decode(result[1:-2]) if len(result) > 3 else None
+                    assert rc == 0 and result[-2:] == b'\x90\x00'
+                    result = result[:-2]
+                assert result[0] == expected, result.hex()
+                return cbor.decode(result[1:]) if len(result) > 1 else None
             def select_nfc_fido():
                 card.cmd('select NFC FIDO', 0xa4, 4, data=bytes.fromhex('a0000006472f0001'))
 

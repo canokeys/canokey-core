@@ -22,7 +22,7 @@ canokey-protocol = { path = "../protocol" }
 canokey-core = { path = "../core", default-features = false, features = ["usb", "touch"] }
 canokey-ffi = { path = "../ffi", default-features = false, features = ["static-backend", "usb-hid", "admin", "pass", "oath", "openpgp", "piv", "ndef"] }
 canokey-platform-api = { path = "../platform-api" }
-libc = { version = "=0.2.189", optional = true }
+libc = { version = "=0.2.192", optional = true }
 [features]
 default = []
 udp-binary = ["dep:libc"]

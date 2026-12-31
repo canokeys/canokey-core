@@ -20,7 +20,7 @@ EOF
 
 # Copy the pre-built binary directly — avoid `make install` which
 # recurses into all subdirs (gnome3, etc.) and triggers recompilation.
-sudo install -m 755 gnupg/pinentry-1.2.1/tty/pinentry-tty /usr/local/bin/pinentry-tty
+sudo install -m 755 gnupg/pinentry-1.3.3/tty/pinentry-tty /usr/local/bin/pinentry-tty
 /usr/local/bin/pinentry-tty --version
 
 sudo ln -sf /usr/local/bin/pinentry-tty /usr/bin/pinentry

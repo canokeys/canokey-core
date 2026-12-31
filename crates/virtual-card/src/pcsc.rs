@@ -192,11 +192,6 @@ pub(super) unsafe fn ck_pcsc_power(
     // SAFETY: The C caller guarantees the buffer extents and writable out-parameters required by the ABI.
     unsafe { copy(ATR, out, cap, length) }
 }
-// Contactless FIDO clients receive one assembled reply. Other applets retain
-// APDU-level 61xx paging so GET RESPONSE remains visible to the caller.
-fn aggregate(request: &[u8]) -> bool {
-    request.len() >= 4 && request[0] == apdu_wire::CLA_FIDO
-}
 fn reboot() -> Result<(), ()> {
     // SAFETY: The single-threaded host uses its installed Provider without reentering Core.
     unsafe {
@@ -284,10 +279,13 @@ pub(super) unsafe fn ck_pcsc_transmit(
             Err(()) => COMM,
         };
     }
-    let auto = nfc && aggregate(request);
+    let fido = nfc && request.len() >= 4 && request[0] == apdu_wire::CLA_FIDO;
+    // Match ISO-DEP: a short APDU must fit the reader's short receive buffer.
+    // libfido2 follows 61xx with GET RESPONSE even for CTAP GetInfo.
+    let aggregate = fido && apdu_wire::parse(request).is_ok_and(|apdu| apdu.info.extended);
     // External interoperability suites simulate a fresh tap for each FIDO
     // command while keeping the card session alive for PIN and assertion state.
-    if auto && flag("CANOKEY_TEST_NFC_AUTO_TAP", false) {
+    if fido && flag("CANOKEY_TEST_NFC_AUTO_TAP", false) {
         host(|h| h.nfc_up_since = Some(Instant::now()));
     }
     let mut pending = request;
@@ -295,7 +293,7 @@ pub(super) unsafe fn ck_pcsc_transmit(
     for _ in 0..apdu_wire::RESPONSE_CHAIN_LIMIT {
         let response = exchange(pending);
         let data = response.len() - 2;
-        let more = auto && response[data] == apdu_wire::MORE_DATA_SW1;
+        let more = aggregate && response[data] == apdu_wire::MORE_DATA_SW1;
         let count = if more { data } else { response.len() };
         if count > cap - written {
             // No partial success and no response tail leaking into a later call.

@@ -40,7 +40,7 @@ canokey-protocol = { path = "../../crates/protocol" }
 canokey-platform-api = { path = "../../crates/platform-api", default-features = false }
 canokey-crypto-backend = { path = "../../crates/crypto-backend" }
 canokey-ffi = { path = "../../crates/ffi", optional = true, default-features = false }
-libc = { version = "=0.2.189", optional = true }
+libc = { version = "=0.2.192", optional = true }
 libfuzzer-sys = { version = "=0.4.13", optional = true }
 [features]
 default = []
