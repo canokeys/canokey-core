@@ -126,7 +126,7 @@ product extensions below.
 - Factory Reset (50): P1/P2=0, exactly ASCII RESET, locked PIN required. On products
   with `touch` this command requires a wired connection. Rust prompts five fresh short
   press/release gestures, each within a two-second blinking window, separated
-  by two seconds. C supplies only raw LED/input/time and CCID keepalive.
+  by two seconds. These prompts alternate between 50 ms and 200 ms LED intervals.
   Without `touch`, strong presence consumes the one-time UP of the current NFC
   power-on, the grant CTAP uses (120 s on the device clock). The holder
   removes the card and presents it again, then sends the reset before any

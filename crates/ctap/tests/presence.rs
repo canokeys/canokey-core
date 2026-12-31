@@ -9,23 +9,25 @@ struct Prompt {
     step: u32,
     cancel_on_release: bool,
     idle: bool,
+    transitions: Vec<(u32, bool)>,
 }
 impl Presence for Prompt {
     fn now(&mut self) -> u32 {
         self.now
     }
     fn touched(&mut self) -> bool {
-        (1..=5).contains(&self.step)
+        (1..=5_000).contains(&self.step)
     }
     fn contactless(&mut self) -> bool {
         false
     }
     fn progress(&mut self) -> bool {
         self.step += 1;
-        self.now = self.now.wrapping_add(1_000);
-        !self.cancel_on_release || self.step != 6
+        self.now = self.now.wrapping_add(1);
+        !self.cancel_on_release || self.step != 5_001
     }
-    fn led(&mut self, _: bool) {
+    fn led(&mut self, on: bool) {
+        self.transitions.push((self.step, on));
         self.idle = false;
     }
     fn led_idle(&mut self) {
@@ -41,10 +43,18 @@ fn cancellation_wins_over_a_qualifying_release_across_clock_wrap() {
             step: 0,
             cancel_on_release,
             idle: true,
+            transitions: Vec::new(),
         };
         let mut request = Request::new();
         assert_eq!(request.wait_long(&mut device), expected);
-        assert_eq!(device.step, 6);
+        assert_eq!(device.step, 5_001);
+        // Poll every millisecond, but only write the initial level and edges.
+        assert_eq!(device.transitions.len(), 21);
+        assert_eq!(
+            &device.transitions[..3],
+            &[(1, true), (250, false), (500, true)]
+        );
+        assert_eq!(device.transitions.last(), Some(&(5_000, true)));
         assert!(device.idle);
         assert!(request.take_attempt());
         assert!(!request.take_attempt());

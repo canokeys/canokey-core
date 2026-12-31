@@ -5,6 +5,7 @@ use crate::platform_api::Presence;
 
 // CTAP 2.3 §7.7.3 requires a continuous touch of at least five seconds.
 const LONG_TOUCH_MS: u32 = 5_000;
+const TOUCH_BLINK_INTERVAL_MS: u32 = 250;
 pub const TIMEOUT_MS: u32 = 30_000;
 fn wait(device: &mut (impl Presence + ?Sized), minimum_ms: u32) -> Result<(), Error> {
     if device.contactless() {
@@ -22,15 +23,20 @@ fn wait(device: &mut (impl Presence + ?Sized), minimum_ms: u32) -> Result<(), Er
     // A contact predating this request must be released before a fresh gesture.
     let mut armed = !device.touched();
     let mut pressed = None;
+    let mut last_led = None;
     let result = (|| loop {
         if !device.progress() {
             return Err(Error::Cancelled);
         }
-        if device.now().wrapping_sub(start) >= TIMEOUT_MS {
+        let elapsed = device.now().wrapping_sub(start);
+        if elapsed >= TIMEOUT_MS {
             return Err(Error::Timeout);
         }
-        let blink = (device.now().wrapping_sub(start) / 100).is_multiple_of(2);
-        device.led(blink);
+        let on = (elapsed / TOUCH_BLINK_INTERVAL_MS).is_multiple_of(2);
+        if last_led != Some(on) {
+            device.led(on);
+            last_led = Some(on);
+        }
         let touch = device.touched();
         if !armed {
             armed = !touch;

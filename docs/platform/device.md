@@ -11,9 +11,10 @@ failures stop boot. The platform exposes raw GPIO,
 clock, reset, self-check, timer and USB/NFC controller actions.
 
 Live ADMIN configuration changes publish LED and WebUSB landing settings to
-disjoint device/USB state. Presence policy restores configured idle LED state
-on success, cancellation and timeout. Stored identity is read directly from the
-raw configuration page, never through a nested Core or LittleFS session borrow.
+disjoint device/USB state. Ordinary wired presence prompts toggle the LED
+every 250 ms and restore its configured idle state on success, cancellation
+and timeout. Stored identity comes directly from the raw configuration page
+without a nested Core or LittleFS session borrow.
 
 `crates/ffi/src/transport/` contains the USB packet mailboxes, reset generations
 and endpoint report leases. `crates/ffi/src/runtime/timer.rs` owns the single

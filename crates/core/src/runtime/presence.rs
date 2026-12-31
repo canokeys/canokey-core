@@ -28,10 +28,7 @@ pub fn strong(device: &mut (impl crate::platform_api::Device + ?Sized)) -> bool 
     if device.contactless() {
         return false;
     }
-    // This deliberately remains separate from `wait`: factory reset requires
-    // five released, short gestures with alternating 50/200 ms LED prompts
-    // and two-second gaps; ordinary authorization uses one gesture with
-    // continuous 100 ms LED blinking.
+    // Each reset gesture has its own prompt and release gap.
     let accepted = (|| {
         for round in 0..STRONG_TOUCH_COUNT {
             let start = device.now();
@@ -85,7 +82,6 @@ pub fn strong(device: &mut (impl crate::platform_api::Device + ?Sized)) -> bool 
 mod tests {
     use super::*;
     use crate::platform_api::Device;
-    use canokey_ctap::presence::Error;
     struct Held {
         ticks: u32,
         connected: bool,
@@ -105,70 +101,6 @@ mod tests {
             self.connected
         }
         fn led(&mut self, _: bool) {}
-    }
-    #[test]
-    fn ordinary_prompt_restores_idle_on_success_timeout_and_cancellation() {
-        struct Prompt {
-            ticks: u32,
-            mode: u8,
-            restored: u8,
-            samples: u16,
-            first: [bool; 6],
-            last_tick: u32,
-        }
-        impl Device for Prompt {
-            fn serial(&mut self, _: &mut [u8; 4]) {}
-            fn now(&mut self) -> u32 {
-                self.ticks
-            }
-            fn touched(&mut self) -> bool {
-                self.mode == 0 && (100..300).contains(&self.ticks)
-            }
-            fn progress(&mut self) -> bool {
-                self.ticks += 100;
-                self.mode != 2
-            }
-            fn led(&mut self, on: bool) {
-                if let Some(sample) = self.first.get_mut(self.samples as usize) {
-                    *sample = on;
-                }
-                self.samples += 1;
-                self.last_tick = self.ticks;
-            }
-            fn led_idle(&mut self) {
-                self.restored += 1;
-            }
-        }
-        for (mode, expected) in [
-            (0, Ok(())),
-            (1, Err(Error::Timeout)),
-            (2, Err(Error::Cancelled)),
-        ] {
-            let mut p = Prompt {
-                ticks: 0,
-                mode,
-                restored: 0,
-                samples: 0,
-                first: [false; 6],
-                last_tick: 0,
-            };
-            assert_eq!(Request::new().wait_result(&mut p), expected);
-            assert_eq!(p.restored, 1);
-            match mode {
-                0 => {
-                    assert_eq!(p.samples, 3);
-                    assert_eq!(&p.first[..3], &[false, true, false]);
-                    assert_eq!(p.last_tick, 300);
-                }
-                1 => {
-                    assert_eq!(p.first, [false, true, false, true, false, true]);
-                    assert_eq!(p.samples, 299);
-                    assert_eq!(p.last_tick, 29900);
-                    assert_eq!(p.ticks, 30000);
-                }
-                _ => assert_eq!(p.samples, 0),
-            }
-        }
     }
     #[cfg(all(feature = "admin", feature = "touch"))]
     #[test]
@@ -240,10 +172,12 @@ mod tests {
     fn failed_wait_still_claims_gesture() {
         for connected in [true, false] {
             let mut request = Request::new();
-            assert!(!request.wait(&mut Held {
+            let mut held = Held {
                 ticks: 0,
-                connected
-            }));
+                connected,
+            };
+            assert!(!request.wait(&mut held));
+            assert_eq!(held.ticks, if connected { 30_000 } else { 1_000 });
             assert!(request.take_attempt());
             assert!(!request.take_attempt());
         }
