@@ -44,6 +44,17 @@ fn bounded_encoder_canonical_wire_and_output_exhaustion() {
 }
 
 #[test]
+fn encoder_stops_writing_after_a_short_buffer() {
+    use canokey_protocol::cbor::{EncodeError, Encoder};
+    let mut out = [0xa5; 2];
+    let mut e = Encoder::new(&mut out);
+    e.bytes(b"ab").u8(1);
+    assert_eq!(e.finish(), Err(EncodeError));
+    assert_eq!(e.writer().len(), 1);
+    assert_eq!(out, [0x42, 0xa5]);
+}
+
+#[test]
 fn encoder_preserves_width_boundaries_for_all_header_major_types() {
     use canokey_protocol::cbor::{EncodeError, Encoder};
     let vectors: &[(u64, &[u8])] = &[
@@ -177,6 +188,22 @@ fn negative_argument_keeps_all_64_bits() {
             decode(&[&wire[..split], &wire[split..]], 9).unwrap(),
             ["Negative(18446744073709551615)"]
         );
+    }
+}
+
+#[test]
+fn slice_decoder_skips_exact_string_lengths() {
+    use canokey_protocol::cbor::SliceDecoder;
+    let mut d = SliceDecoder::new(b"\x40\x62ab\x01");
+    d.skip().unwrap();
+    d.skip().unwrap();
+    assert_eq!(d.u64().unwrap(), 1);
+    for input in [
+        b"\x42a".as_slice(),
+        b"\x62a",
+        b"\x5b\xff\xff\xff\xff\xff\xff\xff\xff",
+    ] {
+        assert!(SliceDecoder::new(input).skip().is_err());
     }
 }
 

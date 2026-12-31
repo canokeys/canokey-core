@@ -59,13 +59,12 @@ impl<'a> SliceDecoder<'a> {
         if m != major {
             return Err(DecodeError);
         }
+        self.take(len)
+    }
+
+    fn take(&mut self, len: u64) -> Result<&'a [u8], DecodeError> {
         let len = usize::try_from(len).map_err(|_| DecodeError)?;
-        if self.input.len() < len {
-            return Err(DecodeError);
-        }
-        let (value, rest) = self.input.split_at(len);
-        self.input = rest;
-        Ok(value)
+        self.input.split_off(..len).ok_or(DecodeError)
     }
 
     /// Consume a map header: `Some(count)` is definite, `None` is indefinite.
@@ -122,14 +121,7 @@ impl<'a> SliceDecoder<'a> {
         let (major, value) = self.header()?;
         match major {
             0 | 1 | 7 => Ok(()),
-            2 | 3 => {
-                let len = usize::try_from(value).map_err(|_| DecodeError)?;
-                if self.input.len() < len {
-                    return Err(DecodeError);
-                }
-                self.input = &self.input[len..];
-                Ok(())
-            }
+            2 | 3 => self.take(value).map(|_| ()),
             4..=6 => {
                 let items = match major {
                     4 => value,
@@ -204,13 +196,13 @@ impl<'a> Encoder<&'a mut [u8]> {
 
     #[inline(never)]
     fn raw(&mut self, bytes: &[u8]) -> &mut Self {
-        if self.failed || self.output.len() < bytes.len() {
+        if !self.failed
+            && let Some(out) = self.output.split_off_mut(..bytes.len())
+        {
+            out.copy_from_slice(bytes);
+        } else {
             self.failed = true;
-            return self;
         }
-        let tail = core::mem::take(&mut self.output);
-        tail[..bytes.len()].copy_from_slice(bytes);
-        self.output = &mut tail[bytes.len()..];
         self
     }
 
