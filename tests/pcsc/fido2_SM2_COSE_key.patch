@@ -19,10 +19,10 @@
  
  
 +class SM2(CoseKey):
-+    ALGORITHM = -54
++    ALGORITHM = -65537
 +
 +    def verify(self, message, signature):
-+        if self[-1] != 9:
++        if self[-1] != -65537:
 +            raise ValueError("Unsupported elliptic curve")
 +        key = sm2.CryptSM2(None, self[-2].hex() + self[-3].hex())
 +        if not key.verify_with_sm3(signature.hex(), message):
@@ -35,7 +35,7 @@
 +            {
 +                1: 2,
 +                3: cls.ALGORITHM,
-+                -1: 9,
++                -1: -65537,
 +                -2: int2bytes(pn.x, 32),
 +                -3: int2bytes(pn.y, 32),
 +            }

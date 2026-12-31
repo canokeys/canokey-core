@@ -1,0 +1,5 @@
+--- a/tests/vendor/canokeys/test_sm2.py
++++ b/tests/vendor/canokeys/test_sm2.py
+@@ -7 +7 @@
+-    assert {'alg': -54, 'type': 'public-key'} in info.algorithms
++    assert {'alg': SM2.ALGORITHM, 'type': 'public-key'} in info.algorithms

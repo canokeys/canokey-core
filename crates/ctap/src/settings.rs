@@ -15,9 +15,11 @@ pub struct Sm2 {
     pub algorithm: i32,
 }
 impl Sm2 {
+    // The IANA COSE Elliptic Curves and Algorithms registries each reserve
+    // integers strictly below -65536 for private use.
     pub const DEFAULT: Self = Self {
-        curve: 9,
-        algorithm: -54,
+        curve: -65537,
+        algorithm: -65537,
     };
     pub fn encode(self) -> [u8; RECORD_BYTES] {
         let mut wire = [0x00; RECORD_BYTES];

@@ -9,6 +9,8 @@ from fido2.attestation import PackedAttestation
 from fido2.webauthn import AuthenticatorData
 
 RFC9864_ALGORITHMS = [-9, -51, -19]
+DEFAULT_SM2_CURVE = -65537
+DEFAULT_SM2_ALGORITHM = -65537
 
 AAGUID = bytes.fromhex("244eb29ee0904e4981fe1f20f8d3b8f4")
 AAGUID_OID = ObjectIdentifier("1.3.6.1.4.1.45724.1.1.4")
@@ -101,7 +103,8 @@ def verify_credential(key, message, signature):
     else:
         key.verify(message, signature)
 
-def mixed_management(call, verify_attestation, curve=9, algorithm=-54, cycle=lambda: None):
+def mixed_management(call, verify_attestation, curve=DEFAULT_SM2_CURVE,
+                     algorithm=DEFAULT_SM2_ALGORITHM, cycle=lambda: None):
     """Exercise mixed streamed responses. The caller owns transport-specific reset."""
     import hashlib
     from fido2 import cbor

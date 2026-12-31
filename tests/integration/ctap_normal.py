@@ -16,7 +16,8 @@ from fido2 import cbor
 from fido2.ctap2.base import AuthenticatorData
 from fido2.ctap2.pin import PinProtocolV1, PinProtocolV2
 from card_test import Card, connection
-from ctap_fixture import provision, verify_credential, padded_request, AAGUID, RFC9864_ALGORITHMS
+from ctap_fixture import (provision, verify_credential, padded_request, AAGUID, RFC9864_ALGORITHMS,
+                          DEFAULT_SM2_ALGORITHM, DEFAULT_SM2_CURVE)
 
 
 USB_TOKEN_IDLE_MS = 30_000
@@ -684,17 +685,17 @@ def run(wire):
     wire.command(f"POLL {USB_TOKEN_IDLE_MS}")
     following = call(8)
     verify_credential(full_keys[following[1]["id"]], following[2] + assertion_hash, following[3])
-    # SM2 follows the C wire contract: curve 9, alg -54, raw r||s,
+    # SM2 uses private COSE identifiers and raw r||s over
     # SM3(ZA || authData || clientDataHash), with the standard identity.
-    assert {"alg": -54, "type": "public-key"} in call(4)[10]
+    assert {"alg": DEFAULT_SM2_ALGORITHM, "type": "public-key"} in call(4)[10]
     token = permission(1)
     registration = {1: client_hash, 2: {"id": "full.example"}, 3: {"id": b"sm2"},
-                    4: [{"type": "public-key", "alg": -54}], 7: {"rk": True},
+                    4: [{"type": "public-key", "alg": DEFAULT_SM2_ALGORITHM}], 7: {"rk": True},
                     8: protocol.authenticate(token, client_hash), 9: 2}
     result = call(1, registration)
     auth = AuthenticatorData(result[2])
     cose = auth.credential_data.public_key
-    assert cose[1] == 2 and cose[3] == -54 and cose[-1] == 9
+    assert cose[1] == 2 and cose[3] == DEFAULT_SM2_ALGORITHM and cose[-1] == DEFAULT_SM2_CURVE
     sm2_public = cose[-2] + cose[-3]
     sm2_handle = {"id": auth.credential_data.credential_id, "type": "public-key"}
     def verify_sm2(message, signature):
@@ -724,7 +725,7 @@ def run(wire):
     assert len(metadata) == 3
     for entry in metadata:
         assert 8 not in entry
-        assert entry[0x80] == (-54 if entry[7] == sm2_handle else full_keys[entry[7]["id"]][3])
+        assert entry[0x80] == (DEFAULT_SM2_ALGORITHM if entry[7] == sm2_handle else full_keys[entry[7]["id"]][3])
         assert entry[12] is (entry[6]["id"] == b"\x01" * 64)
     wire.command("RESET")
     select()

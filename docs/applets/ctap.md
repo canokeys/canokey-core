@@ -187,8 +187,10 @@ secp384r1 group.
 
 ## SM2 credential profile
 
-SM2 defaults to COSE algorithm -54 and curve 9. ADMIN can configure both
-identifiers for registration, assertions and credential management. SM2 stores the same compact
+SM2 uses private COSE values `-65537` for both algorithm and curve by default.
+[ADMIN configuration](product-protocol.md#ctap-sm2-configuration-and-credential-enumeration)
+sets the identifiers for registration, assertions and credential management.
+SM2 stores the same compact
 34-byte credential ID as the other algorithms. Private-scalar derivation rejects
 zero and scalars at or above n-1 (SM2 signing needs the inverse of 1+d), retrying
 with a fresh nonce without modular reduction.

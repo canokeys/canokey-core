@@ -144,38 +144,25 @@ with any policy).
 
 ADMIN SM2 configuration uses `00 11 00 00 08` to read and
 `00 12 00 00 08 <curve_id> <algo_id>` to write. Both require ADMIN PIN
-verification. The payload is exactly eight bytes: `curve_id` followed by
-`algo_id`, each a signed 32-bit two's-complement integer in **big-endian** byte
-order, on every platform and transport. For example, `(9, -54)` is
-`00 00 00 09 FF FF FF CA`; the full write APDU is
-`00 12 00 00 08 00 00 00 09 FF FF FF CA`.
-Native struct serialization is not a wire format. Clients using the previous
-little-endian device-native encoding must switch to big-endian; there is no
-byte-order autodetection. Existing platform-local stored configuration is
-unchanged and needs no migration. A successful write persists
-the configuration and updates the active identifiers. Wrong payload lengths
-return `6700`; invalid identifiers return `6A80` without changing the configuration.
+verification. The eight-byte payload contains the curve ID followed by the
+algorithm ID, each a signed 32-bit big-endian integer. Both default to
+`-65537`, the first value below `-65536` in the private-use ranges of the
+[IANA COSE Algorithms and Elliptic Curves registries](https://www.iana.org/assignments/cose/cose.xhtml).
+The full write APDU for these defaults is
+`00 12 00 00 08 FF FE FF FF FF FE FF FF`.
 
-Curve ID 0 is reserved. IDs 1 through 8 and 256 through 259 identify other
-curves in the IANA COSE registry (2026-09) and are rejected for SM2. Unassigned
-IDs remain accepted for compatibility, including the default 9; values below
--65536 are reserved for private use by RFC 9053. Clients must agree on the
-SM2 mapping and monitor future registry assignments for conflicts. Algorithm
-IDs must not collide with ES256 (-7), EdDSA (-8), ES384 (-35), Ed448 (-53) or ML-DSA (-49/-48/-50).
-A stored configuration that uses -50 now fails validation like any other collision. Both
-identifiers support the full signed 32-bit encoding.
+ADMIN rejects curve IDs 0 through 8 and 256 through 259 and algorithm IDs
+used by the applet's standard COSE schemes. Wrong lengths return `6700`
+and invalid identifiers return `6A80`. A successful write takes effect
+immediately. Clients must agree on the mapping. Changing either identifier
+can invalidate existing SM2 credentials.
 
-`test_admin_sm2_config_wire_format` pins request/response bytes for the defaults,
-asymmetric positive/negative values, and both signed limits; it also checks
-authenticated access, reload from storage, and rejection of non-eight-byte writes.
-
-CTAP reset (including ADMIN CTAP reset) and reconstruction of incomplete
-CTAP storage preserve valid SM2 configuration. Missing or invalid configuration
-is replaced by the defaults `(curve_id=9, algo_id=-54)`. Attestation private-key
-provisioning still initializes the defaults. Reset continues to erase credentials,
-clear the PIN and rotate credential secrets; preserving SM2 identifiers does not
-preserve credentials. Changing identifiers while credentials exist can invalidate
-their algorithm mapping.
+CTAP reset preserves provisioned identifiers, including the previous
+`(curve_id=9, algo_id=-54)` pair. ADMIN factory reset removes the record,
+and attestation private-key provisioning writes the defaults. A missing
+record selects the defaults. A malformed record requires ADMIN repair.
+The [CTAP configuration tests](../../tests/integration/ctap_config.py)
+check the wire format, signed limits, reset behavior and persistence.
 
 Credential-management enumeration returns SM2 as an EC2 COSE key with the
 configured identifiers and both coordinates. ML-DSA returns an AKP key

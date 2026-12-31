@@ -7,7 +7,7 @@ use canokey_platform_api::StorageError;
 
 #[test]
 fn codec_preserves_signed_big_endian_fields_and_rejects_reserved_ids() {
-    let default_wire = [0x00, 0x00, 0x00, 0x09, 0xff, 0xff, 0xff, 0xca];
+    let default_wire = [0xff, 0xfe, 0xff, 0xff, 0xff, 0xfe, 0xff, 0xff];
     assert_eq!(Sm2::DEFAULT.encode(), default_wire);
     assert_eq!(Sm2::decode(&default_wire), Some(Sm2::DEFAULT));
 
@@ -125,15 +125,15 @@ fn invalid_provisioning_never_reaches_storage_and_write_failure_keeps_old_record
     for value in [
         Sm2 {
             curve: 1,
-            algorithm: -54,
+            ..Sm2::DEFAULT
         },
         Sm2 {
-            curve: 9,
             algorithm: -7,
+            ..Sm2::DEFAULT
         },
         Sm2 {
-            curve: 9,
             algorithm: -48,
+            ..Sm2::DEFAULT
         },
     ] {
         let mut target = Record::new();

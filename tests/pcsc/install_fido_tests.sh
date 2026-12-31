@@ -27,6 +27,7 @@ apply_patch_if_missing 'connect(disposition=SCARD_LEAVE_CARD)' tests/conftest.py
 apply_patch_if_missing '# Match the virtual reader transport' tests/conftest.py 1 . ../tests/pcsc/fido2_transport_aid.patch
 apply_patch_if_missing '# Recover storage before selecting FIDO.' tests/conftest.py 1 . ../tests/pcsc/fido2_pcsc_reboot.patch
 apply_patch_if_missing 'def reset_once(self)' tests/conftest.py 1 . ../tests/pcsc/fido2_usb_reset.patch
+apply_patch_if_missing "'alg': SM2.ALGORITHM" tests/vendor/canokeys/test_sm2.py 1 . ../tests/pcsc/fido2_sm2_get_info.patch
 if ! grep -Fq '# Rust grouped credential records' tests/vendor/canokeys/test_power_loss.py; then
   apply_patch_if_missing '# Rust atomic credential records' tests/vendor/canokeys/test_power_loss.py 1 . ../tests/pcsc/fido2_rust_atomic_records.patch
   apply_patch_if_missing '# Rust grouped credential records' tests/vendor/canokeys/test_power_loss.py 1 . ../tests/pcsc/fido2_rust_group_records.patch
@@ -59,6 +60,11 @@ print(Path(spec.origin).resolve().parent)
 PY
 )"
 FIDO2_SITE_PACKAGES_DIR="$(dirname "${FIDO2_PACKAGE_DIR}")"
+# Cached environments may still contain the old SM2 verifier. Restore the
+# pinned package before applying all local patches to its sources again.
+if grep -q '^    ALGORITHM = -54$' "${FIDO2_PACKAGE_DIR}/cose.py"; then
+  "${VENV_PYTHON}" -m pip install --force-reinstall --no-deps 'fido2==0.9.3'
+fi
 echo "Fixing a bug in python-fido2 0.9.3"
 if ! grep -q 'length=(size if offset == 0 else None)' "${FIDO2_PACKAGE_DIR}/ctap2/blob.py"; then
   blob_patch="$(mktemp)"

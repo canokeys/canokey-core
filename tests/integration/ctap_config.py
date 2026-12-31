@@ -7,7 +7,8 @@ from fido2 import cbor
 from fido2.ctap2.base import AuthenticatorData
 from fido2.ctap2.pin import PinProtocolV1
 from card_test import Card, connection
-from ctap_fixture import ATTESTATION_KEY_BYTES, provision, mixed_management, verify_credential, RFC9864_ALGORITHMS
+from ctap_fixture import (ATTESTATION_KEY_BYTES, provision, mixed_management, verify_credential,
+                          RFC9864_ALGORITHMS, DEFAULT_SM2_ALGORITHM)
 
 
 def run(wire):
@@ -27,9 +28,10 @@ def run(wire):
             assert cbor.encode(result) == out[1:], "complete canonical management response"
         return result
     admin()
-    card.cmd("unauthorized", 0x12, data=bytes.fromhex("ffff0000fffeffff"), status=0x6982)
+    custom = bytes.fromhex("ffff0000 fffefffe")  # curve -65536, algorithm -65538
+    card.cmd("unauthorized", 0x12, data=custom, status=0x6982)
     card.cmd("verify", 0x20, data=b"123456")
-    default = bytes.fromhex("00000009ffffffca")
+    default = bytes.fromhex("fffeffff fffeffff")
     assert card.cmd("read default", 0x11) == default
     # Provisioning rejects reserved curves and algorithms.
     for curve in [*range(9), 256, 257, 258, 259]:
@@ -56,7 +58,7 @@ def run(wire):
         card.cmd("allowed curve", 0x12, data=config)
         assert card.cmd("curve readback", 0x11) == config
     for encoded, algorithm in [
-        ("00000009ffffffca", -54),
+        ("00000009ffffffca", -54),  # Previously provisioned IDs remain valid.
         ("01234567fedcba98", -19088744),
         ("800000007fffffff", 2147483647),
         ("7fffffff80000000", -2147483648),
@@ -84,28 +86,27 @@ def run(wire):
     # Certificate provisioning above traverses multiple ISO command fragments;
     # other ADMIN commands must not silently accept the chaining class bit.
     card.raw("version cannot chain", 0x31, cla=0x10, status=0x6e00)
-    custom = bytes.fromhex("ffff0000fffeffff") # curve -65536, algorithm -65537
     card.cmd("configure", 0x12, data=custom)
     assert card.cmd("read custom", 0x11) == custom
     assert wire.command(f"SIZE {SM2_RECORD}") == bytes.fromhex("00000008")
     wire.command("RESET")
     fido()
     info = call(4)
-    assert [a["alg"] for a in info[10]] == [-7, -8, -35, -53, -49, -48, -50, -65537, *RFC9864_ALGORITHMS]
+    assert [a["alg"] for a in info[10]] == [-7, -8, -35, -53, -49, -48, -50, -65538, *RFC9864_ALGORITHMS]
     request = {1: hashlib.sha256(b"test").digest(), 2: {"id": "example.com"}, 3: {"id": b"user"},
-               4: [{"type": "public-key", "alg": -54}]}
+               4: [{"type": "public-key", "alg": DEFAULT_SM2_ALGORITHM}]}
     call(1, request, 0x26)
-    request[4] = [{"type": "public-key", "alg": -999}, {"type": "public-key", "alg": -65537}, {"type": "public-key", "alg": -7}]
+    request[4] = [{"type": "public-key", "alg": -999}, {"type": "public-key", "alg": -65538}, {"type": "public-key", "alg": -7}]
     result = call(1, request)
     key = AuthenticatorData(result[2]).credential_data.public_key
-    assert key[3] == -65537 and key[-1] == -65536
+    assert key[3] == -65538 and key[-1] == -65536
     verify_attestation(result, request[1])
     handle = {"id": AuthenticatorData(result[2]).credential_data.credential_id, "type": "public-key"}
     call(2, {1: "example.com", 2: request[1], 3: [handle]})
     call(7) # Credential reset preserves provisioned SM2 identifiers.
     retired = dict(handle)
     call(2, {1: "example.com", 2: request[1], 3: [retired]}, 0x2e)
-    assert [a["alg"] for a in call(4)[10]] == [-7, -8, -35, -53, -49, -48, -50, -65537, *RFC9864_ALGORITHMS]
+    assert [a["alg"] for a in call(4)[10]] == [-7, -8, -35, -53, -49, -48, -50, -65538, *RFC9864_ALGORITHMS]
     # Factory recovery also revokes CTAP credentials, but retains manufacturing material.
     result = call(1, request)
     verify_attestation(result, request[1])
@@ -117,7 +118,7 @@ def run(wire):
     card.cmd("factory reset", 0x50, data=b"RESET")
     fido()
     call(2, {1: "example.com", 2: request[1], 3: [handle]}, 0x2e)
-    assert [a["alg"] for a in call(4)[10]] == [-7, -8, -35, -53, -49, -48, -50, -54, *RFC9864_ALGORITHMS]
+    assert [a["alg"] for a in call(4)[10]] == [-7, -8, -35, -53, -49, -48, -50, DEFAULT_SM2_ALGORITHM, *RFC9864_ALGORITHMS]
     verify_attestation(call(1, request), request[1])
     wire.command(f"FAIL_READ {KEY_RECORD}")
     call(1, request, 0x7f)
@@ -184,7 +185,6 @@ BOOT_CASES = (
 
 def boot_preserves(wire, damage):
     card = Card(wire)
-    default = bytes.fromhex("00000009ffffffca")
     custom = bytes.fromhex("800000007fffffff")
     client_hash = hashlib.sha256(b"boot preservation").digest()
     def admin():
@@ -276,7 +276,7 @@ def boot_preserves(wire, damage):
             card.cmd("repair settings", 0x12, data=custom)
         fido()
     assert call(4)[4]["clientPin"] is True
-    expected_sm2 = -54 if damage == "missing-sm2" else 2147483647
+    expected_sm2 = DEFAULT_SM2_ALGORITHM if damage == "missing-sm2" else 2147483647
     assert call(4)[10][-4]["alg"] == expected_sm2
     signed = call(2, assertion)
     verify_credential(credential.public_key, signed[2] + client_hash, signed[3])
