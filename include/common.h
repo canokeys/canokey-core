@@ -84,6 +84,8 @@
 
 #define UNUSED(x) ((void)(x))
 #define __weak __attribute__((weak))
+#ifndef __packed
 #define __packed __attribute__((packed))
+#endif
 
 #endif // CANOKEY_CORE_INCLUDE_COMMON_H

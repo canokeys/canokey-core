@@ -32,7 +32,6 @@ enum {
   MLKEM_DECAPS_BYTES = MLKEM768_DECAPS_BYTES > MLKEM1024_CIPHERTEXT_BYTES ? MLKEM768_DECAPS_BYTES
                                                                           : MLKEM1024_CIPHERTEXT_BYTES,
 };
-_Static_assert(MLDSA87_PUBLIC_FIRST_BYTES == CK_MLDSA87_PUBLIC_CHUNK_BYTES, "Rust public-key chunk capacity");
 // One active primitive occupies the union at the start of Rust's workspace.
 typedef union {
 #ifdef CANOKEY_APPLET_PIV
@@ -79,6 +78,8 @@ typedef union {
 #endif
   } ed;
 } stream_data_t;
+_Static_assert(sizeof(((stream_data_t *)0)->public87.chunk) == CK_MLDSA87_PUBLIC_CHUNK_BYTES,
+               "Rust public-key chunk capacity");
 _Static_assert(sizeof(stream_data_t) <= CK_STREAM_DATA_BYTES, "Shared Rust crypto scratch size");
 _Static_assert(offsetof(stream_data_t, dsa.state.absorb.tail) >=
                    offsetof(stream_data_t, dsa.state.sign.core.seed) + MLDSA_SEEDBYTES,
