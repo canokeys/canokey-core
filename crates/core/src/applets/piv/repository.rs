@@ -106,9 +106,7 @@ pub fn space(error: StorageError) -> Sw {
 pub fn slot(id: u8) -> Result<usize, Sw> {
     SLOTS.iter().position(|s| *s == id).ok_or(Sw::WRONG_P1P2)
 }
-/// Resolve a slot whose private key clients may use. F9 signs only the
-/// certificates that ATTEST builds: signing client-selected input would let
-/// anyone with card access forge attestations, whatever its PIN/touch policy.
+/// GENERAL AUTHENTICATE and MOVE KEY exclude the F9 attestation signer.
 pub fn ordinary_slot(id: u8) -> Result<usize, Sw> {
     match slot(id)? {
         ATTESTATION_KEY => Err(Sw::WRONG_P1P2),

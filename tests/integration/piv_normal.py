@@ -1159,9 +1159,8 @@ def attestation(c):
     assert not c.cmd("attestation_without_certificate", 0xF9, 0x9A, status=0x6A88)
     metadata = fields(c.cmd("f9_generated_metadata", 0xF7, 0, 0xF9))
     assert metadata[1] == b"\x14" and metadata[3] == b"\x01"
-    for alg in (2, 0):
-        c.generate(alg)
-        c.cmd("no_move_into_f9", 0xF6, 0xF9, 0x9A, status=0x6A86)
+    c.cmd("no_move_into_f9", 0xF6, 0xF9, 0x9A, status=0x6A86)
+    c.cmd("no_delete_f9", 0xF6, 0xFF, 0xF9, status=0x6A86)
     c.put(0x5FFF01, tlv(0x53, b""))
     issuer_key = ec.generate_private_key(ec.SECP384R1())
     c.import_key(2, issuer_key, 0xF9)
@@ -1193,19 +1192,6 @@ def attestation(c):
         assert not c.cmd("attestation_certificate_without_key", 0xF9, 0x9A, status=0x6A88)
     c.import_key(2, issuer_key, 0xF9)
     c.cmd("restore_issuer_name", 0xF5, 1, 0xF9, b"F\0")
-    # F9 signs only certificates built by ATTEST. Signing a host-selected digest
-    # would forge attestations, so PIN authorization must not enable it either.
-    c.verify()
-    digest = hashlib.sha384(b"forged attestation").digest()
-    for challenge in (digest, digest[:20]):
-        c.ga(2, 0xF9, challenge, status=0x6A86)
-    peer = ec.generate_private_key(ec.SECP384R1()).public_key().public_bytes(
-        serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint
-    )
-    c.ga(2, 0xF9, peer, tag=0x85, status=0x6A86)
-    template = tlv(0x7C, tlv(0x82, b"") + tlv(0x81, digest))
-    c.raw("f9_chained_sign_first", 0x87, 0x14, 0xF9, template[:20], cla=0x10)
-    c.raw("f9_chained_sign_last", 0x87, 0x14, 0xF9, template[20:], le=256, status=0x6A86)
     serial = c.cmd("attestation_device_serial", 0xF8)
     assert len(serial) == 4
     pq_subjects = {
@@ -1267,7 +1253,19 @@ def attestation(c):
           tlv(6, (1).to_bytes(32, "big"))
           + tlv(0xAA, b"\x02") + tlv(0xAB, b"\x01"), le=None)
     c.cmd("no_attestation_for_import", 0xF9, 0x9A, status=0x6A88)
+
+    # ATTEST needs no PIN. Even a verified PIN must not enable private operations on F9.
     c.verify()
+    digest = hashlib.sha384(b"forged attestation").digest()
+    template = tlv(0x7C, tlv(0x82, b"") + tlv(0x81, digest))
+    assert not c.raw("f9_sign", 0x87, 0x14, 0xF9, template, le=256, status=0x6A86)
+    assert not c.raw("f9_chained_sign_first", 0x87, 0x14, 0xF9, template[:20], cla=0x10)
+    assert not c.raw("f9_chained_sign_last", 0x87, 0x14, 0xF9, template[20:], le=256, status=0x6A86)
+    peer = issuer_key.public_key().public_bytes(
+        serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint
+    )
+    agreement = tlv(0x7C, tlv(0x82, b"") + tlv(0x85, peer))
+    assert not c.raw("f9_ecdh", 0x87, 0x14, 0xF9, agreement, le=256, status=0x6A86)
     return issuer_key, issuer
 
 

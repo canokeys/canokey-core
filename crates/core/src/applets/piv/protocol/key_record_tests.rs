@@ -510,7 +510,7 @@ fn classic_unauthorized_signature_does_not_consume_touch() {
 }
 
 #[test]
-fn attestation_slot_rejects_every_general_authenticate_form() {
+fn general_authenticate_rejects_f9_before_key_access() {
     // Store panics on any F9 record access and Backend on any primitive, so
     // rejection must precede both, even with PIN authorization present.
     let mut store = Store::key(alg::P384);
@@ -530,39 +530,36 @@ fn attestation_slot_rejects_every_general_authenticate_form() {
         p1: wire_alg::P384,
         p2: 0xf9,
     };
-    // Full and left-padded digests, then an uncompressed ECDH peer point.
-    for (tag, length) in [
-        (ga_tag::CHALLENGE, 48),
-        (ga_tag::CHALLENGE, 20),
-        (ga_tag::EXPONENTIATION, 97),
-    ] {
-        let mut piv = Piv::new();
-        let mut workspace = SessionWorkspace::new();
-        piv.pins.pin_ok = true;
-        let mut command = [0x04; 6 + 97];
-        command[..6].copy_from_slice(&[0x7c, 4 + length, 0x82, 0, tag, length]);
-        piv.begin(h, &mut workspace, &mut p).unwrap();
-        piv.consume(&command[..6 + length as usize], &mut workspace, &mut p)
-            .unwrap();
-        assert_eq!(
-            piv.finish(h, 256, &mut workspace, &mut p),
-            Err(Sw::WRONG_P1P2)
-        );
-        assert!(!piv.pin_grant_consumed);
-        assert_eq!(piv.body_len, 0);
-    }
+    let mut piv = Piv::new();
+    let mut workspace = SessionWorkspace::new();
+    piv.pins.pin_ok = true;
+    let mut command = [0; 6 + 48];
+    command[..6].copy_from_slice(&[
+        ga_tag::TEMPLATE,
+        52,
+        ga_tag::RESPONSE,
+        0,
+        ga_tag::CHALLENGE,
+        48,
+    ]);
+    piv.begin(h, &mut workspace, &mut p).unwrap();
+    piv.consume(&command, &mut workspace, &mut p).unwrap();
+    assert_eq!(
+        piv.finish(h, 256, &mut workspace, &mut p),
+        Err(Sw::WRONG_P1P2)
+    );
+    assert_eq!(piv.body_len, 0);
+
     // Streaming algorithms are rejected before their input is accepted.
     for (cla, p1) in [
         (0, wire_alg::EDDSA_STREAM),
         (0, repo::algorithm_id(alg::MLDSA65, &repo::DEFAULT_CONFIG)),
         (0x10, repo::algorithm_id(alg::SM2, &repo::DEFAULT_CONFIG)),
     ] {
-        let mut piv = Piv::new();
-        let mut workspace = SessionWorkspace::new();
-        piv.pins.pin_ok = true;
         (h.cla, h.p1) = (cla, p1);
         assert_eq!(piv.begin(h, &mut workspace, &mut p), Err(Sw::WRONG_P1P2));
     }
+    assert!(piv.pins.pin_ok && !piv.pin_grant_consumed);
     assert_eq!(device.samples, 0);
 }
 

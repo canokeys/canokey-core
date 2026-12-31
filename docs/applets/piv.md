@@ -29,11 +29,10 @@ The native adapters in `crates/crypto-backend/c/` provide cryptographic primitiv
 | Attestation | `F9 <slot> 00`, empty body; generated keys only, no authentication, P-384 F9 signer and provisioned F9 certificate required. |
 
 Ordinary asymmetric slots are 9A/9C/9D/9E and 82..95. F9 accepts only P-384 and
-signs only the certificates that attestation builds. GENERAL AUTHENTICATE always
-rejects F9 with `6A86`, regardless of its policies or whether it holds a key,
-because signing a host-selected digest would let the host forge attestations.
-This intentionally differs from earlier firmware and the native applet, which
-allowed F9 signatures.
+signs only certificates built by ATTEST. Earlier firmware allowed hosts to
+sign arbitrary digests with F9, which could be used to forge attestations.
+Well-formed GENERAL AUTHENTICATE requests targeting F9 now return `6A86`
+regardless of key presence, PIN authorization or touch policy.
 
 PIN policies are never/once/always (1/2/3); defaults are always for 9C, never
 for 9E/F9, once elsewhere. Touch policies are never/always/
