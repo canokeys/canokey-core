@@ -220,20 +220,14 @@ impl Piv {
         if self.used != 0 {
             return Err(Sw::WRONG_LENGTH);
         }
-        let from = repo::slot(h.p2)?;
-        if from == repo::ATTESTATION_KEY {
-            return Err(Sw::WRONG_P1P2);
-        }
+        let from = repo::ordinary_slot(h.p2)?;
         // MOVE KEY F6: P2 is the source; P1 is the destination, except FF
         // means delete the source. The attestation slot cannot be moved/deleted.
         if h.p1 == 0xff {
             p.storage.remove(repo::KEYS[from]).map_err(repo::io)?;
             return Ok(0);
         }
-        let to = repo::slot(h.p1)?;
-        if to == repo::ATTESTATION_KEY {
-            return Err(Sw::WRONG_P1P2);
-        }
+        let to = repo::ordinary_slot(h.p1)?;
         let mut metadata = [0; repo::META];
         repo::read_meta(from, p, &mut metadata)?;
         if metadata[repo::ORIGIN] == 0 {

@@ -1,3 +1,10 @@
+diff --git a/piv/key.go b/piv/key.go
+index 7279538..6b52c99 100644
+--- a/piv/key.go
++++ b/piv/key.go
+@@ -1304,2 +1303,0 @@ func ykSignECDSA(tx *scTx, slot Slot, pub *ecdsa.PublicKey, digest []byte) ([]by
+-// This function only works on SoloKeys prototypes and other PIV devices that choose
+-// to implement Ed25519 signatures under alg 0x22.
 diff --git a/piv/key_test.go b/piv/key_test.go
 index af57495..562bdbf 100644
 --- a/piv/key_test.go
@@ -6,7 +13,7 @@ index af57495..562bdbf 100644
 -		{slot: 0x90, alg: AlgorithmEC256},
 +		{slot: 0x96, alg: AlgorithmEC256},
 diff --git a/piv/piv.go b/piv/piv.go
-index e5e2868..258568c 100644
+index e5e2868..52bcf52 100644
 --- a/piv/piv.go
 +++ b/piv/piv.go
 @@ -19 +19 @@ import (
@@ -18,6 +25,16 @@ index e5e2868..258568c 100644
 @@ -62 +62 @@ const (
 -	alg3DES    = 0x03
 +	algAES192  = 0x0a
+@@ -67,3 +67,2 @@ const (
+-	// non-standard; as implemented by SoloKeys. Chosen for low probability of eventual
+-	// clashes, if and when PIV standard adds Ed25519 support
+-	algEd25519 = 0x22
++	// PIV reset restores CanoKey's default Ed25519 mapping.
++	algEd25519 = 0xe0
+@@ -316 +315,2 @@ func ykReset(tx *scTx, r io.Reader) error {
+-	pin := pinInt.String()
++	// A malformed PIN does not consume a retry. Preserve leading zeroes.
++	pin := fmt.Sprintf("%08d", pinInt)
 @@ -390 +390 @@ func ykAuthenticate(tx *scTx, key [24]byte, rand io.Reader) error {
 -		param1:      alg3DES,
 +		param1:      algAES192,
@@ -77,3 +94,10 @@ index e5e2868..258568c 100644
 @@ -503 +503 @@ func ykSetManagementKey(tx *scTx, key [24]byte, touch bool) error {
 -			alg3DES, keyCardManagement, 24,
 +			algAES192, keyCardManagement, 24,
+diff --git a/piv/piv_test.go b/piv/piv_test.go
+index 19db055..59661cc 100644
+--- a/piv/piv_test.go
++++ b/piv/piv_test.go
+@@ -259 +259 @@ func TestYubiKeyUnblockPIN(t *testing.T) {
+-	badPIN := "0"
++	badPIN := "000000"

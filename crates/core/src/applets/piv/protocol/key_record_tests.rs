@@ -502,6 +502,60 @@ fn classic_unauthorized_signature_does_not_consume_touch() {
     assert_eq!(device.samples, 0);
 }
 
+#[test]
+fn general_authenticate_rejects_f9_before_key_access() {
+    // Store panics on any F9 record access and Backend on any primitive, so
+    // rejection must precede both, even with PIN authorization present.
+    let mut store = Store::key(alg::P384);
+    let mut device = Gesture {
+        samples: 0,
+        cancelled: false,
+    };
+    let mut p = Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
+        storage: &mut store,
+        crypto: &mut Backend,
+        device: &mut device,
+        memory: &Backend,
+    };
+    let mut h = Header {
+        cla: 0,
+        ins: INS_GENERAL_AUTHENTICATE,
+        p1: wire_alg::P384,
+        p2: 0xf9,
+    };
+    let mut piv = Piv::new();
+    let mut workspace = SessionWorkspace::new();
+    piv.pins.grant = PinGrant::Fresh;
+    let mut command = [0; 6 + 48];
+    command[..6].copy_from_slice(&[
+        ga_tag::TEMPLATE,
+        52,
+        ga_tag::RESPONSE,
+        0,
+        ga_tag::CHALLENGE,
+        48,
+    ]);
+    piv.begin(h, &mut workspace, &mut p).unwrap();
+    piv.consume(&command, &mut workspace, &mut p).unwrap();
+    assert_eq!(
+        piv.finish(h, 256, &mut workspace, &mut p),
+        Err(Sw::WRONG_P1P2)
+    );
+    assert_eq!(piv.body_len, 0);
+
+    // Streaming algorithms are rejected before their input is accepted.
+    for (cla, p1) in [
+        (0, wire_alg::EDDSA_STREAM),
+        (0, repo::algorithm_id(alg::MLDSA65, &repo::DEFAULT_CONFIG)),
+        (0x10, repo::algorithm_id(alg::SM2, &repo::DEFAULT_CONFIG)),
+    ] {
+        (h.cla, h.p1) = (cla, p1);
+        assert_eq!(piv.begin(h, &mut workspace, &mut p), Err(Sw::WRONG_P1P2));
+    }
+    assert!(piv.pins.grant == PinGrant::Fresh);
+    assert_eq!(device.samples, 0);
+}
+
 fn sm2_slot() -> (Store, Header) {
     let mut sm2 = Store::key(alg::SM2);
     let footer = 1 + repo::material(alg::SM2);

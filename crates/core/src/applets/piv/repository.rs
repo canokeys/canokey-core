@@ -106,6 +106,13 @@ pub fn space(error: StorageError) -> Sw {
 pub fn slot(id: u8) -> Result<usize, Sw> {
     SLOTS.iter().position(|s| *s == id).ok_or(Sw::WRONG_P1P2)
 }
+/// GENERAL AUTHENTICATE and MOVE KEY exclude the F9 attestation signer.
+pub fn ordinary_slot(id: u8) -> Result<usize, Sw> {
+    match slot(id)? {
+        ATTESTATION_KEY => Err(Sw::WRONG_P1P2),
+        index => Ok(index),
+    }
+}
 pub fn material(a: u8) -> usize {
     key_storage::length(rsa(a), width(a))
 }

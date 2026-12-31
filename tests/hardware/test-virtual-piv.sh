@@ -16,13 +16,13 @@ opensc-tool -r "$RDID" -s '00 F8 00 00' | grep 'SW1=0x90, SW2=0x00' # PIV_INS_GE
 opensc-tool -r "$RDID" -s '00 FD 00 00' | grep 'SW1=0x90, SW2=0x00' # PIV_INS_GET_VERSION
 pkcs15-tool --reader "$RDID" -D
 
-echo "=== Phase: Algorithm extension (ED25519) ==="
-piv-tool --admin M:9B:0A -s '00 EE 02 00 10 01 22 05 51 52 53 15 54 E3 E6 E2 E5 E8 E9 E4 E7' | grep 'SW1=0x90, SW2=0x00'
-piv-tool --admin M:9B:0A -s '00 EE 01 00 10' | grep '01 22 05 51 52 53 15 54 E3 E6 E2 E5 E8 E9 E4 E7'
+echo "=== Phase: piv-go interoperability ==="
+# The Go suite resets PIV between tests. Start with the same default mapping.
+piv-tool --admin M:9B:0A -s '00 EE 02 00 10 01 E0 05 16 E1 53 15 54 E3 E6 E2 E5 E8 E9 E4 E7' | grep 'SW1=0x90, SW2=0x00'
+piv-tool --admin M:9B:0A -s '00 EE 01 00 10' | grep '01 E0 05 16 E1 53 15 54 E3 E6 E2 E5 E8 E9 E4 E7'
 git -C piv-go apply --unidiff-zero --check "$PWD/tests/pcsc/piv-go-aes192.patch"
 git -C piv-go apply --unidiff-zero "$PWD/tests/pcsc/piv-go-aes192.patch"
 cd piv-go; go test -v ./piv --wipe-yubikey; cd -
-piv-tool --admin M:9B:0A -s '00 EE 02 00 10 01 E0 05 16 E1 53 15 54 E3 E6 E2 E5 E8 E9 E4 E7' | grep 'SW1=0x90, SW2=0x00'
 
 echo "=== Phase: PIN management ==="
 yubico-piv-tool -r "$RDID" -a verify-pin -P 123456
@@ -152,9 +152,11 @@ for s in 9d 83; do
 done
 
 echo "=== Phase: Factory reset ==="
-yubico-piv-tool -r "$RDID" -a change-puk -P 12345678 -N 11111111 2>&1 | grep 'Failed verifying puk code, now 2 tries left before blocked'
-yubico-piv-tool -r "$RDID" -a change-puk -P 12345678 -N 11111111 2>&1 | grep 'Failed verifying puk code, now 1 tries left before blocked'
-yubico-piv-tool -r "$RDID" -a change-puk -P 12345678 -N 11111111 2>&1 | grep 'The puk code is blocked'
+# The last wrong PUK returns 63C0. Only a subsequent attempt returns 6983.
+for remaining in 2 1 0; do
+  yubico-piv-tool -r "$RDID" -a change-puk -P 12345678 -N 11111111 2>&1 |
+    grep "Failed verifying puk code, now $remaining tries left before blocked"
+done
 yubico-piv-tool -r "$RDID" -a change-puk -P 87654321 -N 11111111 2>&1 | grep 'The puk code is blocked'
 yubico-piv-tool -r "$RDID" -a verify-pin -P 222222 2>&1 | grep '2 tries left before pin is blocked.'
 yubico-piv-tool -r "$RDID" -a verify-pin -P 222222 2>&1 | grep '1 tries left before pin is blocked.'
