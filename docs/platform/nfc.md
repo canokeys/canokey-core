@@ -89,8 +89,10 @@ and restores the runtime mask after unsilence, including after a mask-write erro
 
 A queued frame retains its RF reply turn while the main loop decodes or stages
 its bytes. The IRQ drains bounded overlapping frames through a 32-byte local
-window without decoding them. Hardware length, bus and IRQ errors still trigger
-recovery. An unsolicited ACK releases its turn without resetting the applet.
+window without decoding them. Each drain wipes the entire window with volatile
+stores even if the FIFO read fails. Hardware length, bus and
+IRQ errors still trigger recovery. An unsolicited ACK releases its turn without
+resetting the applet.
 The turn also excludes early packets during APDU execution until an APDU reply
 or WTX transmits. A matching WTX echo permits the response. Wrong echoes,
 ACKs, NAKs and deselect after WTX cancel it. Deselect retains its protocol echo

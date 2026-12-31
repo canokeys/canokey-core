@@ -9,6 +9,8 @@ use canokey_protocol::nfc::{self as wire, Block, Packet};
 pub trait Chip {
     fn read(&mut self, address: u16, out: &mut [u8]) -> bool;
     fn write(&mut self, address: u16, bytes: &[u8]) -> bool;
+    /// Volatile erase of the entire IRQ scratch, including after partial reads.
+    fn wipe_discarded(&mut self, bytes: &mut [u8; wire::FIFO_BYTES]);
 }
 
 /// Product polling policy. Methods only inspect bounded decoded blocks and
@@ -573,5 +575,7 @@ fn fifo_count(chip: &mut impl Chip) -> Option<usize> {
 #[inline(never)]
 fn drain_fifo(length: usize, chip: &mut impl Chip) -> bool {
     let mut discarded = [0x00; wire::FIFO_BYTES];
-    chip.read(wire::FM_REG_FIFO_ACCESS, &mut discarded[..length])
+    let ok = chip.read(wire::FM_REG_FIFO_ACCESS, &mut discarded[..length]);
+    chip.wipe_discarded(&mut discarded);
+    ok
 }

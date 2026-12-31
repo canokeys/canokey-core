@@ -192,6 +192,7 @@ mod registers {
         writes: Vec<(u16, Vec<u8>)>,
         fail: Option<u16>,
         reads: Vec<u16>,
+        wipes: Vec<[u8; nfc::FIFO_BYTES]>,
         tx_active: bool,
     }
     impl Default for Fake {
@@ -203,14 +204,22 @@ mod registers {
                 writes: Vec::new(),
                 fail: None,
                 reads: Vec::new(),
+                wipes: Vec::new(),
                 tx_active: false,
             }
         }
     }
     impl Chip for Fake {
+        fn wipe_discarded(&mut self, bytes: &mut [u8; nfc::FIFO_BYTES]) {
+            self.wipes.push(*bytes);
+            canokey_platform_api::MemoryBackend.wipe(bytes);
+        }
         fn read(&mut self, address: u16, out: &mut [u8]) -> bool {
             self.reads.push(address);
             if self.fail == Some(address) {
+                if address == nfc::FM_REG_FIFO_ACCESS {
+                    out[0] = self.rx[0];
+                }
                 return false;
             }
             match address {
@@ -378,6 +387,8 @@ mod registers {
                         nfc::FM_REG_FIFO_ACCESS
                     ]
                 );
+                assert_eq!(chip.wipes.len(), 1);
+                assert_eq!(&chip.wipes[0][..length], late);
                 let mut out = [0; nfc::FRAME_LIMIT];
                 assert_eq!(io.take(&mut out), Some(original.len()));
                 assert_eq!(&out[..original.len()], &original);
@@ -415,6 +426,19 @@ mod registers {
             assert_eq!(io.take(&mut [0; nfc::FRAME_LIMIT]), None);
             assert_eq!(chip.reads, [nfc::FM_REG_MAIN_IRQ, nfc::FM_REG_FIFO_WORDCNT]);
         }
+    }
+    #[test]
+    fn partial_discard_read_wipes_scratch_and_revokes_mailbox() {
+        let mut backing = [0; nfc::FRAME_LIMIT];
+        let mut io = Io::new(0, Some(&mut backing));
+        let mut chip = Fake::default();
+        frame(&mut io, &mut chip, 0, &[nfc::PCB_I_CHAIN, 0, 0]);
+        chip.fail = Some(nfc::FM_REG_FIFO_ACCESS);
+        frame(&mut io, &mut chip, 1, &[0xa5; nfc::FIFO_BYTES]);
+        assert_eq!(chip.wipes.len(), 1);
+        assert_eq!(chip.wipes[0][0], 0xa5);
+        assert_eq!(io.generation(), 1);
+        assert!(io.take_frame().is_none());
     }
     #[test]
     fn ignored_ack_from_previous_connection_cannot_release_current_turn() {
@@ -663,6 +687,7 @@ mod provisioning {
         nfc_io::Chip,
         nfc_provision::{Provision, configure_for},
     };
+    use canokey_protocol::nfc;
     struct Eeprom {
         bytes: [u8; 1024],
         selected: bool,
@@ -690,6 +715,9 @@ mod provisioning {
         }
     }
     impl Chip for Eeprom {
+        fn wipe_discarded(&mut self, _: &mut [u8; nfc::FIFO_BYTES]) {
+            unreachable!("provisioning does not drain RF frames")
+        }
         fn read(&mut self, address: u16, out: &mut [u8]) -> bool {
             if !self.access() {
                 return false;

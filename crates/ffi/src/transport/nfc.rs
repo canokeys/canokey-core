@@ -77,6 +77,9 @@ unsafe fn ck_core_exchange<P: Provider>(
 }
 struct Hardware;
 impl Chip for Hardware {
+    fn wipe_discarded(&mut self, bytes: &mut [u8; wire::FIFO_BYTES]) {
+        canokey_platform_api::MemoryBackend.wipe(bytes);
+    }
     fn read(&mut self, address: u16, out: &mut [u8]) -> bool {
         let Ok(n) = u8::try_from(out.len()) else {
             return false;

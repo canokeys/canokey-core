@@ -13,6 +13,7 @@ struct Frontend {
     rats: u8,
     transmitted: Vec<u8>,
     reject_fifo_write: bool,
+    wipes: usize,
 }
 
 impl Frontend {
@@ -24,6 +25,7 @@ impl Frontend {
             rats: 0x80,
             transmitted: Vec::new(),
             reject_fifo_write: false,
+            wipes: 0,
         }
     }
     fn signal(&mut self, io: &mut Radio, main: u8, fifo: u8, aux: u8) {
@@ -65,6 +67,10 @@ impl Frontend {
 }
 
 impl Chip for Frontend {
+    fn wipe_discarded(&mut self, bytes: &mut [u8; wire::FIFO_BYTES]) {
+        self.wipes += 1;
+        bytes.fill(0);
+    }
     fn read(&mut self, address: u16, out: &mut [u8]) -> bool {
         match address {
             wire::FM_REG_MAIN_IRQ => out.copy_from_slice(&std::mem::take(&mut self.irq)),
@@ -294,6 +300,8 @@ fn activation_revokes_loan_and_discards_frames_until_backing_returns() {
     chip.push(&[wire::PCB_I, 0x00, 0x00]);
     chip.signal(&mut io, wire::FM_MAIN_RX_DONE, 0x00, 0x00);
     assert!(io.take_frame().is_none());
+    // One complete discard, then a watermark and the tail after loan return.
+    assert_eq!(chip.wipes, 3);
     chip.receive(&mut io, &rx, 0x00);
     let frame = io.take_frame().unwrap();
     assert_eq!(frame.bytes(), rx);
