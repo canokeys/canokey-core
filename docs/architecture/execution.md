@@ -178,6 +178,38 @@ an IRQ can invalidate execution, but only the foreground can clear the
 borrowed input. Failed publication schedules cleanup. A superseding SETUP
 can abort a byte transfer without revoking an earlier selection.
 
+## HID OUT across a reset
+
+[HID I/O](../../crates/ffi/src/transport/hid/io.rs) has one input mailbox.
+An IRQ publishes the arrival tick with a complete report. Progress can inspect
+just the header while another command owns Core. The controller can reset
+between that inspection and consumption.
+
+```mermaid
+sequenceDiagram
+    participant I as USB IRQ
+    participant M as HID mailbox
+    participant P as Progress
+    I->>M: Queue report and arrival tick
+    P->>M: Peek header for epoch g under mask
+    M-->>P: Return header bytes and release mask
+    opt Reset before consumption
+        I->>M: Advance epoch and discard old report
+        I->>M: A later arrival may belong to the new epoch
+    end
+    P->>M: Consume for epoch g under mask
+    alt Epoch still matches
+        M->>M: Wipe consumed report
+    else Epoch changed
+        M->>M: Preserve the current mailbox
+    end
+    M-->>P: Rearm only if empty and ready
+```
+
+A retained report stays queued for normal polling. A full command poll copies
+the report and its tick together, wipes the mailbox and rearms reception
+before invoking the command. The output buffer has an independent IN lease.
+
 ## NFC frame and waiting-time extension
 
 On a dual-interface product, NFC startup stops USB before reusing the CCID

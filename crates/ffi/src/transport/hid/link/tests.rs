@@ -50,7 +50,7 @@ fn in_flight() -> [u8; DATA_PACKET_BYTES] {
         unsafe { c.in_flight.cast::<[u8; DATA_PACKET_BYTES]>().read() }
     })
 }
-pub(crate) unsafe fn ck_platform_now() -> u32 {
+pub(crate) fn now() -> u32 {
     controller(|c| c.now)
 }
 pub(crate) unsafe fn ck_device_delay(ms: i32) {

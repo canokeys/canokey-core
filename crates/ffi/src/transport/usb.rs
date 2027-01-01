@@ -34,7 +34,7 @@ use crate::sys::ck_usb_dcd_stop;
 use crate::sys::ck_usb_dcd_write;
 use crate::transport::ccid::io::{ck_ccid_packet_out, ck_ccid_packet_reset};
 #[cfg(feature = "usb-hid")]
-use crate::transport::hid::io::{ck_hid_packet_reset, out_event as hid_out};
+use crate::transport::hid::io::{ck_hid_packet_reset, enqueue as hid_out};
 #[cfg(feature = "usb-keyboard")]
 use crate::transport::keyboard::io::ck_keyboard_packet_reset;
 #[derive(Clone, Copy)]
@@ -471,16 +471,14 @@ pub unsafe fn ck_usb_resume() {
 pub unsafe fn ck_usb_setup(bytes: *const u8, length: u16) {
     // Null or malformed packets still supersede the previous control
     // transfer before stalling.
-    // SAFETY: The IRQ owns EP0. Only borrow a non-null packet with
-    // exactly eight readable bytes for this dispatch.
-    unsafe {
-        let packet = if length == 8 {
-            bytes.cast::<[u8; 8]>().as_ref()
-        } else {
-            None
-        };
-        enter(|bus| bus.setup(packet))
-    }
+    let packet = if length == 8 {
+        // SAFETY: Non-null SETUP data has the validated packet size.
+        unsafe { bytes.cast::<[u8; 8]>().as_ref() }
+    } else {
+        None
+    };
+    // SAFETY: The IRQ owns the controller, and setup consumes this packet.
+    unsafe { enter(|bus| bus.setup(packet)) }
 }
 
 impl Bus {
@@ -743,9 +741,11 @@ impl Bus {
                 unsafe { ck_ccid_packet_out(packet) }
             }
             #[cfg(feature = "usb-hid")]
-            EP_HID if packet.len() == DATA_PACKET_BYTES => {
-                // SAFETY: A complete HID report is available under the USB mask.
-                unsafe { hid_out(packet.as_ptr()) };
+            EP_HID => {
+                let Ok(report) = packet.try_into() else {
+                    return 1;
+                };
+                hid_out(report);
                 0 // Only main-loop consumption releases the FIFO.
             }
             #[cfg(feature = "usb-keyboard")]
@@ -806,19 +806,20 @@ pub unsafe fn ck_usb_in(ep: u8) {
     unsafe { enter(|bus| bus.complete(ep)) }
 }
 /// # Safety
-/// Call only from serialized USB IRQ dispatch. The RX packet must be
-/// readable for length bytes and disjoint from the mailbox destinations.
+/// Call only from serialized USB IRQ dispatch. A non-null RX packet must
+/// be readable for length bytes and disjoint from mailbox destinations.
+/// Null is valid for zero-length status packets. Other null input is discarded.
 pub unsafe fn ck_usb_out(ep: u8, bytes: *const u8, length: u16) -> u8 {
-    // SAFETY: The IRQ owns the controller and packet for this dispatch.
-    // Zero-length status packets may carry a null pointer.
-    unsafe {
-        let packet = if length == 0 {
-            &[]
-        } else {
-            core::slice::from_raw_parts(bytes, usize::from(length))
-        };
-        enter(|bus| bus.receive(ep, packet))
-    }
+    let packet = if length == 0 {
+        &[][..]
+    } else if bytes.is_null() {
+        return 1; // Drop malformed input without publishing a mailbox.
+    } else {
+        // SAFETY: The IRQ lends non-null packet bytes for this dispatch.
+        unsafe { core::slice::from_raw_parts(bytes, usize::from(length)) }
+    };
+    // SAFETY: Only serialized IRQ dispatch can deliver an OUT packet.
+    unsafe { enter(|bus| bus.receive(ep, packet)) }
 }
 /// Cooperative progress dispatch is portable policy. Native code only waits
 /// one hardware tick before calling this function; no callback enters Core.

@@ -2,7 +2,6 @@
 //! Main-loop keyboard policy; hardware reset notifications remain in a mailbox.
 use self::io::{ck_keyboard_io_epoch, ck_keyboard_io_send};
 use crate::entry::{Provider, engine};
-use crate::sys::ck_platform_now;
 use crate::sys::ck_platform_touched;
 #[cfg(feature = "usb-hid")]
 use crate::transport::hid::link::ck_hid_busy;
@@ -71,8 +70,7 @@ impl<P: Provider> Io for Native<'_, P> {
         unsafe { ck_platform_touched() != 0 }
     }
     fn now(&mut self) -> u32 {
-        // SAFETY: The serialized keyboard loop owns the report and arbitrates with other transports before entering Core.
-        unsafe { ck_platform_now() }
+        usb_io::now()
     }
     fn cancel(&mut self, pressed: bool) {
         self.0.with_core(|core, p| core.cancel_output(pressed, p));

@@ -17,13 +17,11 @@ type Execution = SharedExecution<CanoKey>;
 use super::command::{poll_report, reset_hid};
 #[cfg(all(test, not(feature = "usb-device")))]
 pub(crate) mod tests;
-use super::io::{
-    ck_hid_io_ack_reset, ck_hid_io_epoch, ck_hid_io_peek, ck_hid_io_reset_pending, ck_hid_io_send,
-};
+use super::io::{ck_hid_io_ack_reset, ck_hid_io_epoch, ck_hid_io_reset_pending, ck_hid_io_send};
 #[cfg(not(all(test, not(feature = "usb-device"))))]
-use crate::sys::{ck_device_delay, ck_platform_now};
+use crate::sys::ck_device_delay;
 #[cfg(all(test, not(feature = "usb-device")))]
-use tests::{ck_device_delay, ck_platform_now, poll_report, reset_hid};
+use tests::{ck_device_delay, poll_report, reset_hid};
 // Separate endpoint-owned buffers: progress runs while poll borrows OUTGOING.
 static mut OUTGOING: Report = [0; wire::REPORT_SIZE];
 static mut CONTROL: Report = [0; wire::REPORT_SIZE];
@@ -68,8 +66,7 @@ impl<P> Turn<P> {
     }
 
     fn now(&mut self) -> u32 {
-        // SAFETY: The serialized caller has released the link before entering the board.
-        unsafe { ck_platform_now() }
+        crate::transport::usb_io::now()
     }
 
     fn expired(&mut self) -> bool {
@@ -82,21 +79,6 @@ impl<P> Turn<P> {
         let link = self.link();
         link.deadline.sent(now);
         link.transmitting = true;
-    }
-
-    // Share the small header scratch frame between poll and progress.
-    #[inline(never)]
-    fn peek_header(&mut self, epoch: u32) -> Option<(u32, u8, u16)> {
-        let mut header = [0; wire::INITIAL_HEADER_BYTES];
-        // SAFETY: Only the serialized foreground peeks at the IRQ mailbox.
-        if !unsafe { ck_hid_io_peek(&mut header, epoch) } {
-            return None;
-        }
-        Some((
-            u32::from_be_bytes(header[..4].try_into().unwrap()),
-            header[4],
-            u16::from_be_bytes([header[5], header[6]]),
-        ))
     }
 
     // The caller has observed IN idle. Only CONTROL is available to progress
@@ -176,7 +158,7 @@ fn foreign_progress(turn: &mut Turn) {
         return;
     }
     let epoch = turn.epoch();
-    let Some((cid, command, _)) = turn.peek_header(epoch) else {
+    let Some((cid, command, _)) = super::io::peek_header(epoch) else {
         return;
     };
     if let Some(error) = canokey_transport::ctaphid::foreign_error::<CanoKey>(cid, command) {
@@ -205,7 +187,7 @@ fn progress(turn: &mut Turn) -> u8 {
     // Only the initial header is needed while crypto owns the core stack.
     let execution = &turn.link().execution;
     let (current, epoch) = (execution.cid(), execution.epoch());
-    if let Some((cid, command, length)) = turn.peek_header(epoch) {
+    if let Some((cid, command, length)) = super::io::peek_header(epoch) {
         let length = (command & wire::CMD_INIT_BIT != 0).then_some(usize::from(length));
         let consume = match turn.link().execution.receive_header(cid, command, length) {
             // CANCEL is consumed even while a keepalive owns IN.
@@ -287,7 +269,7 @@ impl<P: Provider> Turn<P> {
             return true;
         }
         let epoch = self.epoch();
-        let Some((cid, command, length)) = self.peek_header(epoch) else {
+        let Some((cid, command, length)) = super::io::peek_header(epoch) else {
             return true;
         };
         // Idle control commands leave the foreign context intact.
@@ -316,10 +298,8 @@ fn reset<P: Provider>(turn: &mut Turn<P>) {
     let generation = ck_hid_io_epoch();
     *turn.reset_command() = Link::new();
     // SAFETY: Hardware released both reports. Wipe before acknowledging this epoch.
-    unsafe {
-        canokey_platform_api::MemoryBackend.wipe(&mut *core::ptr::addr_of_mut!(OUTGOING));
-        ck_hid_io_ack_reset(generation);
-    }
+    canokey_platform_api::MemoryBackend.wipe(unsafe { &mut *core::ptr::addr_of_mut!(OUTGOING) });
+    ck_hid_io_ack_reset(generation);
 }
 
 #[inline(never)]

@@ -83,7 +83,7 @@ pub(crate) unsafe fn ck_usb_dcd_lock() -> u32 {
 pub(crate) unsafe fn ck_usb_dcd_unlock(prior: u32) {
     controller(|c| c.masked = prior);
 }
-pub(crate) unsafe fn ck_platform_now() -> u32 {
+pub(crate) fn now() -> u32 {
     controller(|c| c.now)
 }
 pub(crate) unsafe fn ck_timer_set_timeout(next: Option<unsafe extern "C" fn()>, ms: u16) {

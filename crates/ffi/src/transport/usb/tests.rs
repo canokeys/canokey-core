@@ -499,6 +499,7 @@ fn usb_controller_control_endpoints_mailboxes_and_reset() {
     #[cfg(feature = "usb-hid")]
     {
         use crate::transport::hid::io::*;
+        use crate::transport::with_usb_mask;
         setup(0x81, GET_DESCRIPTOR, REPORT_DESCRIPTOR, 0, 255);
         assert_eq!(read_control(&mut bytes), 34);
         assert_eq!(bytes[0], 6);
@@ -506,14 +507,18 @@ fn usb_controller_control_endpoints_mailboxes_and_reset() {
         unsafe {
             let epoch = ck_hid_io_epoch();
             ck_hid_io_ack_reset(epoch);
+            assert_eq!(ck_usb_out(EP_HID, core::ptr::null(), 64), 1);
             assert_eq!(ck_usb_out(EP_HID, packet.as_ptr(), 63), 1);
-            assert!(!ck_hid_io_peek(&mut rx, epoch));
+            assert!(!with_usb_mask(|mask| copy_input(mask, &mut rx, epoch)));
             assert_eq!(ck_usb_out(EP_HID, packet.as_ptr(), 64), 0);
             rx.fill(0);
-            assert!(!ck_hid_io_peek(&mut bytes, epoch));
-            assert!(ck_hid_io_peek(&mut rx, epoch));
+            assert!(!with_usb_mask(|mask| copy_input(mask, &mut bytes, epoch)));
+            assert!(with_usb_mask(|mask| copy_input(mask, &mut rx, epoch)));
             assert_eq!(rx, packet);
-            ck_hid_io_consume(epoch);
+            with_usb_mask(|mask| consume_input(mask, epoch.wrapping_sub(1)));
+            assert_eq!(rx_can_accept(), 0);
+            with_usb_mask(|mask| consume_input(mask, epoch));
+            assert_eq!(rx_can_accept(), 1);
             ck_usb_receive(EP_HID);
         }
     }
@@ -673,11 +678,12 @@ fn lifecycle_cleanup_gates_class_input_and_rejects_stale_completion() {
         #[cfg(feature = "usb-hid")]
         {
             use crate::transport::hid::io::*;
+            use crate::transport::with_usb_mask;
             let mut output = [0; DATA_PACKET_BYTES];
             let epoch = ck_hid_io_epoch();
             ck_hid_io_ack_reset(epoch);
             assert_eq!(ck_usb_out(EP_HID, packet.as_ptr(), 64), 0);
-            assert!(!ck_hid_io_peek(&mut output, epoch));
+            assert!(!with_usb_mask(|mask| copy_input(mask, &mut output, epoch)));
         }
         assert_eq!(ck_usb_submit(EP_CCID_IN, packet.as_ptr(), 64, 0), 0);
         ck_usb_receive(EP_CCID);

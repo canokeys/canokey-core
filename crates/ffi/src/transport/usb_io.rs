@@ -33,3 +33,14 @@ pub(super) fn tx_idle(ep: u8) -> bool {
         // does not confer ownership of the endpoint's previous payload.
         && super::usb_locked(|| unsafe { ck_usb_tx_idle(ep) != 0 })
 }
+
+// The controller clock is a read-only sample in both IRQ and foreground
+// contexts. Standalone class fixtures use independent clocks.
+#[cfg(any(not(test), feature = "usb-device"))]
+pub(in crate::transport) fn now() -> u32 {
+    // SAFETY: Transport dispatch starts after installation of the board clock.
+    unsafe { crate::sys::ck_platform_now() }
+}
+
+#[cfg(all(test, feature = "usb-hid", not(feature = "usb-device")))]
+pub(in crate::transport) use super::hid::link::tests::now;

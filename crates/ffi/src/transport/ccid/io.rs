@@ -2,10 +2,10 @@
 //! IRQ mailbox and timed CCID extension lease, disjoint from Core execution.
 #[cfg(all(feature = "device-runtime", not(test)))]
 use crate::runtime::timer::ck_timer_set_timeout;
-#[cfg(not(all(test, not(feature = "usb-device"))))]
-use crate::sys::ck_platform_now;
 #[cfg(all(test, feature = "usb-device"))]
 use crate::transport::usb::tests::ck_timer_set_timeout;
+#[cfg(not(all(test, not(feature = "usb-device"))))]
+pub(super) use crate::transport::usb_io::now;
 #[cfg(not(all(test, not(feature = "usb-device"))))]
 use crate::transport::usb_io::{
     ck_usb_configured, ck_usb_receive, ck_usb_submit, ck_usb_tx_idle, tx_idle,
@@ -17,9 +17,10 @@ use canokey_protocol::ccid::HEADER;
 use canokey_protocol::usb::*;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, Ordering::Relaxed};
 #[cfg(all(test, not(feature = "usb-device")))]
+pub(super) use tests::now;
+#[cfg(all(test, not(feature = "usb-device")))]
 use tests::{
-    ck_platform_now, ck_timer_set_timeout, ck_usb_configured, ck_usb_receive, ck_usb_submit,
-    ck_usb_tx_idle, tx_idle,
+    ck_timer_set_timeout, ck_usb_configured, ck_usb_receive, ck_usb_submit, ck_usb_tx_idle, tx_idle,
 };
 #[cfg(all(not(feature = "device-runtime"), not(test)))]
 unsafe extern "C" {
@@ -45,10 +46,6 @@ fn discard_rx(_mask: &UsbMask) {
     QUEUED.store(0, Relaxed);
 }
 
-pub(super) fn now() -> u32 {
-    // SAFETY: The installed board clock is available in both contexts.
-    unsafe { ck_platform_now() }
-}
 pub fn ck_ccid_io_generation() -> u32 {
     GENERATION.load(Relaxed)
 }

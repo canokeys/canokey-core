@@ -1,13 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //! USB IRQ report mailbox and reset epochs, disjoint from CTAPHID execution.
-#[cfg(all(test, not(feature = "usb-device")))]
-use super::link::tests::ck_platform_now;
 use super::{Report, Turn};
-#[cfg(not(all(test, not(feature = "usb-device"))))]
-use crate::sys::ck_platform_now;
 use crate::transport::lock::UsbMask;
 use crate::transport::usb_io::{self, ck_usb_receive, ck_usb_submit};
 use crate::transport::{usb_locked, with_usb_mask};
+use canokey_protocol::ctaphid as wire;
 use canokey_protocol::usb::*;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 
@@ -19,7 +16,11 @@ static RECEIVED: AtomicU32 = AtomicU32::new(0);
 
 // Only these operations touch INCOMING. None borrows the report across a
 // controller call, even when a nested USB mask is acquired during reset.
-fn copy_input(_mask: &UsbMask, report: &mut [u8], generation: u32) -> bool {
+pub(in crate::transport) fn copy_input(
+    _mask: &UsbMask,
+    report: &mut [u8],
+    generation: u32,
+) -> bool {
     if generation != EPOCH.load(Relaxed)
         || !QUEUED.load(Relaxed)
         || report.len() > DATA_PACKET_BYTES
@@ -37,6 +38,12 @@ fn discard_input(_mask: &UsbMask) {
     QUEUED.store(false, Relaxed);
 }
 
+pub(in crate::transport) fn consume_input(mask: &UsbMask, epoch: u32) {
+    if epoch == ck_hid_io_epoch() {
+        discard_input(mask);
+    }
+}
+
 /// A hint for the producer. The masked enqueue checks the mailbox again.
 pub fn rx_can_accept() -> u8 {
     u8::from(!QUEUED.load(Relaxed))
@@ -46,16 +53,24 @@ pub fn rx_can_accept() -> u8 {
 /// The serialized USB IRQ producer supplies a full readable HID report distinct
 /// from the mailbox, or a null pointer to reject the event.
 pub unsafe fn out_event(data: *const u8) -> u8 {
+    // SAFETY: Non-null input contains one complete initialized report.
+    let Some(report) = (unsafe { data.cast::<Report>().as_ref() }) else {
+        return 0;
+    };
+    enqueue(report)
+}
+
+// Only IRQ delivery and the serialized external producer can publish a
+// report. Do not retain the input or a mailbox loan across the clock read.
+pub(in crate::transport) fn enqueue(report: &Report) -> u8 {
     usb_locked(|| {
-        if QUEUED.load(Relaxed) || data.is_null() {
+        if QUEUED.load(Relaxed) {
             return 0;
         }
-        // SAFETY: The IRQ supplies a complete report disjoint from the masked mailbox.
-        unsafe {
-            data.cast::<Report>()
-                .copy_to_nonoverlapping(core::ptr::addr_of_mut!(INCOMING), 1);
-            RECEIVED.store(ck_platform_now(), Relaxed);
-        }
+        // SAFETY: The mask excludes IRQ replacement. The packet is a
+        // separate fixed-size value and the private mailbox is empty.
+        unsafe { INCOMING = *report };
+        RECEIVED.store(usb_io::now(), Relaxed);
         QUEUED.store(true, Relaxed);
         1
     })
@@ -81,7 +96,7 @@ pub fn ck_hid_io_reset_pending() -> u8 {
     u8::from(RESET.load(Relaxed))
 }
 
-pub unsafe fn ck_hid_io_ack_reset(generation: u32) {
+pub fn ck_hid_io_ack_reset(generation: u32) {
     usb_locked(|| {
         if ck_hid_io_epoch() == generation {
             RESET.store(false, Relaxed);
@@ -89,19 +104,19 @@ pub unsafe fn ck_hid_io_ack_reset(generation: u32) {
     });
 }
 
-pub unsafe fn ck_hid_io_peek(report: &mut [u8], generation: u32) -> bool {
-    // SAFETY: Only the serialized loop inspects the mailbox.
-    unsafe { with_usb_mask(|mask| copy_input(mask, report, generation)) }
-}
-
-pub unsafe fn ck_hid_io_consume(generation: u32) {
-    let consume = |mask: &UsbMask| {
-        if generation == EPOCH.load(Relaxed) {
-            discard_input(mask);
-        }
-    };
-    // SAFETY: The serialized loop consumes only the observed generation.
-    unsafe { with_usb_mask(consume) }
+// Share the small header scratch frame between poll and progress.
+#[inline(never)]
+pub(super) fn peek_header(epoch: u32) -> Option<(u32, u8, u16)> {
+    let mut header = [0; wire::INITIAL_HEADER_BYTES];
+    // SAFETY: Only a foreground turn calls this shared snapshot.
+    if !unsafe { with_usb_mask(|mask| copy_input(mask, &mut header, epoch)) } {
+        return None;
+    }
+    Some((
+        u32::from_be_bytes(header[..4].try_into().unwrap()),
+        header[4],
+        u16::from_be_bytes([header[5], header[6]]),
+    ))
 }
 
 // Progress may inspect, consume or rearm the mailbox. Only a command turn
@@ -118,16 +133,17 @@ impl<P> Turn<P> {
 
     #[inline(always)]
     pub(super) fn release_input(&mut self, consume: Option<u32>) {
-        if let Some(epoch) = consume {
-            // SAFETY: The foreground consumes only its observed generation.
-            unsafe { ck_hid_io_consume(epoch) };
-        }
-        usb_locked(|| {
+        let release = |mask: &UsbMask| {
+            if let Some(epoch) = consume {
+                consume_input(mask, epoch);
+            }
             if !QUEUED.load(Relaxed) {
                 // SAFETY: The serialized loop rearms only an empty mailbox.
                 unsafe { ck_usb_receive(EP_HID) };
             }
-        });
+        };
+        // SAFETY: The foreground validates, releases and rearms under one mask.
+        unsafe { with_usb_mask(release) };
     }
 }
 
@@ -138,18 +154,18 @@ impl<P: crate::entry::Provider> Turn<P> {
         tick: &mut u32,
         generation: u32,
     ) -> bool {
-        // SAFETY: Snapshot, wipe and release the same report before another IRQ can enqueue one.
-        unsafe {
-            with_usb_mask(|mask| {
-                if !copy_input(mask, report, generation) {
-                    return false;
-                }
-                *tick = RECEIVED.load(Relaxed);
-                discard_input(mask);
-                ck_usb_receive(EP_HID);
-                true
-            })
-        }
+        let take = |mask: &UsbMask| {
+            if !copy_input(mask, report, generation) {
+                return false;
+            }
+            *tick = RECEIVED.load(Relaxed);
+            discard_input(mask);
+            // SAFETY: OUT is empty and the mask still excludes replacement.
+            unsafe { ck_usb_receive(EP_HID) };
+            true
+        };
+        // SAFETY: The command turn owns the foreground mailbox consumer.
+        unsafe { with_usb_mask(take) }
     }
 }
 

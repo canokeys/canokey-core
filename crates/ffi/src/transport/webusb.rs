@@ -10,7 +10,6 @@ use crate::entry::Provider;
 use crate::entry::engine::Foreground;
 #[cfg(not(test))]
 use crate::entry::engine::{can_preempt, reset as ck_core_reset};
-use crate::sys::ck_platform_now;
 #[cfg(not(test))]
 use crate::transport::ccid::ck_ccid_idle;
 #[cfg(all(not(test), feature = "usb-hid"))]
@@ -203,9 +202,8 @@ impl Bus {
     }
 
     fn web_now(&self) -> u32 {
-        // SAFETY: Masked controller entries have the installed board clock.
-        // Borrowing Bus here excludes a live mutable mailbox loan.
-        unsafe { ck_platform_now() }
+        // Borrowing Bus excludes a live mutable mailbox loan during the call.
+        crate::transport::usb_io::now()
     }
 
     pub(super) fn web_reset(&mut self, deferred: bool) {
