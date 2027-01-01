@@ -155,6 +155,12 @@ impl Pipe {
 }
 
 impl Bus {
+    fn reset_status(&mut self) -> (u32, bool) {
+        let state = self.state();
+        let generation = state.global_generation;
+        (generation, !state.lifecycle.ready(true, generation))
+    }
+
     fn close_in(&mut self, pipe: Pipe) {
         // SAFETY: The masked controller owns this valid IN bank.
         unsafe { ck_usb_dcd_close(pipe as u8 | DIRECTION_IN) }
@@ -338,18 +344,22 @@ impl Bus {
     }
 }
 
-pub(super) fn global_reset_pending() -> bool {
-    // SAFETY: Serialized reset service takes a read-only lifecycle snapshot.
-    usb_locked(|| unsafe {
-        enter(|bus| {
-            let state = bus.state();
-            !state.lifecycle.ready(true, state.global_generation)
-        })
+#[inline(always)]
+fn reset_snapshot<R>(read: impl FnOnce(u32, bool) -> R) -> R {
+    usb_locked(|| {
+        // SAFETY: The mask excludes reset IRQs. The Bus and its state
+        // borrow end before the caller receives the two scalars.
+        let (generation, pending) = unsafe { enter(Bus::reset_status) };
+        read(generation, pending)
     })
 }
+
+pub(super) fn global_reset_pending() -> bool {
+    reset_snapshot(|_, pending| pending)
+}
+
 pub(crate) fn service_generation() -> u32 {
-    // SAFETY: Serialized reset service holds the USB interrupt mask.
-    usb_locked(|| unsafe { enter(|bus| bus.state().global_generation) })
+    reset_snapshot(|generation, _| generation)
 }
 
 /// A reset IRQ during main-loop cleanup invalidates the captured generation.

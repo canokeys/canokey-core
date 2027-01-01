@@ -64,6 +64,12 @@ the same serialization.
 boolean with the interrupt mask restored. An idle observation cannot reserve
 a buffer. Submission checks the mailbox generation under the mask again.
 
+The reset and WebUSB snapshots copy flags while masked. The controller borrow
+ends before the query selects a value. HID checks the WebUSB reservation
+before looking at its own header and samples the yield flag again afterwards.
+A SETUP between those checks can change the decision. CCID checks and releases
+a completed session in one masked operation.
+
 A relaxed atomic load answers a single question such as "is a packet queued?"
 It grants no access to the bytes. Check the generation, copy the packet and
 arrival tick, wipe the mailbox and rearm OUT under the same mask. A packet
@@ -259,12 +265,7 @@ Run `python3 tests/test_rust_transports.py` from the Core root. The
 | --- | --- |
 | Boot, mode, settings | [Device fixtures](../../crates/ffi/src/runtime/device/tests.rs) exercise mode resampling, recovery and LED updates. |
 | Epoch or response lifetime | [CCID arrivals and slot status](../../crates/ffi/src/transport/ccid/io/tests.rs) inject a reset, a new packet and a failed submission. |
-| Controller reentry | [USB lifecycle](../../crates/ffi/src/transport/usb/tests.rs), [WebUSB timeout](../../crates/ffi/src/transport/usb/tests/web.rs) and The HID command turn carries the installed Provider. The link lends a captured
-input report and a separate writable output report directly to the command.
-The raw pointer entry point is reserved for external callers. No link borrow
-survives entry into Core, which may call progress before the command returns.
-
-[HID progress](../../crates/ffi/src/transport/hid/link/tests.rs) check nested operations. |
+| Controller reentry | [USB lifecycle](../../crates/ffi/src/transport/usb/tests.rs), [WebUSB timeout](../../crates/ffi/src/transport/usb/tests/web.rs) and [HID progress](../../crates/ffi/src/transport/hid/link/tests.rs) check nested operations. |
 | RF or timer callbacks | [NFC fixtures](../../crates/ffi/src/transport/nfc/tests.rs) cover frame loans, WTX, reset and presence during execution. |
 
 Host injection checks ordering. Measure interrupt latency and peak stack use

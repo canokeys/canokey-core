@@ -244,6 +244,18 @@ impl Bus {
         self.web().transport.completed(now);
     }
 
+    #[inline(always)]
+    fn web_flags(&mut self) -> Flags {
+        let s = self.web();
+        Flags {
+            #[cfg(any(feature = "usb-hid", feature = "usb-keyboard", test))]
+            reserved: s.reserved(),
+            #[cfg(any(feature = "usb-hid", test))]
+            can_yield: s.can_yield(),
+            execution: s.transport.execution_live().map(|live| live && !s.cleanup),
+        }
+    }
+
     fn service_web_reset(&mut self) -> (bool, bool) {
         if !self.web().cleanup {
             let now = self.web_now();
@@ -256,20 +268,35 @@ impl Bus {
     }
 }
 
+struct Flags {
+    #[cfg(any(feature = "usb-hid", feature = "usb-keyboard", test))]
+    reserved: bool,
+    #[cfg(any(feature = "usb-hid", test))]
+    can_yield: bool,
+    execution: Option<bool>,
+}
+
+// Specialize each query so the compiler can omit unused flags.
+#[inline(always)]
+fn snapshot<R>(read: impl FnOnce(Flags) -> R) -> R {
+    usb_locked(|| {
+        // SAFETY: The mask excludes EP0 writes. Both the Bus and mailbox
+        // loans end before the reader receives the copied flags.
+        read(unsafe { enter(Bus::web_flags) })
+    })
+}
+
 /// Competitors yield to an EP0 reservation. A command arriving during a Core
 /// call waits in the FIFO mailbox and cannot touch the shared byte buffer.
 #[cfg(any(feature = "usb-hid", feature = "usb-keyboard", test))]
 pub(super) fn block_competitor() -> bool {
-    // SAFETY: The mask excludes IRQ writes. The private web() loan
-    // ends before any callback and only the reservation bit escapes.
-    usb_locked(|| unsafe { enter(|bus| bus.web().reserved()) })
+    snapshot(|s| s.reserved)
 }
 
 /// HID may borrow a completed session without changing its selection or grants.
 #[cfg(any(feature = "usb-hid", test))]
 pub(super) fn can_borrow() -> bool {
-    // SAFETY: The masked query reads only the private session flags.
-    usb_locked(|| unsafe { enter(|bus| bus.web().can_yield()) })
+    snapshot(|s| s.can_yield)
 }
 
 /// Admit a CCID command or power request. Only a completed WebUSB session
@@ -427,13 +454,7 @@ pub unsafe fn poll<P: Provider>() {
 }
 
 pub(super) fn progress() -> Option<bool> {
-    // SAFETY: The masked snapshot reads the execution flags without entering Core.
-    usb_locked(|| unsafe {
-        enter(|bus| {
-            let s = bus.web();
-            s.transport.execution_live().map(|live| live && !s.cleanup)
-        })
-    })
+    snapshot(|s| s.execution)
 }
 
 #[cfg(test)]
