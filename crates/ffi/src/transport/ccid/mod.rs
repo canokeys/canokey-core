@@ -106,16 +106,18 @@ impl<P: Provider> Backend for Platform<P> {
     }
     fn exchange(&mut self, request: &[u8], out: &mut [u8]) -> Result<usize, ()> {
         let input = request;
-        // SAFETY: The serialized CCID loop owns the engine and uses the installed Provider for applet calls.
-        let n = unsafe {
-            engine::exchange::<P>(
-                OWNER_CCID,
-                input.as_ptr(),
-                input.len(),
-                out.as_mut_ptr(),
-                out.len(),
-            )
-        };
+        let n = P::with_usb_activity(|| {
+            // SAFETY: The serialized CCID loop owns the engine and uses the installed Provider for applet calls.
+            unsafe {
+                engine::exchange::<P>(
+                    OWNER_CCID,
+                    input.as_ptr(),
+                    input.len(),
+                    out.as_mut_ptr(),
+                    out.len(),
+                )
+            }
+        });
         if n < 0 { Err(()) } else { Ok(n as usize) }
     }
     fn arm(&mut self, bytes: &[u8; 10], interval: u16) {

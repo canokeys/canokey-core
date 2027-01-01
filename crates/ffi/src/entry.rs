@@ -86,6 +86,12 @@ pub trait Provider {
     type Backends: Backends;
     #[cfg(feature = "ctap")]
     type Staging: Staging;
+    /// Run one synchronous USB operation on the serialized foreground.
+    /// Call the closure exactly once. Boards may indicate activity across
+    /// its nested platform accesses without borrowing Core or the transport.
+    fn with_usb_activity<T>(run: impl FnOnce() -> T) -> T {
+        run()
+    }
     /// The NFC main loop holds the I/O lock and has no RX, TX or timer work.
     /// A board may lower its clock here if its NFC IRQ restores it before chip I/O.
     #[cfg(feature = "nfc")]

@@ -444,6 +444,7 @@ fn progress() -> bool {
     unsafe { usb::progress::<Fake>() != 0 }
 }
 fn presence_progress() {
+    assert!(lifecycle_irq::active());
     assert_ne!(unsafe { ck_hid_executing() }, 0);
     if pending(usb_wire::EP_HID) {
         complete(usb_wire::EP_HID_IN);
@@ -544,6 +545,7 @@ fn main() {
         portable_nfc::run();
         return;
     }
+    assert_eq!(lifecycle_irq::operations(), 0, "boot and idle polls");
     explicit_selection();
     let cid = ownership_and_pending();
     preemption(cid);
@@ -592,7 +594,9 @@ fn startup_lifecycle(cid: u32) {
     web_apdu(SELECT_ADMIN, 0x9000);
     web_apdu(VERIFY, 0x9000);
     reset_and_service();
+    let before = lifecycle_irq::operations();
     web_apdu(SELECT_ADMIN, 0x9000);
+    assert_eq!(lifecycle_irq::operations(), before + 1);
     web_apdu(QUERY, 0x63c3);
     reset_and_service();
 
@@ -643,15 +647,19 @@ fn explicit_selection() {
     }
 }
 fn ownership_and_pending() -> u32 {
+    let before = lifecycle_irq::operations();
     ccid_apdu(SELECT_ADMIN, 0x9000);
+    assert_eq!(lifecycle_irq::operations(), before + 1);
     ccid_apdu(VERIFY, 0x9000);
     advance(IDLE_GAP_MS);
     loops();
     ccid_apdu(QUERY, 0x9000);
     ccid_apdu(PARTIAL_CONFIG, 0x6101);
     advance(IDLE_GAP_MS - 1);
+    let before = lifecycle_irq::operations();
     web_send(SELECT_ADMIN);
     assert!(hw(|h| h.halted[1]));
+    assert_eq!(lifecycle_irq::operations(), before);
     ccid_apdu(QUERY, 0x9000); // Refused takeover cannot revoke the owner grant.
     advance(IDLE_GAP_MS);
     web_apdu(SELECT_ADMIN, 0x9000);
@@ -685,7 +693,12 @@ fn ownership_and_pending() -> u32 {
     ccid_send(ccid_wire::TRANSFER, SELECT_ADMIN);
     assert!(pending(usb_wire::EP_CCID));
     assert_eq!(packet(usb_wire::EP_HID), saved);
+    let before = lifecycle_irq::operations();
     let info = hid_read(cid, hid_wire::CBOR);
+    assert!(
+        lifecycle_irq::operations() > before,
+        "streamed HID response"
+    );
     assert!(info.len() > 256 && info[0] == 0);
     let completed_at = now();
     sw(&ccid_read()[ccid_wire::HEADER..], 0x6400);

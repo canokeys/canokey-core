@@ -11,10 +11,21 @@ const ADDRESS: u16 = 17;
 const WEBUSB_INTERFACE: u16 = 1;
 
 thread_local! {
+    static USB_OPERATIONS: Cell<usize> = const { Cell::new(0) };
+    static USB_ACTIVE: Cell<bool> = const { Cell::new(false) };
     static WIPES: Cell<usize> = const { Cell::new(0) };
     static INTERRUPT_AT: Cell<Option<usize>> = const { Cell::new(None) };
     static BUS_RESET: Cell<bool> = const { Cell::new(false) };
     static FIRED: Cell<bool> = const { Cell::new(false) };
+}
+
+pub(super) fn operations() -> usize {
+    assert!(!USB_ACTIVE.get());
+    USB_OPERATIONS.get()
+}
+
+pub(super) fn active() -> bool {
+    USB_ACTIVE.get()
 }
 
 // This Provider is installed once for the entire process. Its capabilities and
@@ -29,6 +40,13 @@ impl Provider for Fake {
         InterruptibleMemory,
     >;
     type Staging = transport::Scratch;
+    fn with_usb_activity<T>(run: impl FnOnce() -> T) -> T {
+        assert!(!USB_ACTIVE.replace(true));
+        USB_OPERATIONS.set(USB_OPERATIONS.get() + 1);
+        let result = run();
+        USB_ACTIVE.set(false);
+        result
+    }
     fn with_platform<T>(run: impl FnOnce(&mut Platform<'_, Self::Backends>) -> T) -> T {
         transport::Fake::with_platform(|p| {
             run(&mut Platform::new(

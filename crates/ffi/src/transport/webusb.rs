@@ -329,10 +329,12 @@ pub unsafe fn poll<P: Provider>() {
                 );
                 2
             } else {
-                let error = begin_frame::<P>(length)
-                    .and_then(|()| feed_frame::<P>(input))
-                    .err();
-                finish_frame::<P>(error, buffer, RESPONSE_LIMIT)
+                P::with_usb_activity(|| {
+                    let error = begin_frame::<P>(length)
+                        .and_then(|()| feed_frame::<P>(input))
+                        .err();
+                    finish_frame::<P>(error, buffer, RESPONSE_LIMIT)
+                })
             };
             let n = if n < 0 {
                 // Preserve a pollable APDU failure on a response-source error.

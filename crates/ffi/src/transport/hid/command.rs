@@ -88,8 +88,10 @@ impl<P: Provider> Scratch for RequestScratch<P> {
     fn finish_request(&mut self, cid: u32) -> usize {
         // SAFETY: The serialized main loop owns Core, and this call uses the installed Provider.
         unsafe { ck_hid_execution_begin(cid) };
-        // SAFETY: The serialized main loop owns Core, and this call uses the installed Provider.
-        let length = unsafe { engine::with_core::<P, _>(|core, p| core.finish_hid_request(p)) };
+        let length = P::with_usb_activity(|| {
+            // SAFETY: The serialized main loop owns Core, and this call uses the installed Provider.
+            unsafe { engine::with_core::<P, _>(|core, p| core.finish_hid_request(p)) }
+        });
         // SAFETY: The serialized main loop owns Core, and this call uses the installed Provider.
         unsafe { ck_hid_execution_end() };
         length
@@ -103,9 +105,11 @@ impl<P: Provider> Scratch for RequestScratch<P> {
         unsafe { ck_hid_execution_end() };
     }
     fn read_response(&mut self, offset: usize, out: &mut [u8]) -> Result<(), Error> {
-        // SAFETY: The serialized main loop owns Core, and this call uses the installed Provider.
-        unsafe { engine::with_core::<P, _>(|core, p| core.read_ctap(offset, out, p)) }
-            .map_err(|_| Error::Other)
+        P::with_usb_activity(|| {
+            // SAFETY: The serialized main loop owns Core, and this call uses the installed Provider.
+            unsafe { engine::with_core::<P, _>(|core, p| core.read_ctap(offset, out, p)) }
+                .map_err(|_| Error::Other)
+        })
     }
     fn close_response(&mut self) {
         // SAFETY: The serialized main loop owns Core, and this call uses the installed Provider.

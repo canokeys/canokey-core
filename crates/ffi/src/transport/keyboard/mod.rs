@@ -79,8 +79,10 @@ impl<P: Provider> Io for Native<P> {
         unsafe { engine::output_cancel::<P>(pressed) }
     }
     fn sample(&mut self, pressed: bool, now: u32, ready: bool) -> Option<u8> {
-        // SAFETY: The serialized main loop owns Core, and this call uses the installed Provider.
-        unsafe { engine::output_sample::<P>(pressed, now, ready) }
+        P::with_usb_activity(|| {
+            // SAFETY: The serialized main loop owns Core, and this call uses the installed Provider.
+            unsafe { engine::output_sample::<P>(pressed, now, ready) }
+        })
     }
     fn usage(&mut self, ch: u8) -> Option<(u8, u8)> {
         engine::keyboard_usage::<P>(ch)
