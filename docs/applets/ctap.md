@@ -211,15 +211,17 @@ salts and authentication tag; no request/PKE bytes remain live during crypto.
 The MC variant requires `hmac-secret: true`; absent or false returns
 MISSING_PARAMETER (14). Unsupported unsigned enterpriseAttestation values return
 INVALID_PARAMETER (02), while other CBOR types return UNEXPECTED_TYPE (11).
-GetAssertion with `hmac-secret` requires user presence
-([CTAP 2.3 §12.7](https://fidoalliance.org/specs/fido-v2.3-ps-20260226/fido-client-to-authenticator-protocol-v2.3-ps-20260226.html#sctn-hmac-secret-extension)).
-Explicit `up: false` returns `CTAP2_ERR_UNSUPPORTED_OPTION` (0x2B) even with a
-valid PIN/UV token. Omitting `up` defaults to `true`.
 Invalid salt authentication never decrypts the salt.
 
-The UV result selects the CredRandom label. Both flags and the prepared
-salts carry into getNextAssertion after a successful assertion. The shared output engine
-prepares the IV, writes each HMAC-SHA-256 result directly into the ciphertext
+GetAssertion checks `hmac-secret` after PIN/UV processing and credential lookup
+(CTAP 2.3 §§6.2.2, 12.7). At that point, explicit `up: false` returns
+`CTAP2_ERR_UNSUPPORTED_OPTION` (0x2B) before key agreement, even with a valid
+PIN/UV token. Omitting `up` defaults to `true`. Rejection ends any pending
+assertion sequence, so getNextAssertion returns `CTAP2_ERR_NOT_ALLOWED` (0x30).
+
+The UV result selects the CredRandom label. After a successful assertion,
+getNextAssertion reuses the UP and UV flags and prepared salts. The shared
+output engine prepares the IV, writes each HMAC-SHA-256 result directly into the ciphertext
 body and encrypts that body in place with AES-256-CBC. Protocol 1 uses the zero IV;
 protocol 2 obtains a fresh IV before salt HMAC. Invalid salt/output lengths
 invoke no primitives. The caller wipes CredRandom on every exit and
@@ -714,14 +716,10 @@ supports `up: false` without `hmac-secret` and rejects either boolean value of `
 `UNSUPPORTED_OPTION`. Both shared parsers validate the option type first.
 For both commands, an explicit `largeBlobKey` extension must be boolean true.
 False returns `INVALID_OPTION` and other CBOR types return `CBOR_UNEXPECTED_TYPE`.
-Rejecting a silent `hmac-secret` request ends any pending assertion sequence.
-An immediate getNextAssertion returns `CTAP2_ERR_NOT_ALLOWED` (0x30).
 MakeCredential exclude-list handling still requires presence.
-Invalid semantic options reject before the PIN-state probe. The
-shared authorization engine has no ordering profile; the Core adapter validates
-before loading PIN policy. Full dispatch can still load product SM2 settings.
-Request rejection leaves existing agreement/token authority intact and the
-outer credential owner erases workspace input, output and key bytes.
+Core validates command options before loading PIN policy or probing PIN state.
+Full dispatch can still load product SM2 settings.
+On failure the outer credential owner erases workspace input, output and key bytes.
 
 Successful boot installation restores the volatile three-attempt PIN allowance
 without changing durable retries. Transport/session reset and CTAPHID INIT do

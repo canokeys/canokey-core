@@ -47,8 +47,7 @@ pub trait Backend {
 /// false; these checks also protect callers with already-owned semantic fields.
 #[inline]
 pub fn validate(request: &Request) -> Result<(), RuleError> {
-    // CTAP 2.3 §12.7 requires UP for hmac-secret even with PIN/UV authorization.
-    if !request.make && (request.resident || (request.secret && !request.up)) {
+    if !request.make && request.resident {
         return Err(RuleError::UnsupportedOption);
     }
     if (request.make && request.large_blob_key && !request.resident)

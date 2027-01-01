@@ -137,25 +137,6 @@ fn invalid_options_precede_policy_probe_and_token_faults() {
 }
 
 #[test]
-fn silent_hmac_secret_is_rejected_before_policy_presence_or_token_verification() {
-    let mut request = request();
-    request.make = false;
-    request.up = false;
-    request.secret = true;
-    for pin_set in [false, true] {
-        for auth_length in [None, Some(0), Some(16), Some(32)] {
-            request.auth_length = auth_length;
-            let mut backend = product(pin_set);
-            assert_eq!(
-                authorization::authorize(&request, &mut backend),
-                Err(Error::Rule(RuleError::UnsupportedOption))
-            );
-            assert!(backend.calls.is_empty());
-        }
-    }
-}
-
-#[test]
 fn valid_empty_authentication_probes_presence_once_and_never_verifies_token() {
     for make in [false, true] {
         for pin_set in [false, true] {
