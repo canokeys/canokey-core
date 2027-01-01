@@ -26,6 +26,7 @@ struct Controller {
     timer: Option<unsafe extern "C" fn()>,
     interval: u16,
     reset_on_lock: bool,
+    power_on_lock: bool,
     fail: bool,
 }
 fn controller<T>(run: impl FnOnce(&mut Controller) -> T) -> T {
@@ -42,6 +43,7 @@ fn controller<T>(run: impl FnOnce(&mut Controller) -> T) -> T {
         timer: None,
         interval: 0,
         reset_on_lock: false,
+        power_on_lock: false,
         fail: false,
     };
     std::thread_local! {
@@ -61,14 +63,20 @@ fn hardware_reset() {
     unsafe { ck_ccid_packet_reset() };
 }
 pub(crate) unsafe fn ck_usb_dcd_lock() -> u32 {
-    let (prior, reset) = controller(|c| {
+    let (prior, reset, power) = controller(|c| {
         (
             core::mem::replace(&mut c.masked, 1),
             core::mem::take(&mut c.reset_on_lock),
+            core::mem::take(&mut c.power_on_lock),
         )
     });
     if reset {
         hardware_reset();
+    }
+    if power {
+        controller(|c| c.configured = true);
+        // SAFETY: Inject the packet immediately before foreground lock acquisition.
+        unsafe { ck_ccid_packet_out(&POWER) };
     }
     prior
 }
@@ -153,12 +161,11 @@ fn fire() {
     });
 }
 fn packet(bytes: &[u8]) {
-    // SAFETY: The transport fixture serializes this call and owns the fake controller state.
-    assert_eq!(unsafe { ck_ccid_io_pending() }, 0);
+    assert_eq!(ck_ccid_io_pending(), 0);
     assert!(bytes.len() <= 64);
     controller(|c| c.masked = 1);
     // SAFETY: The transport fixture serializes this call and owns the fake controller state.
-    let result = unsafe { ck_ccid_packet_out(bytes.as_ptr(), u16::try_from(bytes.len()).unwrap()) };
+    let result = unsafe { ck_ccid_packet_out(bytes) };
     controller(|c| c.masked = 0);
     assert_eq!(result, u8::from(bytes.is_empty()));
 }
@@ -183,12 +190,10 @@ fn normal_exchange() {
     });
     packet(&SELECT);
     poll();
-    // SAFETY: The transport fixture serializes this call and owns the fake controller state.
-    assert_ne!(unsafe { ck_ccid_io_pending() }, 0);
+    assert_ne!(ck_ccid_io_pending(), 0);
     complete();
     poll();
-    // SAFETY: The transport fixture serializes this call and owns the fake controller state.
-    assert_eq!(unsafe { ck_ccid_io_pending() }, 0);
+    assert_eq!(ck_ccid_io_pending(), 0);
     controller(|c| {
         assert_eq!(c.length, 12);
         assert_eq!((c.saved[0], c.saved[6], c.saved[7]), (DATA_BLOCK, 0x57, 0));
@@ -196,6 +201,81 @@ fn normal_exchange() {
     });
     complete();
     poll();
+}
+
+fn arrivals_during_poll() {
+    // A packet published after the pending snapshot waits for the next turn.
+    controller(|c| c.power_on_lock = true);
+    poll();
+    assert_eq!(ck_ccid_io_pending(), 1);
+    controller(|c| assert!(!c.busy));
+    poll();
+    controller(|c| assert_eq!(c.saved[6], POWER[6]));
+    complete();
+    poll();
+
+    // A reset replaces a pending transfer with a new generation's power
+    // request. Neither this poll nor reset service may take that packet.
+    packet(&SELECT);
+    let epoch = ck_ccid_io_generation();
+    controller(|c| {
+        c.reset_on_lock = true;
+        c.power_on_lock = true;
+    });
+    poll();
+    assert_ne!(ck_ccid_io_generation(), epoch);
+    assert_eq!(ck_ccid_io_pending(), 1);
+    poll();
+    assert_eq!(ck_ccid_io_pending(), 1);
+    controller(|c| assert!(!c.busy));
+    poll();
+    controller(|c| assert_eq!((c.length, c.saved[6]), (27, POWER[6])));
+    complete();
+    poll();
+}
+
+fn progress() {
+    // SAFETY: This fixture simulates HID progress outside any CCID borrow.
+    unsafe { super::super::presence_progress() };
+}
+
+fn presence_only_services_status() {
+    use canokey_protocol::ccid::{SLOT_STATUS, STATUS};
+    let status = [SLOT_STATUS, 0, 0, 0, 0, 0, 0x72, 0, 0, 0];
+    let mut malformed = status;
+    malformed[1] = 1;
+    for request in [&POWER[..], &SELECT, &status[..3], &malformed] {
+        packet(request);
+        progress();
+        assert_eq!(ck_ccid_io_pending(), 1);
+        controller(|c| assert!(!c.busy));
+        configure();
+    }
+
+    // A rejected IN must retry the same control reply. Keep the next power
+    // command queued even after completion and leave foreign APDU bytes alone.
+    // SAFETY: The previous reset released all endpoint loans.
+    unsafe { super::super::RESPONSE[0] = 0xa5 };
+    packet(&status);
+    controller(|c| c.fail = true);
+    progress();
+    assert_eq!(ck_ccid_io_pending(), 0);
+    controller(|c| c.fail = false);
+    packet(&POWER);
+    progress();
+    controller(|c| {
+        assert_eq!(
+            (c.length, c.saved[0], c.saved[6]),
+            (HEADER, STATUS, status[6])
+        )
+    });
+    progress();
+    complete();
+    progress();
+    assert_eq!(ck_ccid_io_pending(), 1);
+    // SAFETY: Progress used only the independent control buffer.
+    assert_eq!(unsafe { super::super::RESPONSE[0] }, 0xa5);
+    configure();
 }
 
 fn receive_deadlines() {
@@ -255,110 +335,145 @@ fn ccid_controller_leases_timer_reset_and_fragmentation() {
     configure();
     normal_exchange();
     receive_deadlines();
+    arrivals_during_poll();
+    presence_only_services_status();
     // Even a rejected VERIFY contains plaintext before applet dispatch.
     let verify = [
         TRANSFER, 13, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0x20, 0, 0, 8, 1, 2, 3, 4, 5, 6, 7, 8,
     ];
     packet(&verify);
     poll();
-    // SAFETY: The transport lock serializes all mailbox and lease checks.
-    unsafe {
-        assert_eq!(core::ptr::addr_of!(RX).read(), [0; 64]);
-        controller(|c| assert!(c.length >= 12));
-        complete();
-        poll();
-        assert!(
-            core::ptr::addr_of!(super::super::RESPONSE.response)
-                .read()
-                .iter()
-                .all(|&b| b == 0)
-        );
-        // A queued OUT packet has no claim on a foreign shared response.
-        let shared = core::ptr::addr_of_mut!(super::super::RESPONSE.response).cast::<u8>();
-        shared.write(0xA5);
-        packet(&verify);
-        configure();
-        assert_eq!(core::ptr::addr_of!(RX).read(), [0; 64]);
-        assert_eq!(shared.read(), 0xA5);
-        // In contrast, a reset must revoke CCID's own in-flight reply.
-        packet(&verify);
-        poll();
-        controller(|c| assert!(c.busy));
-        configure();
-        assert_eq!(shared.read(), 0);
-        packet(&[]);
-        poll();
-        assert_ne!(ck_ccid_io_idle(), 0);
-        let epoch = ck_ccid_io_generation();
-        ck_ccid_io_arm(epoch, &EXTENSION, EXTENSION_INTERVAL);
-        controller(|c| assert!(c.timer.is_some()));
-        assert_ne!(ck_ccid_io_live(), 0);
-        fire();
-        controller(|c| assert_eq!(c.length, EXTENSION.len()));
-        controller(|c| assert_eq!(&c.saved[..EXTENSION.len()], &EXTENSION));
-        let sent = controller(|c| c.submissions);
-        fire();
-        controller(|c| assert_eq!(c.submissions, sent));
-        let wrong = [0xff; 10];
-        ck_ccid_io_arm(epoch, &wrong, EXTENSION_INTERVAL);
-        controller(|c| {
-            assert_eq!(c.length, EXTENSION.len());
-            assert_eq!(core::slice::from_raw_parts(c.tx, c.length), &EXTENSION);
-        });
-        ck_ccid_io_disarm();
-        controller(|c| assert!(c.timer.is_none()));
-        assert_eq!(ck_ccid_io_live(), 0);
-        let mut final_packet = [0; 64];
-        final_packet[0] = DATA_BLOCK;
-        assert_eq!(ck_ccid_io_submit(epoch, final_packet.as_ptr(), 64, 1), 0);
-        complete();
-        assert_eq!(ck_ccid_io_submit(epoch, final_packet.as_ptr(), 64, 1), 1);
-        assert_eq!(ck_ccid_io_idle(), 0);
-        complete();
-        assert_eq!(ck_ccid_io_idle(), 0);
-        controller(|c| assert_eq!(c.length, 0));
-        complete();
-        assert_ne!(ck_ccid_io_idle(), 0);
-        controller(|c| c.masked = 1);
-        assert_eq!(ck_ccid_io_submit(epoch, final_packet.as_ptr(), 12, 0), 1);
-        controller(|c| assert_eq!(c.masked, 1));
-        controller(|c| c.masked = 0);
-        complete();
-        controller(|c| c.fail = true);
-        assert_eq!(ck_ccid_io_submit(epoch, final_packet.as_ptr(), 12, 0), -1);
-        assert_ne!(ck_ccid_io_idle(), 0);
-        controller(|c| c.fail = false);
-        controller(|c| c.reset_on_lock = true);
-        assert_eq!(ck_ccid_io_submit(epoch, final_packet.as_ptr(), 12, 0), -1);
-        controller(|c| assert!(c.timer.is_none()));
-        assert_ne!(ck_ccid_io_generation(), epoch);
-        configure();
-        normal_exchange();
-        hardware_reset();
-        controller(|c| c.configured = true);
-        packet(&POWER);
-        poll();
-        assert_ne!(ck_ccid_io_pending(), 0);
-        poll();
-        controller(|c| assert_eq!(c.length, 27));
-        complete();
-        poll();
-        packet(&POWER);
-        poll();
-        controller(|c| c.now += 2000);
-        poll();
-        assert_eq!(ck_ccid_io_idle(), 0);
-        complete();
-        poll();
-        let epoch = ck_ccid_io_generation();
-        configure();
-        packet(&POWER);
-        let mut out = [0; 64];
-        let mut tick = 0;
-        assert_eq!(ck_ccid_io_take(epoch, &mut out, &mut tick), None);
-        assert_ne!(ck_ccid_io_pending(), 0);
-        poll();
-        complete();
-        poll();
-    }
+    // SAFETY: The foreground released the mailbox before returning from poll.
+    let cleared = unsafe { core::ptr::addr_of!(RX).read() };
+    assert_eq!(cleared, [0; DATA_PACKET_BYTES]);
+    controller(|c| assert!(c.length >= 12));
+    complete();
+    poll();
+    // SAFETY: Hardware has completed IN and the foreground retired the lease.
+    let released = unsafe { core::ptr::addr_of!(super::super::RESPONSE).read() };
+    assert!(released.iter().all(|&b| b == 0));
+
+    // A queued OUT packet has no claim on a foreign shared response.
+    // SAFETY: The simulated foreign owner has the idle allocation.
+    unsafe { super::super::RESPONSE[0] = 0xa5 };
+    packet(&verify);
+    configure();
+    // SAFETY: Reconfiguration stopped both endpoints before clearing RX.
+    let cleared = unsafe { core::ptr::addr_of!(RX).read() };
+    assert_eq!(cleared, [0; DATA_PACKET_BYTES]);
+    // SAFETY: No CCID IN has started since reset.
+    assert_eq!(unsafe { super::super::RESPONSE[0] }, 0xa5);
+    // In contrast, a reset must revoke CCID's own in-flight reply.
+    packet(&verify);
+    poll();
+    controller(|c| assert!(c.busy));
+    configure();
+    // SAFETY: Reconfiguration released the old IN lease.
+    assert_eq!(unsafe { super::super::RESPONSE[0] }, 0);
+    packet(&[]);
+    poll();
+    extension_and_completion();
+    reset_during_submission();
+}
+
+fn idle() -> bool {
+    // SAFETY: The fixture holds the transport lock and has no controller loan.
+    unsafe { ck_ccid_io_idle() != 0 }
+}
+
+fn submit(epoch: u32, packet: &'static [u8], zlp: bool) -> i32 {
+    let n = u16::try_from(packet.len()).unwrap();
+    // SAFETY: Static test bytes outlive every asynchronous endpoint lease.
+    unsafe { ck_ccid_io_submit(epoch, packet.as_ptr(), n, u8::from(zlp)) }
+}
+
+static FINAL_PACKET: [u8; DATA_PACKET_BYTES] = {
+    let mut bytes = [0; DATA_PACKET_BYTES];
+    bytes[0] = DATA_BLOCK;
+    bytes
+};
+
+fn extension_and_completion() {
+    assert!(idle());
+    let epoch = ck_ccid_io_generation();
+    // SAFETY: The serialized fixture owns the active timer and endpoint.
+    unsafe { ck_ccid_io_arm(epoch, &EXTENSION, EXTENSION_INTERVAL) };
+    controller(|c| assert!(c.timer.is_some()));
+    // SAFETY: No controller loan is active during the masked query.
+    assert_ne!(unsafe { ck_ccid_io_live() }, 0);
+    fire();
+    controller(|c| assert_eq!(c.length, EXTENSION.len()));
+    controller(|c| assert_eq!(&c.saved[..EXTENSION.len()], &EXTENSION));
+    let sent = controller(|c| c.submissions);
+    fire();
+    controller(|c| assert_eq!(c.submissions, sent));
+    // SAFETY: Re-arming while busy must preserve the retained extension.
+    unsafe { ck_ccid_io_arm(epoch, &[0xff; HEADER], EXTENSION_INTERVAL) };
+    controller(|c| {
+        assert_eq!(c.length, EXTENSION.len());
+        // SAFETY: The fixture has not yet signalled completion.
+        let retained = unsafe { core::slice::from_raw_parts(c.tx, c.length) };
+        assert_eq!(retained, &EXTENSION);
+    });
+    // SAFETY: The serialized foreground owns the running timer.
+    unsafe { ck_ccid_io_disarm() };
+    controller(|c| assert!(c.timer.is_none()));
+    // SAFETY: No controller loan is active during the masked query.
+    assert_eq!(unsafe { ck_ccid_io_live() }, 0);
+    assert_eq!(submit(epoch, &FINAL_PACKET, true), 0);
+    complete();
+    assert_eq!(submit(epoch, &FINAL_PACKET, true), 1);
+    assert!(!idle());
+    complete();
+    assert!(!idle());
+    controller(|c| assert_eq!(c.length, 0));
+    complete();
+    assert!(idle());
+}
+
+fn reset_during_submission() {
+    let epoch = ck_ccid_io_generation();
+    controller(|c| c.masked = 1);
+    assert_eq!(submit(epoch, &FINAL_PACKET[..12], false), 1);
+    controller(|c| assert_eq!(c.masked, 1));
+    controller(|c| c.masked = 0);
+    complete();
+    controller(|c| c.fail = true);
+    assert_eq!(submit(epoch, &FINAL_PACKET[..12], false), -1);
+    assert!(idle());
+    controller(|c| c.fail = false);
+    controller(|c| c.reset_on_lock = true);
+    assert_eq!(submit(epoch, &FINAL_PACKET[..12], false), -1);
+    controller(|c| assert!(c.timer.is_none()));
+    assert_ne!(ck_ccid_io_generation(), epoch);
+    configure();
+    normal_exchange();
+    hardware_reset();
+    controller(|c| c.configured = true);
+    packet(&POWER);
+    poll();
+    assert_ne!(ck_ccid_io_pending(), 0);
+    poll();
+    controller(|c| assert_eq!(c.length, 27));
+    complete();
+    poll();
+    packet(&POWER);
+    poll();
+    controller(|c| c.now += 2000);
+    poll();
+    assert!(!idle());
+    complete();
+    poll();
+    let epoch = ck_ccid_io_generation();
+    configure();
+    packet(&POWER);
+    let mut out = [0; DATA_PACKET_BYTES];
+    let mut tick = 0;
+    // SAFETY: The serialized fixture checks that an old epoch cannot claim RX.
+    let stale = unsafe { ck_ccid_io_take(epoch, &mut out, &mut tick) };
+    assert_eq!(stale, None);
+    assert_ne!(ck_ccid_io_pending(), 0);
+    poll();
+    complete();
+    poll();
 }

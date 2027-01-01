@@ -162,8 +162,7 @@ fn poll() {
     unsafe { super::poll::<crate::callback_provider::CallbackProvider>() };
 }
 fn empty_mailbox() -> bool {
-    // SAFETY: The transport fixture serializes this call and owns the fake controller state.
-    unsafe { rx_can_accept() != 0 }
+    rx_can_accept() != 0
 }
 
 #[test]

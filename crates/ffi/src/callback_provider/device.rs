@@ -74,8 +74,7 @@ static mut PRESENCE: canokey_platform_api::Wink = canokey_platform_api::Wink::ne
 #[cfg(all(feature = "ctap", feature = "callback-provider"))]
 pub unsafe fn presence_sample<R: DeviceRuntime>() {
     #[cfg(feature = "nfc")]
-    // SAFETY: The device adapter is used by the serialized board loop with its callbacks installed.
-    if unsafe { is_nfc() != 0 } {
+    if is_nfc() != 0 {
         return;
     }
     // SAFETY: The device adapter is used by the serialized board loop with its callbacks installed.
@@ -159,8 +158,7 @@ impl<R: DeviceRuntime> Device for DeviceBackend<R> {
     fn contactless(&mut self) -> bool {
         #[cfg(feature = "nfc")]
         {
-            // SAFETY: The device adapter is used by the serialized board loop with its callbacks installed.
-            unsafe { is_nfc() != 0 }
+            is_nfc() != 0
         }
         #[cfg(not(feature = "nfc"))]
         {
@@ -181,8 +179,7 @@ impl<R: DeviceRuntime> Device for DeviceBackend<R> {
     }
     fn keepalive(&mut self, waiting: bool) {
         #[cfg(feature = "nfc")]
-        // SAFETY: The device adapter is used by the serialized board loop with its callbacks installed.
-        if unsafe { is_nfc() != 0 } {
+        if is_nfc() != 0 {
             return;
         }
         #[cfg(feature = "ctap")]
@@ -263,8 +260,7 @@ impl<R: DeviceRuntime> Device for DeviceBackend<R> {
     }
     fn led(&mut self, on: bool) {
         #[cfg(feature = "nfc")]
-        // SAFETY: The device adapter is used by the serialized board loop with its callbacks installed.
-        if on && unsafe { is_nfc() != 0 } {
+        if on && is_nfc() != 0 {
             return;
         }
         #[cfg(feature = "platform-device")]

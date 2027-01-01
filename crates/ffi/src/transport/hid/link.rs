@@ -88,7 +88,7 @@ impl<P> Turn<P> {
     #[inline(always)]
     fn ready(&mut self) -> bool {
         // SAFETY: The foreground reads the reset flag before querying the masked endpoint.
-        unsafe { ck_hid_io_reset_pending() == 0 && ck_hid_io_configured() != 0 }
+        ck_hid_io_reset_pending() == 0 && unsafe { ck_hid_io_configured() != 0 }
     }
 
     fn idle(&mut self) -> bool {
@@ -97,8 +97,7 @@ impl<P> Turn<P> {
     }
 
     fn epoch(&mut self) -> u32 {
-        // SAFETY: The foreground samples the published IRQ generation.
-        unsafe { ck_hid_io_epoch() }
+        ck_hid_io_epoch()
     }
 
     #[inline(always)]
@@ -289,7 +288,7 @@ pub unsafe fn ck_hid_execution_end() {
 
 fn end_execution(turn: &mut Turn) {
     // SAFETY: The serialized loop drains the last control transfer.
-    while unsafe { ck_hid_io_reset_pending() == 0 && ck_hid_io_idle() == 0 } {
+    while ck_hid_io_reset_pending() == 0 && unsafe { ck_hid_io_idle() == 0 } {
         if turn.expired() {
             turn.link().execution.abandon();
             break;
@@ -343,13 +342,10 @@ pub(crate) unsafe fn service_reset<P: Provider>() {
 }
 
 fn reset<P: Provider>(turn: &mut Turn<P>) {
-    // SAFETY: The foreground samples the generation before calling the reset adapter.
-    let generation = unsafe {
-        if ck_hid_io_reset_pending() == 0 {
-            return;
-        }
-        ck_hid_io_epoch()
-    };
+    if ck_hid_io_reset_pending() == 0 {
+        return;
+    }
+    let generation = ck_hid_io_epoch();
     *turn.reset_command() = Link::new();
     // SAFETY: Hardware released both reports. Wipe before acknowledging this epoch.
     unsafe {
@@ -370,8 +366,7 @@ pub unsafe fn poll<P: Provider>() -> u8 {
 #[inline(always)]
 fn poll_link<P: Provider>(turn: &mut Turn<P>) -> u8 {
     #[cfg(feature = "nfc")]
-    // SAFETY: Only the serialized foreground selects a transport.
-    if unsafe { crate::transport::nfc::is_nfc() } != 0 {
+    if crate::transport::nfc::is_nfc() != 0 {
         return 0;
     }
     reset(turn);

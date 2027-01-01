@@ -1,0 +1,195 @@
+# Firmware execution and buffer ownership
+
+Only the **foreground** (the serialized main loop) runs applets. A slow applet can
+call back into transport progress while it still owns Core. Hardware interrupts
+can arrive during either operation. These three contexts explain why the
+firmware has separate mailboxes, response storage and reset counters.
+
+| Context | May do | Limit |
+| --- | --- | --- |
+| Main loop | Select a transport, admit commands, borrow Core, retire completed transfers | Finish one Core call before starting another |
+| Progress inside a Core call | Check cancellation, keep a waiting host informed, handle limited control traffic | Defer new commands, cleanup and reset acknowledgement |
+| Controller IRQ or timer | Copy a packet, advance hardware, invalidate a generation, send a prepared time extension | Leave applets, storage and crypto to the main loop |
+
+## From boot to the first command
+
+Follow [device::run_with](../../crates/ffi/src/runtime/device.rs) from the
+platform's `ck_device_main`. The diagram follows a successful boot with the
+relevant features enabled. [Boot policy](../platform/device.md) covers first
+provisioning, failures and settings changes.
+
+```mermaid
+flowchart TD
+    A["Read boot flags, select mode and clock"] --> B["Mount storage and install Core"]
+    B --> C{"NFC policy changed?"}
+    C -->|Yes| D["Repeat mode selection"]
+    C -->|No| E["Finish board startup"]
+    D --> E
+    E -->|USB| F["Enumerate and service resets"]
+    F --> G["Switch clock and run self-checks"]
+    G --> H["Service resets and sample presence"]
+    H --> I["Poll HID, CCID, keyboard, WebUSB"]
+    I --> H
+    E -->|NFC| J["Bind RF frame, then enable IRQ"]
+    J --> K["Poll NFC session in a loop"]
+```
+
+Enumeration can require cleanup before USB is ready. Calling
+[USB service](../../crates/ffi/src/entry.rs) during that wait allows the host
+to configure endpoints without dispatching commands before the self-checks.
+A running dual-interface device changes transport through a board reset.
+
+## What a borrow protects
+
+| Resource | Who holds it | When it can be reused |
+| --- | --- | --- |
+| [Core](../../crates/ffi/src/entry/engine.rs) and platform | One foreground call through the installed Provider | After the callback returns. Session state can persist between calls. |
+| [USB controller and WebUSB state](../../crates/ffi/src/transport/usb.rs) | IRQ dispatch or masked `Bus` access | End the state borrow before a nested controller query, driver callback or Core entry. |
+| [CCID](../../crates/ffi/src/transport/ccid/mod.rs) and [WebUSB](../../crates/ffi/src/transport/webusb.rs) response bytes | The admitted owner, then the IN endpoint | After completion or hardware cancellation. CCID control replies use a separate array. |
+| [HID reports](../../crates/ffi/src/transport/hid/link.rs) | Foreground command or progress control path | Control and command reports are distinct. Keep each submitted report immutable until IN releases it. |
+| [NFC](../../crates/ffi/src/transport/nfc.rs) frame and APDU | Chip I/O lends the RF frame to the decoder. The foreground owns the APDU. | Return the frame before handling its event. Keep reply bytes available for retransmission. |
+
+The [USB mask](../../crates/ffi/src/transport/lock.rs) can nest. It excludes the
+producer during a compound update, but two nested callers cannot both borrow
+the same buffer mutably. `Bus`, HID `Turn` and `Foreground` constrain the
+lifetime of each borrow. Their unsafe entry points still rely on the platform
+to serialize execution and prevent synchronous reentry. Host tests provide
+the same serialization.
+
+A relaxed atomic load answers a single question such as "is a packet queued?"
+It grants no access to the bytes. Check the generation, copy the packet and
+arrival tick, wipe the mailbox and rearm OUT under the same mask. A packet
+arriving after an empty snapshot waits for the next poll.
+
+## CCID command and reset
+
+An **epoch** is a counter incremented when a class resets. It identifies the
+controller state that admitted a command. The CCID poll keeps the epoch it
+validated in `synchronize`. Substituting a newer one after a reset could make
+an old reply appear current.
+
+```mermaid
+sequenceDiagram
+    participant U as USB IRQ
+    participant M as CCID mailbox
+    participant F as Foreground
+    participant C as Core
+    U->>M: Queue OUT bytes and arrival tick
+    F->>M: Take packet with expected epoch g
+    M-->>F: Bytes and receive tick
+    F->>F: Assemble and admit request
+    F->>C: Execute outside USB mask
+    opt Endpoint resets during execution
+        U->>M: Stop old transfer and advance epoch
+    end
+    C-->>F: Return response
+    F->>F: Check epoch g before submitting
+    alt Epoch changed
+        F->>F: Drop result and defer reset cleanup
+    else Epoch still current
+        F->>M: Recheck g and submit under mask
+        opt IN accepted
+            M-->>U: Lend response bytes
+            U-->>M: Release IN after last packet
+            F->>M: Retire reply on later poll
+        end
+    end
+```
+
+The last epoch check and the hardware handoff share one critical section.
+A busy endpoint leaves the reply queued for retry. A final zero-length packet
+also holds the IN buffer. A timeout alone cannot release bytes. The driver
+must first stop the transfer. See [CCID admission](ccid.md) and
+[USB timeouts](../platform/device.md#usb-ownership-and-resets).
+
+A bus reset or configuration change also advances a **global generation**.
+`entry::usb::service` snapshots it, services WebUSB, HID and CCID in order,
+then calls `service_complete`. A second reset during cleanup invalidates that
+snapshot. Only successful acknowledgement of a new, configured generation
+rearms class OUT. An interface-only reset leaves unrelated transfers active.
+
+## Progress while Core is busy
+
+```mermaid
+sequenceDiagram
+    participant F as Foreground
+    participant C as Core
+    participant P as Progress
+    participant U as USB mailboxes
+    F->>C: Execute one command
+    loop While waiting for the user
+        C->>P: Service transports
+        alt HID owns Core
+            P->>U: Handle only CCID slot status
+            P->>U: Check CANCEL and KEEPALIVE
+        else CCID or WebUSB owns Core
+            P->>U: Handle competing HID headers
+            P->>U: Check APDU transport
+        end
+        P-->>C: Return without entering Core
+    end
+    C-->>F: Finish or cancel
+    F->>F: Resume normal cleanup and admission
+```
+
+[HID progress](../../crates/ffi/src/transport/hid/link.rs) has a `Turn<()>`
+without the command Provider. It cannot start a second applet operation.
+A queued CCID power request must survive the wait. During a WebUSB call,
+an IRQ can invalidate execution, but only the foreground can clear the
+borrowed input. Failed publication schedules cleanup. A superseding SETUP
+can abort a byte transfer without revoking an earlier selection.
+
+## NFC frame and waiting-time extension
+
+On a dual-interface product, NFC startup stops USB before reusing the CCID
+receiver for the RF frame and the shared response allocation for the APDU.
+The two buffers have different lifetimes. A contactless-only build provides
+separate backing for each.
+
+```mermaid
+sequenceDiagram
+    participant R as Reader
+    participant I as NFC I/O
+    participant S as Session
+    participant C as Core
+    R->>I: Complete RF frame
+    S->>I: Take frame under chip lock
+    S->>S: Decode outside the lock
+    S->>I: Return frame and check epoch
+    S->>I: Begin execution and arm WTX timer
+    S->>C: Dispatch APDU with chip lock released
+    opt Slow command
+        I->>R: Timer requests extra waiting time
+    end
+    C-->>S: Return reply once
+    S->>I: Stop timer and mark computed
+    opt WTX echo still pending
+        R-->>I: Echo waiting-time extension
+    end
+    alt Execution valid and RF turn available
+        S->>I: Submit next response block
+        I-->>R: Transmit
+    else Field loss or invalid generation
+        S->>S: Reset link and discard pending response
+    end
+```
+
+The timer and IRQ borrow only chip I/O. The foreground keeps the session
+and APDU while the chip lock is released. A pending echo delays transmission.
+Polling [complete_execution](../../crates/transport/src/nfc_io.rs) again
+must never repeat the applet operation. See [RF recovery](../platform/nfc.md).
+
+## Where to test changes
+
+Run `python3 tests/test_rust_transports.py` from the Core root. The
+[testing guide](../testing/README.md) covers the native suites and profiles.
+
+| Change | Regression to inspect |
+| --- | --- |
+| Boot, mode, settings | [Device fixtures](../../crates/ffi/src/runtime/device/tests.rs) exercise mode resampling, recovery and LED updates. |
+| Epoch or response lifetime | [CCID arrivals and slot status](../../crates/ffi/src/transport/ccid/io/tests.rs) inject a reset, a new packet and a failed submission. |
+| Controller reentry | [USB lifecycle](../../crates/ffi/src/transport/usb/tests.rs), [WebUSB timeout](../../crates/ffi/src/transport/usb/tests/web.rs) and [HID progress](../../crates/ffi/src/transport/hid/link/tests.rs) check nested operations. |
+| RF or timer callbacks | [NFC fixtures](../../crates/ffi/src/transport/nfc/tests.rs) cover frame loans, WTX, reset and presence during execution. |
+
+Host injection checks ordering. Measure interrupt latency and peak stack use
+on the target board when changing these paths.

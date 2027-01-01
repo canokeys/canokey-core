@@ -236,8 +236,7 @@ const INJECT: [u8; 12] = [
 fn receive() {
     // A full mailbox applies socket backpressure. Never overwrite an INIT
     // queued by execution-time resynchronization with a later UDP datagram.
-    // SAFETY: The single-threaded host uses its installed Provider without reentering Core.
-    if unsafe { rx_can_accept() == 0 } || host(|h| h.reboot || h.socket.is_none()) {
+    if rx_can_accept() == 0 || host(|h| h.reboot || h.socket.is_none()) {
         return;
     }
     let mut data = [0; 2048];

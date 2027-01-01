@@ -196,13 +196,13 @@ fn mailbox(cid: u32) {
     let before = hw(|h| h.rearms);
     assert!(enqueue(&report));
     assert_eq!(hw(|h| h.output.len()), 0);
-    assert_eq!(unsafe { rx_can_accept() }, 0);
+    assert_eq!(rx_can_accept(), 0);
     assert!(!enqueue(&report));
     assert_eq!(hw(|h| h.rearms), before);
     poll();
     drain();
     assert_eq!(hw(|h| (h.output.len(), h.output[0][4])), (1, wire::PING));
-    assert_ne!(unsafe { rx_can_accept() }, 0);
+    assert_ne!(rx_can_accept(), 0);
     assert!(hw(|h| h.rearms) > before);
     reset();
     for value in 0..50 {
@@ -213,7 +213,7 @@ fn mailbox(cid: u32) {
         poll();
         drain();
         assert_eq!(hw(|h| h.output[value as usize][7]), value);
-        assert_ne!(unsafe { rx_can_accept() }, 0);
+        assert_ne!(rx_can_accept(), 0);
     }
     for late in [false, true] {
         reset();

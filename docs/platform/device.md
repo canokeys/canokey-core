@@ -1,6 +1,9 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # Rust device orchestration and platform boundary
 
+See [the execution diagrams](../architecture/execution.md) for the order of
+boot, command dispatch, progress callbacks and reset cleanup.
+
 `crates/ffi/src/runtime/device.rs` owns product boot, mode selection, first-boot format permission,
 mount/install ordering, self-check sequencing, fault indication, main-loop
 transport dispatch and contactless field-loss reset. Boot probes storage before
@@ -21,7 +24,7 @@ and endpoint report leases. `crates/ffi/src/runtime/timer.rs` owns the single
 transport callback lease. CCID extension bytes and their repeated transmission live in the CCID
 IRQ state, not in the shared applet workspace. IRQ callbacks cannot borrow Core,
 LittleFS or crypto state. Main-loop handoff is masked through the hardware DCD
-lock; polling generation/reset flags uses volatile scalar reads. Reset invalidates
+lock. Generation and reset flags use relaxed atomic loads. Reset invalidates
 old report generations, and rearming input happens only after the main-loop copy.
 
 The board retains early recovery startup and hardware fault handling required

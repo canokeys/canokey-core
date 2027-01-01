@@ -19,6 +19,7 @@ use crate::sys::ck_nfc_io_write;
 use crate::transport::ccid::ck_ccid_response_buffer as response_buffer;
 #[cfg(all(not(test), feature = "usb-device"))]
 use crate::transport::usb::deinit;
+use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 // NFC-only devices have no CCID allocation to borrow. Requests and replies
 // use the same short APDU storage, owned solely by the foreground poller.
@@ -56,7 +57,9 @@ unsafe fn ck_core_reset<P: Provider>() {
     // SAFETY: The NFC main loop owns the APDU buffer and link; chip access is serialized by the NFC I/O lock.
     unsafe { tests::ck_core_reset() }
 }
-struct Hardware;
+use state::{ApduAccess, ChipAccess, Hardware, with_io, with_session};
+pub use state::{ck_nfc_configure, ck_nfc_silence};
+
 impl Chip for Hardware {
     fn wipe_discarded(&mut self, bytes: &mut [u8; wire::FIFO_BYTES]) {
         canokey_platform_api::MemoryBackend.wipe(bytes);
@@ -86,35 +89,15 @@ impl canokey_core::runtime::nfc_provision::Provision for Hardware {
         unsafe { ck_nfc_io_delay(milliseconds) }
     }
 }
-/// Boot-only, before GPIO NFC IRQ is enabled. EEPROM delays require SysTick.
-///
-/// # Safety
-/// Call during boot, before the GPIO NFC IRQ and transport polling can run. SysTick must be available for chip delays.
-#[inline(never)]
-pub unsafe fn ck_nfc_configure() -> i32 {
-    use canokey_core::runtime::nfc_provision;
-    if nfc_provision::configure_for::<FSC>(&mut Hardware) {
-        0
-    } else {
-        -1
-    }
-}
-#[repr(C)]
-struct NfcState {
-    // The boot latch is read by both contexts. Writes take place before
-    // IRQ enable or under the NFC I/O lock.
-    active: bool,
-    // Main-loop-only UP from NFC power-on, owned by the power cycle across
-    // link resets. CTAP and the contactless factory reset consume it.
-    #[cfg(feature = "nfc-presence")]
-    up_available: bool,
-    // The main loop, chip IRQ and WTX timer borrow Io under the I/O lock.
-    io: Io,
-    session: Session,
-}
+// The mode is latched before IRQ enable or under the chip lock. Atomic
+// access keeps observers independent of the Io and foreground borrows.
+// These flags do not publish data or replace the NFC I/O lock.
+static ACTIVE: AtomicBool = AtomicBool::new(false);
+// Only the serialized foreground consumes or rearms UP. The grant belongs
+// to the power cycle and survives link resets and nested Core callbacks.
+#[cfg(feature = "nfc-presence")]
+static UP_AVAILABLE: AtomicBool = AtomicBool::new(false);
 
-// The poller exclusively owns these fields. Core callbacks can still consume
-// up_available and inspect Io, so never borrow the enclosing NfcState.
 #[repr(C)]
 struct Session {
     pending: bool,
@@ -131,27 +114,6 @@ struct Session {
     access: ChipAccess,
 }
 
-// The mode query and IRQ can run before main-loop polling. Use a boot value
-// and borrow only the required field across each call.
-#[cfg(not(feature = "usb-device"))]
-static mut NFC_FRAME: [u8; FSC] = [0x00; FSC];
-static mut NFC: NfcState = NfcState {
-    active: false,
-    #[cfg(feature = "nfc-presence")]
-    up_available: false,
-    io: Io::new(0, None),
-    session: Session {
-        pending: false,
-        more: false,
-        generation: 0,
-        length: 0,
-        sent: 0,
-        budget: ResponseBudget::new(),
-        link: Link::new(),
-        request: Request::new(),
-        access: ChipAccess(core::marker::PhantomData),
-    },
-};
 struct Stager<P>(core::marker::PhantomData<P>);
 impl<P: Provider> ReceiveBackend for Stager<P> {
     fn prepare(&mut self, prefix: &[u8; apdu::EXTENDED_HEADER_BYTES]) -> Result<(), Rejection> {
@@ -312,38 +274,146 @@ unsafe fn dispatch<P: Provider>(session: &mut Session, buffer: &mut Apdu) -> Out
     // SAFETY: The serialized fixture owns the transport and fake controller.
     unsafe { tests::dispatch::<P>(&mut session.request, buffer) }
 }
-// Only the singleton Session owns this token. A second locked borrow
-// through the same token (including inside run) is rejected by Rust.
-struct ChipAccess(core::marker::PhantomData<*mut ()>);
+// The private constructors keep the foreground and locked bus capabilities
+// non-transferable. A callback receives only a short reborrow of each.
+mod state {
+    use super::*;
+    use core::marker::PhantomData;
 
-impl ChipAccess {
+    static mut IO: Io = Io::new(0, None);
+    static mut SESSION: Session = Session {
+        pending: false,
+        more: false,
+        generation: 0,
+        length: 0,
+        sent: 0,
+        budget: ResponseBudget::new(),
+        link: Link::new(),
+        request: Request::new(),
+        access: ChipAccess(PhantomData),
+    };
+
+    pub(super) struct Hardware(PhantomData<*mut ()>);
+
+    impl Hardware {
+        pub(super) fn now(&self) -> u32 {
+            // SAFETY: The chip callbacks are installed before boot or bus entry.
+            unsafe { ck_nfc_io_now() }
+        }
+
+        pub(super) fn schedule_wtx(&mut self, enabled: bool) {
+            // SAFETY: The IRQ and timer are excluded during a bus operation.
+            unsafe {
+                if enabled {
+                    ck_nfc_io_schedule(Some(timer), wire::WTX_INTERVAL_MS);
+                } else {
+                    ck_nfc_io_schedule(None, 0);
+                }
+            }
+        }
+    }
+
+    /// Boot-only, before GPIO NFC IRQ is enabled. EEPROM delays require SysTick.
+    ///
+    /// # Safety
+    /// Call during boot, before the GPIO NFC IRQ and transport polling can run. SysTick must be available for chip delays.
+    #[inline(never)]
+    pub unsafe fn ck_nfc_configure() -> i32 {
+        use canokey_core::runtime::nfc_provision;
+        if nfc_provision::configure_for::<FSC>(&mut Hardware(PhantomData)) {
+            0
+        } else {
+            -1
+        }
+    }
+    /// Boot-only stored NFC disable policy, before GPIO IRQ is enabled.
+    ///
+    /// # Safety
+    /// Call during boot, before the GPIO NFC IRQ and transport polling can run.
+    pub unsafe fn ck_nfc_silence() -> i32 {
+        if Hardware(PhantomData).write(wire::FM_REG_RESET_SILENCE, &[wire::FM_SILENCE]) {
+            0
+        } else {
+            -1
+        }
+    }
+
+    // Only the singleton Session owns this token. A second locked borrow
+    // through the same token (including inside run) is rejected by Rust.
+    pub(super) struct ChipAccess(PhantomData<*mut ()>);
+
+    impl ChipAccess {
+        #[inline]
+        pub(super) fn with<R>(&mut self, run: impl FnOnce(&mut Io, &mut Hardware) -> R) -> R {
+            // SAFETY: The foreground owns the sole token and cannot nest access.
+            // IRQ and timer entries use the same mask. Board callbacks do not
+            // reenter the driver, and the borrowed Io cannot escape in R.
+            unsafe { with_io(run) }
+        }
+    }
+
+    /// # Safety
+    /// The board callbacks must be installed. The caller must hold no Io borrow,
+    /// and neither the closure nor chip callbacks may reenter this critical section.
+    pub(super) unsafe fn with_io<T>(f: impl FnOnce(&mut Io, &mut Hardware) -> T) -> T {
+        // SAFETY: The board mask excludes the chip IRQ and WTX timer. The
+        // caller must not nest Io access, including through board callbacks.
+        let (mask, io) = unsafe { (ck_nfc_io_lock(), &mut *core::ptr::addr_of_mut!(IO)) };
+        let result = f(io, &mut Hardware(PhantomData));
+        // SAFETY: Restore the saved mask only after releasing the Io borrow.
+        unsafe { ck_nfc_io_unlock(mask) };
+        result
+    }
+
+    pub(super) struct ApduAccess(PhantomData<*mut ()>);
+
+    impl ApduAccess {
+        pub(super) fn frame(&mut self) -> &mut Apdu {
+            // SAFETY: NFC owns the complete allocation while this token is
+            // live. The exclusive reborrow prevents a concurrent wipe or loan.
+            unsafe { &mut *response_buffer().cast::<Apdu>() }
+        }
+
+        pub(super) fn clear(&mut self) {
+            #[cfg(feature = "usb-ccid")]
+            // SAFETY: No loan through this token is live. Also wipe the USB tail.
+            unsafe {
+                crate::transport::ccid::wipe_shared()
+            }
+            #[cfg(not(feature = "usb-ccid"))]
+            canokey_platform_api::MemoryBackend.wipe(self.frame());
+        }
+    }
+
+    /// # Safety
+    /// Only the serialized foreground may enter with the installed Provider
+    /// after USB and its endpoint loans have stopped. No nested session entry.
     #[inline]
-    fn with<R>(&mut self, run: impl FnOnce(&mut Io, &mut Hardware) -> R) -> R {
-        // SAFETY: The foreground owns the sole token and cannot nest access.
-        // IRQ and timer entries use the same mask. Board callbacks do not
-        // reenter the driver, and the borrowed Io cannot escape in R.
-        unsafe { with_io(run) }
+    pub(super) unsafe fn with_session<R>(
+        run: impl FnOnce(&mut Session, &mut ApduAccess) -> R,
+    ) -> R {
+        // SAFETY: No IRQ, WTX timer or Core callback accesses SESSION or the
+        // shared APDU. Neither reborrow can escape the callback.
+        let session = unsafe { &mut *core::ptr::addr_of_mut!(SESSION) };
+        run(session, &mut ApduAccess(PhantomData))
+    }
+
+    /// # Safety
+    /// Only the boot selector may relinquish the frame with both controllers stopped.
+    #[cfg(feature = "usb-device")]
+    pub(super) unsafe fn release_frame() {
+        // SAFETY: Boot owns both controllers. Drop the RF binding before
+        // allowing CCID to reuse the storage behind its frame.
+        unsafe {
+            IO = Io::new(0, None);
+            crate::transport::ccid::release_nfc_frame();
+        }
     }
 }
 
-/// # Safety
-/// The board callbacks must be installed. The caller must hold no Io borrow,
-/// and neither the closure nor chip callbacks may reenter this critical section.
-unsafe fn with_io<T>(f: impl FnOnce(&mut Io, &mut Hardware) -> T) -> T {
-    // SAFETY: The board mask excludes the chip IRQ and WTX timer. The
-    // caller must not nest Io access, including through board callbacks.
-    let (mask, io) = unsafe { (ck_nfc_io_lock(), &mut *core::ptr::addr_of_mut!(NFC.io)) };
-    let result = f(io, &mut Hardware);
-    // SAFETY: Restore the saved mask only after releasing the Io borrow.
-    unsafe { ck_nfc_io_unlock(mask) };
-    result
-}
-///
-/// # Safety
-/// Read the mode after the boot latch is set, or from the serialized code that sets it.
-pub unsafe fn is_nfc() -> u8 {
-    // SAFETY: The mode latch is set at boot before enabling controller IRQs.
-    unsafe { NFC.active as u8 }
+/// Read the boot latch without borrowing the chip or the foreground session.
+pub fn is_nfc() -> u8 {
+    u8::from(ACTIVE.load(Relaxed))
 }
 /// Transport progress for presence waits; the USB or device runtime polls it.
 ///
@@ -360,59 +430,55 @@ pub unsafe extern "C" fn ck_nfc_progress() -> u8 {
 /// Call only on the serialized main loop, with the NFC clock callback installed.
 #[cfg(feature = "nfc-presence")]
 pub unsafe fn take_up() -> bool {
-    // SAFETY: Only the main loop owns the flag. The tick is milliseconds since boot.
-    unsafe {
-        let available = NFC.up_available;
-        NFC.up_available = false;
-        available && ck_nfc_io_now() < NFC_UP_LIMIT_MS
+    // Only the serialized foreground consumes this grant. Clear it before
+    // the clock callback can run and do not require an atomic RMW on ARMv6-M.
+    if !UP_AVAILABLE.load(Relaxed) {
+        return false;
     }
+    UP_AVAILABLE.store(false, Relaxed);
+    // SAFETY: The foreground installed a millisecond clock at boot.
+    unsafe { ck_nfc_io_now() < NFC_UP_LIMIT_MS }
 }
 ///
 /// # Safety
 /// Call only for the board NFC IRQ with the NFC chip callbacks installed.
 pub unsafe fn nfc_handler() {
-    // SAFETY: The NFC chip callbacks are installed; shared chip state is accessed under the NFC I/O lock.
-    unsafe {
-        with_io(|io, chip| {
-            if NFC.active {
-                io.interrupt(ck_nfc_io_now(), chip);
-            } else {
-                let _ = chip.read(wire::FM_REG_MAIN_IRQ, &mut [0; wire::FM_IRQ_BYTES]);
-            }
-        });
-    }
+    let interrupt = |io: &mut Io, chip: &mut Hardware| {
+        if ACTIVE.load(Relaxed) {
+            io.interrupt(chip.now(), chip);
+        } else {
+            let _ = chip.read(wire::FM_REG_MAIN_IRQ, &mut [0; wire::FM_IRQ_BYTES]);
+        }
+    };
+    // SAFETY: The board dispatches the chip IRQ outside any existing Io loan.
+    unsafe { with_io(interrupt) };
 }
 unsafe extern "C" fn timer() {
-    // SAFETY: The NFC chip callbacks are installed; shared chip state is accessed under the NFC I/O lock.
-    unsafe {
-        with_io(|io, chip| {
-            if NFC.active {
-                io.wtx_timeout(chip);
-                if io.live() {
-                    ck_nfc_io_schedule(Some(timer), wire::WTX_INTERVAL_MS);
-                }
+    let timeout = |io: &mut Io, chip: &mut Hardware| {
+        if ACTIVE.load(Relaxed) {
+            io.wtx_timeout(chip);
+            if io.live() {
+                chip.schedule_wtx(true);
             }
-        });
-    }
+        }
+    };
+    // SAFETY: The timer uses the same chip lock as the IRQ and foreground.
+    unsafe { with_io(timeout) };
 }
 /// Boot-only mode latch, before any transport or applet is started.
 ///
 /// # Safety
 /// Call during boot, before the GPIO NFC IRQ and transport polling can run.
 pub unsafe fn ck_nfc_set_mode(active: u8) {
-    // SAFETY: The mode latch is set at boot before enabling controller IRQs.
-    unsafe {
-        #[cfg(feature = "usb-device")]
-        if active == 0 && NFC.active {
-            NFC.io = Io::new(0, None);
-            crate::transport::ccid::release_nfc_frame();
-        }
-        NFC.active = active != 0;
-        #[cfg(feature = "nfc-presence")]
-        {
-            NFC.up_available = NFC.active;
-        }
+    let enabled = active != 0;
+    #[cfg(feature = "usb-device")]
+    if !enabled && ACTIVE.load(Relaxed) {
+        // SAFETY: Both controllers are quiescent during boot mode selection.
+        unsafe { state::release_frame() };
     }
+    ACTIVE.store(enabled, Relaxed);
+    #[cfg(feature = "nfc-presence")]
+    UP_AVAILABLE.store(enabled, Relaxed);
 }
 /// Main-loop startup only. Stop USB, if present, before taking the APDU buffer.
 ///
@@ -420,44 +486,46 @@ pub unsafe fn ck_nfc_set_mode(active: u8) {
 /// Use the installed Provider on the serialized main loop during NFC startup.
 /// No CCID transaction or loan from a previous NFC session may be live.
 pub unsafe fn init<P: Provider>() {
-    // SAFETY: The NFC main loop owns the APDU buffer and link; chip access is serialized by the NFC I/O lock.
+    #[cfg(feature = "usb-device")]
+    // SAFETY: Stop USB and release its endpoint loans before taking the APDU.
     unsafe {
-        #[cfg(feature = "usb-device")]
-        deinit();
-        let mask = ck_nfc_io_lock();
-        ck_nfc_io_schedule(None, 0);
-        NFC.active = true;
-        let now = ck_nfc_io_now();
-        // Drop the previous binding before taking the sole static reference.
-        NFC.io = Io::new(now, None);
-        #[cfg(feature = "usb-device")]
-        let frame = crate::transport::ccid::bind_nfc_frame();
-        #[cfg(not(feature = "usb-device"))]
-        let frame = &mut *core::ptr::addr_of_mut!(NFC_FRAME);
-        NFC.io = Io::new(now, Some(frame));
-        NFC.session.generation = 0;
-        ck_nfc_io_unlock(mask);
-    }
-    // SAFETY: No other foreground owner or APDU loan exists during startup.
-    let session = unsafe { &mut *core::ptr::addr_of_mut!(NFC.session) };
-    session.reset_link::<P>();
-    // SAFETY: Reset has finished before the first locked chip poll.
-    unsafe { with_io(|io, chip| io.poll(ck_nfc_io_now(), false, chip)) };
+        deinit()
+    };
+    let start = |session: &mut Session, apdu: &mut ApduAccess| {
+        session.access.with(|io, chip| {
+            chip.schedule_wtx(false);
+            ACTIVE.store(true, Relaxed);
+            let now = chip.now();
+            // End any old binding before taking the sole frame reference.
+            *io = Io::new(now, None);
+            #[cfg(feature = "usb-device")]
+            // SAFETY: USB stopped and the old binding has been removed under the lock.
+            let frame = unsafe { crate::transport::ccid::bind_nfc_frame() };
+            #[cfg(not(feature = "usb-device"))]
+            let frame = {
+                static mut NFC_FRAME: [u8; FSC] = [0; FSC];
+                // SAFETY: Only this locked startup path binds the frame, after
+                // dropping the previous binding and excluding outstanding loans.
+                unsafe { &mut *core::ptr::addr_of_mut!(NFC_FRAME) }
+            };
+            *io = Io::new(now, Some(frame));
+            session.generation = 0;
+        });
+        session.reset_link::<P>(apdu);
+        session
+            .access
+            .with(|io, chip| io.poll(chip.now(), false, chip));
+    };
+    // SAFETY: NFC is the sole foreground owner and no earlier frame or APDU loan is live.
+    unsafe { with_session(start) };
 }
 // Only init and poll borrow the unique session. Both run on the serialized
 // foreground with the installed Provider, while USB and its endpoint loans
 // are inactive. No IRQ or Core callback can borrow this state or the APDU.
 impl Session {
-    fn reset_link<P: Provider>(&mut self) {
+    fn reset_link<P: Provider>(&mut self, apdu: &mut ApduAccess) {
         self.link.reset();
-        // SAFETY: On reset NFC owns the entire shared allocation, including
-        // any CCID/WebUSB tail. No APDU borrow survives a poll step.
-        unsafe {
-            #[cfg(feature = "usb-ccid")]
-            crate::transport::ccid::wipe_shared();
-            #[cfg(not(feature = "usb-ccid"))]
-            canokey_platform_api::MemoryBackend.wipe(&mut *response_buffer().cast::<Apdu>());
-        }
+        apdu.clear();
         self.pending = false;
         self.length = 0;
         self.sent = 0;
@@ -492,21 +560,18 @@ impl Session {
         });
     }
 
-    fn execute<P: Provider>(&mut self, continuation: Option<&[u8]>) {
-        let started = self.access.with(|io, _| {
+    fn execute<P: Provider>(&mut self, apdu: &mut ApduAccess, continuation: Option<&[u8]>) {
+        let started = self.access.with(|io, chip| {
             if io.generation() != self.generation || !io.begin_execution() {
                 return false;
             }
-            // SAFETY: Begin execution and arm the timer under one I/O lock.
-            unsafe { ck_nfc_io_schedule(Some(timer), wire::WTX_INTERVAL_MS) };
+            chip.schedule_wtx(true);
             true
         });
         if !started {
             return;
         }
-        // SAFETY: NFC exclusively owns the initialized short APDU allocation.
-        // IRQ, timer and Core progress only access the disjoint chip state.
-        let buffer = unsafe { &mut *response_buffer().cast::<Apdu>() };
+        let buffer = apdu.frame();
         use canokey_core::runtime::owners::OWNER_NFC;
         let n = if let Some(input) = continuation {
             let out = &mut buffer[..apdu::SHORT_REPLY_BYTES];
@@ -529,13 +594,10 @@ impl Session {
             self.budget.begin(outcome.info.as_ref(), outcome.fido);
             outcome.length
         };
-        self.access.with(|io, _| {
-            // SAFETY: Disarm the timer and publish completion under the same lock.
-            unsafe {
-                let now = ck_nfc_io_now();
-                ck_nfc_io_schedule(None, 0);
-                io.computed(now);
-            }
+        self.access.with(|io, chip| {
+            let now = chip.now();
+            chip.schedule_wtx(false);
+            io.computed(now);
         });
         let n = if n < 2 {
             // Transport failure synthesizes SW 0x6F00; no valid Core response exists.
@@ -556,17 +618,17 @@ impl Session {
         self.pending = true;
     }
 
-    fn next_response<P: Provider>(&mut self) {
+    fn next_response<P: Provider>(&mut self, apdu: &mut ApduAccess) {
         if self.sent == usize::from(self.length) && self.more {
             // The existing engine owns response sources and offsets.
             let command = self.budget.continuation();
-            self.execute::<P>(Some(&command));
+            self.execute::<P>(apdu, Some(&command));
             return;
         }
-        self.send_response(None);
+        self.send_response(apdu, None);
     }
 
-    fn send_response(&mut self, retry: Option<Response>) {
+    fn send_response(&mut self, apdu: &mut ApduAccess, retry: Option<Response>) {
         let send = |io: &mut Io, chip: &mut Hardware| {
             if io.generation() != self.generation {
                 return;
@@ -584,9 +646,7 @@ impl Session {
                 };
                 (response, self.sent)
             };
-            // SAFETY: The poller owns the retained reply. Io copies it before
-            // the borrow expires and cannot enter Core or borrow the APDU.
-            let buffer = unsafe { &*response_buffer().cast::<Apdu>() };
+            let buffer = apdu.frame();
             let inf = &buffer[offset..][..usize::from(response.length)];
             if !io.send_response(response, inf, chip) {
                 io.fault();
@@ -597,7 +657,10 @@ impl Session {
 
     // Keep frame loan and request staging locals off the applet execution path.
     #[inline(never)]
-    fn receive<P: Provider>(&mut self) -> Option<Result<Event, canokey_core::runtime::nfc::Error>> {
+    fn receive<P: Provider>(
+        &mut self,
+        apdu: &mut ApduAccess,
+    ) -> Option<Result<Event, canokey_core::runtime::nfc::Error>> {
         // Taking the frame removes the only backing reference from
         // Io before the IRQ mask is lifted. No Io borrow spans staging.
         let frame = self.access.with(|io, _| {
@@ -611,9 +674,7 @@ impl Session {
             if self.request.len() != offset {
                 return Err(canokey_core::runtime::nfc::Error::Sequence);
             }
-            // SAFETY: The NFC poller owns this allocation. Its short APDU
-            // buffer is separate from the IRQ frame loan, even on CCID boards.
-            let buffer = unsafe { &mut *response_buffer().cast::<Apdu>() };
+            let buffer = apdu.frame();
             if offset == 0 {
                 canokey_platform_api::MemoryBackend.wipe(buffer);
             }
@@ -626,18 +687,14 @@ impl Session {
             .then_some(event)
     }
 
-    fn poll<P: Provider>(&mut self) {
+    fn poll<P: Provider>(&mut self, apdu: &mut ApduAccess) {
         let dirty = self.link.dirty() || self.pending;
         let step = |io: &mut Io, chip: &mut Hardware| {
-            // SAFETY: The installed board clock can be sampled under the I/O lock.
-            let now = unsafe { ck_nfc_io_now() };
+            let now = chip.now();
             // Keep UP expired even after the millisecond clock wraps.
             #[cfg(feature = "nfc-presence")]
-            // SAFETY: No grant consumer can run until Core execution.
-            unsafe {
-                if NFC.up_available && now >= NFC_UP_LIMIT_MS {
-                    NFC.up_available = false;
-                }
+            if now >= NFC_UP_LIMIT_MS && UP_AVAILABLE.load(Relaxed) {
+                UP_AVAILABLE.store(false, Relaxed);
             }
             let idle = io.poll(now, dirty, chip);
             let generation = io.generation();
@@ -652,7 +709,7 @@ impl Session {
         let (generation, tx_done) = self.access.with(step);
         if generation != self.generation {
             self.generation = generation;
-            self.reset_link::<P>();
+            self.reset_link::<P>(apdu);
             return;
         }
         if tx_done && let Some(n) = self.link.sent() {
@@ -665,28 +722,28 @@ impl Session {
             match self.access.with(|io, _| io.complete_execution()) {
                 None => return,
                 Some(false) => {
-                    self.reset_link::<P>();
+                    self.reset_link::<P>(apdu);
                     return;
                 }
                 Some(true) => {
                     self.pending = false;
-                    self.next_response::<P>();
+                    self.next_response::<P>(apdu);
                     return;
                 }
             }
         }
-        let Some(event) = self.receive::<P>() else {
+        let Some(event) = self.receive::<P>(apdu) else {
             return;
         };
         match event {
-            Ok(Event::Execute(_)) => self.execute::<P>(None),
+            Ok(Event::Execute(_)) => self.execute::<P>(apdu, None),
             Ok(Event::Send(packet)) => self.send(&packet),
-            Ok(Event::RetryResponse(response)) => self.send_response(Some(response)),
-            Ok(Event::NextResponse) => self.next_response::<P>(),
+            Ok(Event::RetryResponse(response)) => self.send_response(apdu, Some(response)),
+            Ok(Event::NextResponse) => self.next_response::<P>(apdu),
             Ok(Event::Ignored) => self.access.with(|io, _| io.ignored(self.generation)),
             Ok(Event::Deselect) => {
                 self.send(&Packet::deselect());
-                self.reset_link::<P>();
+                self.reset_link::<P>(apdu);
             }
             Ok(Event::Waiting(_)) | Err(_) => self.fault(),
         }
@@ -697,23 +754,8 @@ impl Session {
 /// Run on the serialized main loop with its installed Provider while NFC owns
 /// the shared APDU buffer. Callbacks must not reenter polling.
 pub unsafe fn poll<P: Provider>() {
-    // SAFETY: The mode is latched before IRQ enable. No interrupt, timer or
-    // progress callback borrows the foreground session.
-    if unsafe { NFC.active } {
-        // SAFETY: The serialized poller is the sole session owner.
-        let session = unsafe { &mut *core::ptr::addr_of_mut!(NFC.session) };
-        session.poll::<P>();
-    }
-}
-
-/// Boot-only stored NFC disable policy, before GPIO IRQ is enabled.
-///
-/// # Safety
-/// Call during boot, before the GPIO NFC IRQ and transport polling can run.
-pub unsafe fn ck_nfc_silence() -> i32 {
-    if Hardware.write(wire::FM_REG_RESET_SILENCE, &[wire::FM_SILENCE]) {
-        0
-    } else {
-        -1
+    if ACTIVE.load(Relaxed) {
+        // SAFETY: NFC owns the shared APDU and the caller serializes session entry.
+        unsafe { with_session(Session::poll::<P>) };
     }
 }

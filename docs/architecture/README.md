@@ -1,5 +1,8 @@
 # Architecture
 
+Start with [firmware execution and buffer ownership](execution.md) for boot,
+USB reset, nested progress and NFC sequence diagrams.
+
 The root Cargo workspace contains eight product crates and the test card crate.
 
 | Component | Owns | Dependencies |

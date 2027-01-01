@@ -5,6 +5,7 @@ use crate::transport::hid::link::ck_hid_busy;
 use canokey_core::runtime::ccid::{Backend, Transport};
 use canokey_protocol::ccid::HEADER;
 use canokey_protocol::usb::DATA_PACKET_BYTES;
+use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 use crate::entry::{
     Provider,
@@ -27,13 +28,14 @@ static mut RECEIVER: Receiver = Receiver::Ccid(Transport::new());
 unsafe fn with_ccid<R>(run: impl FnOnce(&mut Transport) -> R) -> Option<R> {
     // SAFETY: Only the serialized foreground accesses the tag. Match the
     // raw place without borrowing the whole enum while NFC owns the frame.
-    unsafe {
+    let transport = unsafe {
         match *core::ptr::addr_of_mut!(RECEIVER) {
-            Receiver::Ccid(ref mut transport) => Some(run(transport)),
+            Receiver::Ccid(ref mut transport) => transport,
             #[cfg(all(feature = "nfc", feature = "usb-device"))]
-            Receiver::Nfc(_) => None,
+            Receiver::Nfc(_) => return None,
         }
-    }
+    };
+    Some(run(transport))
 }
 
 #[cfg(all(feature = "nfc", feature = "usb-device"))]
@@ -62,7 +64,9 @@ pub(super) unsafe fn release_nfc_frame() {
     }
 }
 
-static mut GENERATION: u32 = u32::MAX;
+// Only the foreground acknowledges a reset. The IRQ publishes a separate
+// generation in io. A snapshot never grants access to the receiver or TX.
+static SERVICED: AtomicU32 = AtomicU32::new(u32::MAX);
 // Endpoint-owned bytes are outside Transport. Polling/timeout may mutably
 // borrow Transport while the USB IRQ reads this buffer through its TX lease.
 const RESPONSE_BYTES: usize = HEADER + canokey_core::runtime::ccid::REPLY;
@@ -73,17 +77,9 @@ pub(crate) const SHARED_IO_BYTES: usize = canokey_core::runtime::webusb::COMMAND
 #[cfg(not(feature = "usb-webusb"))]
 pub(crate) const SHARED_IO_BYTES: usize = RESPONSE_BYTES;
 const _: () = assert!(SHARED_IO_BYTES >= RESPONSE_BYTES);
-#[repr(C)]
-struct SharedIo {
-    response: [u8; RESPONSE_BYTES],
-    envelope_tail: [u8; SHARED_IO_BYTES - RESPONSE_BYTES],
-}
-static mut RESPONSE: SharedIo = SharedIo {
-    response: [0; RESPONSE_BYTES],
-    envelope_tail: [0; SHARED_IO_BYTES - RESPONSE_BYTES],
-};
+static mut RESPONSE: [u8; SHARED_IO_BYTES] = [0; SHARED_IO_BYTES];
 // Passive status/parameter replies and refused commands remain live while
-// WebUSB owns SharedIo. Endpoint completion protects this small TX lease too.
+// WebUSB owns RESPONSE. Endpoint completion protects this small TX lease too.
 static mut CONTROL_RESPONSE: [u8; canokey_core::runtime::ccid::CONTROL_REPLY] =
     [0; canokey_core::runtime::ccid::CONTROL_REPLY];
 use self::io::{
@@ -173,15 +169,17 @@ fn hid_busy() -> bool {
 /// # Safety
 /// Call on the serialized main loop without holding a mutable borrow of the CCID engine.
 pub unsafe extern "C" fn ck_ccid_idle() -> u8 {
-    // SAFETY: The serialized CCID loop owns the engine and uses the installed Provider for applet calls.
+    if hid_busy() {
+        return 1;
+    }
+    if SERVICED.load(Relaxed) != ck_ccid_io_generation() || ck_ccid_io_pending() != 0 {
+        return 0;
+    }
+    // SAFETY: The serialized caller holds no receiver or Core borrow. Release
+    // the receiver before querying Core for retained command/response state.
     unsafe {
-        if hid_busy() {
-            return 1;
-        }
         u8::from(
-            GENERATION == ck_ccid_io_generation()
-                && ck_ccid_io_pending() == 0
-                && ck_ccid_io_idle() != 0
+            ck_ccid_io_idle() != 0
                 && with_ccid(|transport| transport.completed_transaction()).unwrap_or(false)
                 && engine::can_preempt(),
         )
@@ -189,7 +187,7 @@ pub unsafe extern "C" fn ck_ccid_idle() -> u8 {
 }
 // The USB receive window is dead before applet/crypto execution starts.
 #[inline(never)]
-unsafe fn receive_packet<P: Provider>(
+fn receive_packet<P: Provider>(
     transport: &mut Transport,
     platform: &mut Platform<'_, P>,
     pending: bool,
@@ -214,117 +212,141 @@ unsafe fn receive_packet<P: Provider>(
 }
 /// Only the serialized owner can release this buffer, after hardware TX ends.
 pub(super) unsafe fn wipe_shared() {
-    // SAFETY: SharedIo is contiguous byte storage with no live endpoint loan.
-    unsafe {
-        canokey_platform_api::MemoryBackend.wipe(core::slice::from_raw_parts_mut(
-            core::ptr::addr_of_mut!(RESPONSE).cast(),
-            SHARED_IO_BYTES,
-        ));
+    // SAFETY: The owner has released the entire initialized allocation.
+    let bytes = unsafe { &mut *core::ptr::addr_of_mut!(RESPONSE) };
+    canokey_platform_api::MemoryBackend.wipe(bytes);
+}
+
+// Caller has exclusive access to the active receiver. Idle is required even
+// for a ZLP and a passive completion never releases a WebUSB allocation.
+unsafe fn retire_if_idle(transport: &mut Transport) -> bool {
+    // SAFETY: The foreground owns this receiver and its completion checks.
+    if unsafe { ck_ccid_io_idle() } == 0 {
+        return false;
+    }
+    if transport.apdu_in_flight() {
+        // SAFETY: CCID owned the APDU reply and the endpoint has released it.
+        unsafe { wipe_shared() };
+    }
+    transport.completed();
+    true
+}
+
+/// # Safety
+/// Only pass the static output selected for this receiver. A successful
+/// submission lends it to IN until hardware completion or endpoint reset.
+#[inline(always)]
+unsafe fn submit_reply(generation: u32, transport: &mut Transport, output: &[u8]) {
+    let Some(reply) = transport.reply(output) else {
+        return;
+    };
+    let n = u16::try_from(reply.len()).unwrap();
+    let zlp = u8::from(reply.len().is_multiple_of(DATA_PACKET_BYTES));
+    // SAFETY: The owner leaves the accepted output unchanged while in flight.
+    if unsafe { ck_ccid_io_submit(generation, reply.as_ptr(), n, zlp) } == 1 {
+        transport.submitted();
     }
 }
 
-unsafe fn retire_reply(transport: &mut Transport) {
-    // A passive CCID poll can complete while WebUSB still owns SharedIo.
-    if transport.apdu_in_flight() {
-        // SAFETY: The caller observed the CCID endpoint idle.
-        unsafe { wipe_shared() }
+// Keep the generation validated at entry. Resampling after a successful
+// check could pair a pre-reset receiver with a new controller generation.
+unsafe fn synchronize<P: Provider>() -> Option<u32> {
+    let generation = ck_ccid_io_generation();
+    if SERVICED.load(Relaxed) == generation {
+        return Some(generation);
     }
-    transport.completed();
+    let reset = |transport: &mut Transport| {
+        // A CCID-only interface reset cannot revoke a live WebUSB transfer.
+        if transport.owns_reply_buffer() {
+            // SAFETY: The controller stopped the old IN lease before reset.
+            unsafe { wipe_shared() };
+        }
+        // SAFETY: Reset service runs on the installed foreground outside Core.
+        unsafe {
+            Foreground::<P>::enter(|turn| transport.reset(&mut Platform { generation, turn }))
+        };
+        SERVICED.store(generation, Relaxed);
+    };
+    // SAFETY: The serialized caller holds no receiver loan during reset.
+    unsafe { with_ccid(reset) };
+    None
 }
 
 /// Serialized reset service, including while USB is not yet configured.
 pub(crate) unsafe fn service_reset<P: Provider>() -> bool {
-    // SAFETY: The serialized CCID loop owns the engine and uses the installed Provider for applet calls.
-    unsafe {
-        let generation = ck_ccid_io_generation();
-        if GENERATION == generation {
+    // SAFETY: The installed foreground runs reset service outside Core.
+    unsafe { synchronize::<P>() }.is_none()
+}
+
+impl<P: Provider> Platform<'_, P> {
+    fn poll(&mut self, transport: &mut Transport) -> bool {
+        // Foreign HID RX/TX permits independent control replies and refused
+        // body drain. Snapshot the mailbox before observing endpoint idle.
+        let busy = hid_busy();
+        let pending = ck_ccid_io_pending() != 0;
+        // SAFETY: Only the serialized poller can retire this receiver's IN.
+        unsafe { retire_if_idle(transport) };
+        #[cfg(feature = "usb-device")]
+        if transport.reply_expired(io::now(), canokey_core::runtime::usb::REPLY_TIMEOUT_MS)
+            && crate::transport::usb::abort_ccid_reply(self.generation, transport.in_flight())
+        {
+            return true;
+        }
+        if transport.can_receive() && !receive_packet(transport, self, pending) {
             return false;
         }
-        // A CCID-only interface reset cannot revoke a live WebUSB transfer.
-        with_ccid(|transport| {
-            if transport.owns_reply_buffer() {
-                wipe_shared();
-            }
-            Foreground::<P>::enter(|turn| transport.reset(&mut Platform { generation, turn }));
-            GENERATION = generation;
-        });
-        true
+        // Use the arrival tick before applying main-loop time. A delayed poll
+        // must not expire a continuation that was delivered on time.
+        transport.timeout(io::now(), self);
+        if transport.can_receive()
+            || transport.in_flight()
+            || self.generation != ck_ccid_io_generation()
+        {
+            return false;
+        }
+        // SAFETY: Only Queued or an unsubmitted Reply remains. An admitted
+        // XfrBlock owns the short APDU window. Passive or refused requests
+        // use independent storage even when WebUSB owns the shared bytes.
+        let output: &mut [u8] = if transport.needs_apdu_buffer() {
+            // SAFETY: No endpoint or foreign transport holds this APDU lease.
+            let shared = unsafe { &mut *core::ptr::addr_of_mut!(RESPONSE) };
+            &mut shared[..RESPONSE_BYTES]
+        } else {
+            // SAFETY: No endpoint owns this receiver's control buffer.
+            unsafe { &mut *core::ptr::addr_of_mut!(CONTROL_RESPONSE) }
+        };
+        if transport.queued() {
+            transport.execute(busy, self, output);
+        }
+        if self.generation == ck_ccid_io_generation() {
+            // SAFETY: Both outputs are static. Submission rechecks the generation
+            // under the USB mask and blocks reuse until the endpoint releases IN.
+            unsafe { submit_reply(self.generation, transport, output) };
+        }
+        false
     }
 }
-///
+
 /// # Safety
 /// Use the installed Provider on the serialized main loop, outside any existing Core borrow.
 pub unsafe fn poll<P: Provider>() {
-    // SAFETY: The serialized CCID loop owns the engine and uses the installed Provider for applet calls.
-    unsafe {
-        #[cfg(feature = "nfc")]
-        if crate::transport::nfc::is_nfc() != 0 {
-            return;
-        }
-        if service_reset::<P>() {
-            return;
-        }
-        let generation = ck_ccid_io_generation();
-        let aborted = with_ccid(|transport| {
-            // Foreign HID RX/TX permits only independent
-            // control replies and refused-body drain, never shared APDU execution.
-            let busy = hid_busy();
-            let pending = ck_ccid_io_pending() != 0;
-            // Retire the previous reply before another request can use SharedIo.
-            if ck_ccid_io_idle() != 0 {
-                retire_reply(transport);
-            }
-            #[cfg(feature = "usb-device")]
-            if transport.reply_expired(io::now(), canokey_core::runtime::usb::REPLY_TIMEOUT_MS)
-                && crate::transport::usb::abort_ccid_reply(generation, transport.in_flight())
-            {
-                return true;
-            }
-            Foreground::<P>::enter(|turn| {
-                let mut platform = Platform { generation, turn };
-                if transport.can_receive() && !receive_packet(transport, &mut platform, pending) {
-                    return;
-                }
-
-                // Consume the mailbox's arrival tick before applying main-loop time:
-                // delayed polling must not expire a continuation that arrived on time.
-                transport.timeout(io::now(), &mut platform);
-                // Even an immutable slice into SharedIo would overlap a WebUSB
-                // completion IRQ while CCID is idle or has only a partial header.
-                if transport.can_receive() || generation != ck_ccid_io_generation() {
-                    return;
-                }
-                // Retain the array length in the raw slice pointer. Only a queued
-                // command owns the write lease; a submitted reply may still be on IN.
-                let output: *mut [u8] = if transport.needs_apdu_buffer() {
-                    core::ptr::addr_of_mut!(RESPONSE.response)
-                } else {
-                    core::ptr::addr_of_mut!(CONTROL_RESPONSE)
-                };
-                if transport.queued() {
-                    transport.execute(busy, &mut platform, &mut *output);
-                }
-                if generation != ck_ccid_io_generation() {
-                    return;
-                }
-                if let Some(reply) = transport.reply(&*output) {
-                    if ck_ccid_io_submit(
-                        generation,
-                        reply.as_ptr(),
-                        u16::try_from(reply.len()).unwrap(),
-                        u8::from(reply.len() % 64 == 0),
-                    ) == 1
-                    {
-                        transport.submitted();
-                    }
-                }
-            });
-            false
-        });
-        // Release the receiver before reset reacquires it.
-        if aborted == Some(true) {
-            service_reset::<P>();
-        }
+    #[cfg(feature = "nfc")]
+    if crate::transport::nfc::is_nfc() != 0 {
+        return;
+    }
+    // SAFETY: No receiver or Core operation is active during reset service.
+    let Some(generation) = (unsafe { synchronize::<P>() }) else {
+        return;
+    };
+    let step = |transport: &mut Transport| {
+        // SAFETY: Only this foreground turn can execute APDUs. Its progress
+        // callbacks service IRQ mailboxes, never this receiver.
+        unsafe { Foreground::<P>::enter(|turn| Platform { generation, turn }.poll(transport)) }
+    };
+    // SAFETY: The receiver loan must end before abort cleanup reacquires it.
+    if unsafe { with_ccid(step) } == Some(true) {
+        // SAFETY: Both the receiver loan and foreground turn have ended.
+        unsafe { service_reset::<P>() };
     }
 }
 
@@ -336,45 +358,48 @@ pub fn ck_ccid_response_buffer() -> *mut u8 {
 }
 
 /// Called only from HID execution, when no CCID borrow is outstanding.
-/// Never reset on generation change, consume APDUs/power commands, expire a
-/// session or touch the shared workspace. Slot replies use the independent control TX buffer.
-#[cfg(all(feature = "usb-device", feature = "usb-hid"))]
+/// No foreground turn is available here. Never dispatch APDUs, expire a
+/// session or acknowledge a reset from a progress callback.
+#[cfg(any(
+    all(feature = "usb-device", feature = "usb-hid"),
+    all(test, not(feature = "usb-device"))
+))]
 #[cfg_attr(test, allow(dead_code))]
 pub unsafe fn presence_progress() {
-    // SAFETY: HID owns Core. Only the idle CCID receiver and control TX lease are available.
-    unsafe {
-        let generation = ck_ccid_io_generation();
-        if GENERATION != generation || ck_ccid_io_idle() == 0 {
+    let generation = ck_ccid_io_generation();
+    if SERVICED.load(Relaxed) != generation {
+        return;
+    }
+    let progress = |transport: &mut Transport| {
+        // SAFETY: HID progress has exclusive access to the idle CCID receiver.
+        if !unsafe { retire_if_idle(transport) } {
             return;
         }
-        with_ccid(|transport| {
-            retire_reply(transport);
-            if transport.completed_transaction() {
-                let mut packet = [0; HEADER];
-                if !io::take_presence(generation, &mut packet) {
-                    return;
-                }
-                transport.queue_slot_status(
-                    &packet,
-                    io::now(),
-                    &mut *core::ptr::addr_of_mut!(CONTROL_RESPONSE),
-                );
+        if transport.completed_transaction() {
+            let mut packet = [0; HEADER];
+            // SAFETY: Only a complete slot-status request may leave the FIFO.
+            if !unsafe { io::take_presence(generation, &mut packet) } {
+                return;
             }
-            if transport.presence_reply() {
-                if let Some(reply) = transport.reply(&*core::ptr::addr_of!(CONTROL_RESPONSE)) {
-                    if ck_ccid_io_submit(
-                        generation,
-                        reply.as_ptr(),
-                        u16::try_from(reply.len()).unwrap(),
-                        0,
-                    ) == 1
-                    {
-                        transport.submitted();
-                    }
-                }
-            }
-        });
-    }
+            let now = io::now();
+            // SAFETY: IN is idle and status uses only the independent control buffer.
+            let control = unsafe { &mut *core::ptr::addr_of_mut!(CONTROL_RESPONSE) };
+            transport.queue_slot_status(&packet, now, control);
+        }
+        if transport.presence_reply() {
+            // SAFETY: A status reply is static, not yet submitted and remains
+            // untouched until the controller releases IN.
+            unsafe {
+                submit_reply(
+                    generation,
+                    transport,
+                    &*core::ptr::addr_of!(CONTROL_RESPONSE),
+                )
+            };
+        }
+    };
+    // SAFETY: HID execution cannot overlap the foreground CCID poller.
+    unsafe { with_ccid(progress) };
 }
 
 #[cfg(all(test, feature = "nfc", feature = "usb-device"))]

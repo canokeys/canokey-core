@@ -2,6 +2,7 @@
 //! Boot, mode and main-loop policy. Board callbacks perform hardware actions;
 //! none may borrow Core. Settings notifications touch disjoint device state.
 use canokey_core::runtime::config;
+use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 #[cfg(test)]
 pub(crate) mod tests;
 #[cfg(all(not(test), feature = "usb-device"))]
@@ -39,27 +40,29 @@ use hal::ck_board_stack_report;
 use hal::ck_board_usb_ready;
 use hal::ck_device_delay;
 use hal::ck_platform_led;
-static mut SETTINGS: u32 = config::DEFAULT_FLAGS;
+// Only the flags themselves are shared. No other memory is published by
+// this snapshot, and all hardware side effects still run on the device loop.
+static SETTINGS: AtomicU32 = AtomicU32::new(config::DEFAULT_FLAGS);
 ///
 /// # Safety
 /// Use the serialized device loop with the board LED callback installed.
 pub unsafe fn ck_device_led_idle() {
-    // SAFETY: The serialized device loop owns these board callbacks and settings.
-    unsafe {
-        #[cfg(feature = "nfc")]
-        if transport::nfc::is_nfc() != 0 {
-            return;
-        }
-        ck_platform_led(u8::from(SETTINGS & config::LED != 0));
+    #[cfg(feature = "nfc")]
+    if transport::nfc::is_nfc() != 0 {
+        return;
     }
+    let enabled = SETTINGS.load(Relaxed) & config::LED != 0;
+    // SAFETY: The device loop has a live board LED callback.
+    unsafe { ck_platform_led(u8::from(enabled)) };
 }
 ///
 /// # Safety
 /// Use the serialized device loop. Board settings callbacks must not enter Core.
 pub unsafe fn ck_device_settings(flags: u32) {
-    // SAFETY: The serialized device loop owns these board callbacks and settings.
+    SETTINGS.store(flags, Relaxed);
+    // SAFETY: The serialized settings notification updates only the USB
+    // landing page and idle LED. Neither callback may enter Core.
     unsafe {
-        SETTINGS = flags;
         #[cfg(feature = "usb-device")]
         transport::usb::ck_usb_set_landing(u8::from(flags & config::WEBUSB != 0));
         ck_device_led_idle();
@@ -69,17 +72,14 @@ pub unsafe fn ck_device_settings(flags: u32) {
 /// # Safety
 /// Use the installed Provider on the serialized device loop. Progress may run while Core is borrowed.
 pub unsafe fn progress<P: Provider>() -> u8 {
-    // SAFETY: The serialized device loop owns these board callbacks and settings.
+    // SAFETY: The board is initialized. Progress uses only the transport
+    // mailboxes and never borrows the executing Core.
     unsafe {
         ck_device_delay(1);
         #[cfg(feature = "usb-device")]
-        {
-            transport::usb::progress::<P>()
-        }
+        return transport::usb::progress::<P>();
         #[cfg(not(feature = "usb-device"))]
-        {
-            transport::nfc::ck_nfc_progress()
-        }
+        return transport::nfc::ck_nfc_progress();
     }
 }
 // Fatal/first-boot diagnostics deliberately use the raw LED, including NFC.
@@ -123,89 +123,95 @@ enum Stop {
 }
 #[cfg(all(feature = "nfc", feature = "usb-device"))]
 unsafe fn detect_nfc(mode_at_boot: bool) -> bool {
-    // SAFETY: The device main loop owns the board startup and executes with its callbacks installed.
-    unsafe {
-        if SETTINGS & config::NFC == 0 {
-            return false;
-        }
-        if mode_at_boot {
-            ck_board_mode_pin() != 0
-        } else {
-            canokey_transport::mode::detect_contactless(
-                || hal::ck_platform_now(),
-                || ck_board_mode_pin() != 0,
-            )
-        }
+    if SETTINGS.load(Relaxed) & config::NFC == 0 {
+        return false;
+    }
+    // SAFETY: The board has been prepared. On boards sharing the pin with
+    // USB, the caller samples only once, before enabling the pull-up.
+    let contactless = || unsafe { ck_board_mode_pin() != 0 };
+    if mode_at_boot {
+        contactless()
+    } else {
+        // SAFETY: The board clock is running throughout the observation window.
+        canokey_transport::mode::detect_contactless(
+            || unsafe { hal::ck_platform_now() },
+            contactless,
+        )
     }
 }
 /// Boot: select the transport, start storage and applets, then serve the
 /// selected transport until reset. Every early stop blinks the board LED.
 unsafe fn run_with<P: FirmwareProvider>(mode_at_boot: bool) -> Stop {
-    // SAFETY: The device main loop owns the board startup and executes with its callbacks installed.
-    unsafe {
-        ck_board_prepare();
-        let stored = engine::boot_flags::<P>();
-        // Sample the supply before Flash I/O. Recovery can re-enable NFC
-        // even when the old page is intact and requests USB only.
-        let nfc_mode = select_transport(stored.unwrap_or(config::DEFAULT_FLAGS), mode_at_boot);
-        #[cfg(feature = "storage")]
-        let stored = mount::<P>(stored);
-        let Ok(flags) = stored else {
-            return BOOT_FAILURE;
-        };
-        if engine::install::<P>() != 0 {
-            return BOOT_FAILURE;
-        }
-        // Installation publishes the final settings after any reset replay.
-        #[cfg(all(feature = "nfc", feature = "usb-device"))]
-        let nfc_mode = if (flags ^ SETTINGS) & config::NFC != 0 {
-            select_transport(SETTINGS, mode_at_boot)
-        } else {
-            nfc_mode
-        };
-        if let Err(stop) = start::<P>(flags) {
-            return stop;
-        }
-        #[cfg(feature = "nfc")]
-        if nfc_mode {
-            return serve_nfc::<P>(mode_at_boot);
-        }
-        #[cfg(not(feature = "nfc"))]
-        let _ = nfc_mode;
-        #[cfg(feature = "usb-device")]
-        return serve_usb::<P>(mode_at_boot);
-        // Contactless-only boards always select NFC above.
-        #[cfg(not(feature = "usb-device"))]
-        BOOT_FAILURE
+    // SAFETY: The caller owns startup and has installed the board callbacks.
+    unsafe { ck_board_prepare() };
+    let stored = engine::boot_flags::<P>();
+    // Sample the supply before Flash I/O. Recovery can re-enable NFC
+    // even when the old page is intact and requests USB only.
+    #[cfg(all(feature = "nfc", feature = "usb-device"))]
+    SETTINGS.store(stored.unwrap_or(config::DEFAULT_FLAGS), Relaxed);
+    // SAFETY: No transport has started or enabled interrupts.
+    let nfc_mode = unsafe { select_transport(mode_at_boot) };
+    #[cfg(feature = "storage")]
+    // SAFETY: Boot has exclusive access to storage before Core installation.
+    let stored = unsafe { mount::<P>(stored) };
+    let Ok(flags) = stored else {
+        return BOOT_FAILURE;
+    };
+    // SAFETY: This is the first Core entry with the installed Provider.
+    if unsafe { engine::install::<P>() } != 0 {
+        return BOOT_FAILURE;
     }
+    // Installation publishes the final settings after any reset replay.
+    #[cfg(all(feature = "nfc", feature = "usb-device"))]
+    let nfc_mode = if (flags ^ SETTINGS.load(Relaxed)) & config::NFC != 0 {
+        // SAFETY: Transport callbacks and IRQs are still inactive.
+        unsafe { select_transport(mode_at_boot) }
+    } else {
+        nfc_mode
+    };
+    // SAFETY: The board owns the NFC chip and no application work has started.
+    if let Err(stop) = unsafe { start::<P>(flags) } {
+        return stop;
+    }
+    #[cfg(feature = "nfc")]
+    if nfc_mode {
+        // SAFETY: Boot transfers exclusive foreground ownership to NFC.
+        return unsafe { serve_nfc::<P>(mode_at_boot) };
+    }
+    #[cfg(not(feature = "nfc"))]
+    let _ = nfc_mode;
+    #[cfg(feature = "usb-device")]
+    // SAFETY: Boot transfers exclusive foreground ownership to USB.
+    return unsafe { serve_usb::<P>(mode_at_boot) };
+    // Contactless-only boards always select NFC above.
+    #[cfg(not(feature = "usb-device"))]
+    BOOT_FAILURE
 }
 /// Latch the transport and its clock before storage starts.
-unsafe fn select_transport(flags: u32, mode_at_boot: bool) -> bool {
+unsafe fn select_transport(mode_at_boot: bool) -> bool {
+    #[cfg(all(feature = "nfc", feature = "usb-device"))]
+    // SAFETY: The pin is available before the USB pull-up is enabled.
+    let nfc_mode = unsafe { detect_nfc(mode_at_boot) };
     #[cfg(not(all(feature = "nfc", feature = "usb-device")))]
-    let _ = (flags, mode_at_boot);
-    // SAFETY: Boot runs before any IRQ or transport that reads these settings.
+    let nfc_mode = {
+        let _ = mode_at_boot;
+        cfg!(feature = "nfc")
+    };
+    #[cfg(feature = "usb-device")]
+    let clock = if nfc_mode {
+        CLOCK_CONTACTLESS
+    } else {
+        CLOCK_USB_STARTUP
+    };
+    #[cfg(not(feature = "usb-device"))]
+    let clock = CLOCK_CONTACTLESS;
+    // SAFETY: Both transports are stopped while boot latches the mode and clock.
     unsafe {
-        #[cfg(all(feature = "nfc", feature = "usb-device"))]
-        let nfc_mode = {
-            SETTINGS = flags;
-            detect_nfc(mode_at_boot)
-        };
-        #[cfg(all(feature = "nfc", not(feature = "usb-device")))]
-        let nfc_mode = true;
-        #[cfg(not(feature = "nfc"))]
-        let nfc_mode = false;
         #[cfg(feature = "nfc")]
-        transport::nfc::ck_nfc_set_mode(nfc_mode as u8);
-        #[cfg(feature = "usb-device")]
-        ck_board_clock(if nfc_mode {
-            CLOCK_CONTACTLESS
-        } else {
-            CLOCK_USB_STARTUP
-        });
-        #[cfg(not(feature = "usb-device"))]
-        ck_board_clock(CLOCK_CONTACTLESS);
-        nfc_mode
+        transport::nfc::ck_nfc_set_mode(u8::from(nfc_mode));
+        ck_board_clock(clock);
     }
+    nfc_mode
 }
 /// An interrupted page erase can look like a new device. Never format until
 /// the mounted volume excludes a reset, or the board proves it is unformatted.
@@ -215,42 +221,48 @@ unsafe fn mount<P: FirmwareProvider>(
 ) -> Result<u32, canokey_platform_api::StorageError> {
     use canokey_platform_api::StorageError;
     // SAFETY: Boot exclusively owns storage until installation completes.
-    unsafe {
-        match P::storage_mount() {
-            Ok(()) => {
-                if stored.is_ok_and(|flags| flags & config::INITIALIZED != 0) {
-                    return stored;
-                }
-                if engine::pending_reset::<P>()? {
-                    return Ok(config::DEFAULT_FLAGS | config::INITIALIZED);
-                }
+    match unsafe { P::storage_mount() } {
+        Ok(()) => {
+            if stored.is_ok_and(|flags| flags & config::INITIALIZED != 0) {
+                return stored;
             }
-            Err(StorageError::Missing) => (),
-            Err(e) => return Err(e),
+            if engine::pending_reset::<P>()? {
+                return Ok(config::DEFAULT_FLAGS | config::INITIALIZED);
+            }
         }
-        let flags = stored?;
-        if flags & config::INITIALIZED != 0 {
-            return Err(StorageError::Unavailable);
-        }
+        Err(StorageError::Missing) => (),
+        Err(e) => return Err(e),
+    }
+    let flags = stored?;
+    if flags & config::INITIALIZED != 0 {
+        return Err(StorageError::Unavailable);
+    }
+    // SAFETY: No reset or record handle is live and storage remains exclusive.
+    unsafe {
         P::storage_format()?;
         P::storage_mount()?;
-        Ok(flags)
     }
+    Ok(flags)
 }
 /// Prepare the NFC chip. A first boot records initialization.
 unsafe fn start<P: FirmwareProvider>(flags: u32) -> Result<(), Stop> {
     #[cfg(not(feature = "storage"))]
     let _ = flags;
     #[cfg(feature = "nfc")]
-    // SAFETY: Boot exclusively owns the NFC chip and settings.
-    unsafe {
-        hal::ck_board_nfc_prepare();
-        if !P::NFC_EEPROM_PROVISIONED_BY_BOOTLOADER && transport::nfc::ck_nfc_configure() != 0 {
+    {
+        // SAFETY: Boot owns the NFC chip and its interrupt is disabled.
+        unsafe { hal::ck_board_nfc_prepare() };
+        if !P::NFC_EEPROM_PROVISIONED_BY_BOOTLOADER
+            // SAFETY: The bus is prepared and no transport is polling the chip.
+            && unsafe { transport::nfc::ck_nfc_configure() } != 0
+        {
             return Err(BOOT_FAILURE);
         }
-        // Only a board with another interface may silence its NFC front end.
         #[cfg(feature = "usb-device")]
-        if SETTINGS & config::NFC == 0 && transport::nfc::ck_nfc_silence() != 0 {
+        if SETTINGS.load(Relaxed) & config::NFC == 0
+            // SAFETY: Only a dual-interface board can silence its idle NFC front end.
+            && unsafe { transport::nfc::ck_nfc_silence() } != 0
+        {
             return Err(BOOT_FAILURE);
         }
     }
@@ -270,56 +282,73 @@ unsafe fn start<P: FirmwareProvider>(flags: u32) -> Result<(), Stop> {
 unsafe fn serve_nfc<P: FirmwareProvider>(mode_at_boot: bool) -> Stop {
     #[cfg(not(feature = "usb-device"))]
     let _ = mode_at_boot;
-    // SAFETY: The main loop owns the NFC transport after boot.
+    // SAFETY: Initialize the selected transport before enabling its interrupt.
     unsafe {
         transport::nfc::init::<P>();
         ck_board_nfc_irq_enable();
         ck_board_stack_paint();
-        #[cfg_attr(test, allow(clippy::never_loop))]
-        loop {
-            transport::nfc::poll::<P>();
-            // A dual-interface board resets when its USB supply returns.
-            #[cfg(feature = "usb-device")]
-            if !mode_at_boot && ck_board_mode_pin() == 0 {
-                return Stop::Reset;
-            }
-            ck_board_stack_report();
-            #[cfg(test)]
-            return Stop::Iteration;
+    }
+    #[cfg_attr(test, allow(clippy::never_loop))]
+    loop {
+        // SAFETY: The serialized NFC foreground owns the installed Provider.
+        unsafe { transport::nfc::poll::<P>() };
+        // A dual-interface board resets when its USB supply returns.
+        #[cfg(feature = "usb-device")]
+        // SAFETY: Only boards with an independent mode pin resample it.
+        if !mode_at_boot && unsafe { ck_board_mode_pin() } == 0 {
+            return Stop::Reset;
         }
+        // SAFETY: Stack painting has completed and the poll has returned.
+        unsafe { ck_board_stack_report() };
+        #[cfg(test)]
+        return Stop::Iteration;
     }
 }
 #[cfg(feature = "usb-device")]
 unsafe fn serve_usb<P: FirmwareProvider>(mode_at_boot: bool) -> Stop {
     #[cfg(not(feature = "nfc"))]
     let _ = mode_at_boot;
-    // SAFETY: The main loop owns the USB transports after boot.
+    // SAFETY: Boot selected USB and no other transport owns the controller.
+    unsafe { transport::usb::init() };
+    // Enumeration and normal operation both handle a supply change before
+    // servicing resets. Only full service acknowledges and rearms OUT.
+    let service = || {
+        #[cfg(feature = "nfc")]
+        // SAFETY: Boards sharing the USB pin never sample it after startup.
+        if !mode_at_boot && unsafe { detect_nfc(false) } {
+            return Some(Stop::Reset);
+        }
+        // SAFETY: The foreground runs between Core calls with the installed Provider.
+        unsafe { service_usb::<P>() };
+        None
+    };
+    // SAFETY: USB initialization installed the readiness callback.
+    while unsafe { ck_board_usb_ready() } == 0 {
+        if let Some(stop) = service() {
+            return stop;
+        }
+    }
+    // SAFETY: The controller has completed startup on the enumeration clock.
+    unsafe { ck_board_clock(CLOCK_USB_OPERATING) };
+    for primitive in 0..CRYPTO_CHECK_COUNT {
+        // SAFETY: The index is within the board ABI and no applet is active.
+        if unsafe { ck_board_crypto_check(primitive) } != 0 {
+            return FAST_BLINK;
+        }
+    }
+    // SAFETY: Boot checks are complete and the foreground owns the board.
     unsafe {
-        transport::usb::init();
-        while ck_board_usb_ready() == 0 {
-            #[cfg(feature = "nfc")]
-            if !mode_at_boot && detect_nfc(false) {
-                return Stop::Reset;
-            }
-            service_usb::<P>();
-        }
-        ck_board_clock(CLOCK_USB_OPERATING);
-        for primitive in 0..CRYPTO_CHECK_COUNT {
-            if ck_board_crypto_check(primitive) != 0 {
-                return FAST_BLINK;
-            }
-        }
         ck_device_led_idle();
         ck_board_stack_paint();
-        #[cfg_attr(test, allow(clippy::never_loop))]
-        loop {
-            #[cfg(feature = "nfc")]
-            if !mode_at_boot && detect_nfc(false) {
-                return Stop::Reset;
-            }
-            // Resets and reconfiguration can recur after enumeration. Only
-            // the full service acknowledges the generation and rearms OUT.
-            service_usb::<P>();
+    }
+    #[cfg_attr(test, allow(clippy::never_loop))]
+    loop {
+        if let Some(stop) = service() {
+            return stop;
+        }
+        // SAFETY: Only the serialized USB foreground dispatches application
+        // work. Each poll releases Core before the next one starts.
+        unsafe {
             #[cfg(feature = "ctap")]
             P::sample_presence();
             #[cfg(feature = "usb-hid")]
@@ -330,9 +359,9 @@ unsafe fn serve_usb<P: FirmwareProvider>(mode_at_boot: bool) -> Stop {
             #[cfg(feature = "usb-webusb")]
             transport::webusb::poll::<P>();
             ck_board_stack_report();
-            #[cfg(test)]
-            return Stop::Iteration;
         }
+        #[cfg(test)]
+        return Stop::Iteration;
     }
 }
 

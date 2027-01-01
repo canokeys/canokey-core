@@ -252,7 +252,7 @@ pub(crate) mod transport {
         pub(crate) unsafe fn ck_nfc_progress() -> u8 {
             1
         }
-        pub(crate) unsafe fn is_nfc() -> u8 {
+        pub(crate) fn is_nfc() -> u8 {
             u8::from(board().active)
         }
         pub(crate) unsafe fn ck_nfc_set_mode(active: u8) {
@@ -579,6 +579,29 @@ fn nfc_only_stops_on_storage_or_configuration_failure() {
         assert_eq!(b.nfc_loop, 0);
         assert_eq!(b.marked, usize::from(scenario == MarkError));
     }
+}
+
+#[cfg(all(feature = "nfc", feature = "usb-device"))]
+#[test]
+fn settings_update_landing_but_defer_idle_led_while_contactless() {
+    let _guard = crate::TRANSPORT_TEST_LOCK.lock().unwrap();
+    *board() = Board {
+        active: true,
+        ..Board::default()
+    };
+    // SAFETY: The fixture owns both the device loop and its board callbacks.
+    unsafe { ck_device_settings(config::LED | config::WEBUSB) };
+    assert_eq!(board().landing, 1);
+    assert_eq!(board().led, 0);
+
+    board().active = false;
+    // SAFETY: The foreground still owns the board after leaving NFC mode.
+    unsafe { ck_device_led_idle() };
+    assert_eq!(board().led, 1);
+    // SAFETY: No other device operation is active.
+    unsafe { ck_device_settings(0) };
+    assert_eq!(board().landing, 0);
+    assert_eq!(board().led, 0);
 }
 
 #[cfg(all(feature = "nfc", feature = "usb-device"))]

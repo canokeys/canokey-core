@@ -1,5 +1,8 @@
 # Rust NFC and NDEF integration
 
+See the [NFC sequence diagram](../architecture/execution.md#nfc-frame-and-waiting-time-extension)
+for the handoff between frame decoding, Core execution and the WTX timer.
+
 Canary and Canary 2 select USB or NFC at startup. Canary 2 keeps that choice
 until reset. Canary monitors the mode pin and resets on a mode change.
 CanoKey Air always starts in NFC mode.

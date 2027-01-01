@@ -172,6 +172,8 @@ impl WebUsbState {
         self.transport.status() == STATUS_PROCESSING
     }
 
+    // Keep admission temporaries off the stack during the subsequent Core call.
+    #[inline(never)]
     fn command(&mut self) -> Option<(usize, bool)> {
         if !self.session {
             return None;
@@ -368,8 +370,7 @@ unsafe fn take_command(bus: &mut Bus) -> Option<(usize, bool)> {
 /// Use the installed Provider on the serialized main loop, outside any existing Core borrow.
 pub unsafe fn poll<P: Provider>() {
     #[cfg(feature = "nfc")]
-    // SAFETY: The boot mode is latched before transport polling.
-    if unsafe { crate::transport::nfc::is_nfc() } != 0 {
+    if crate::transport::nfc::is_nfc() != 0 {
         return;
     }
     // SAFETY: No Core or class borrow is live during lifecycle service.

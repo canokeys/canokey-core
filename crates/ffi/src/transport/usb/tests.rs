@@ -63,6 +63,18 @@ fn controller<T>(run: impl FnOnce(&mut Controller) -> T) -> T {
     }
     CONTROLLER.with_borrow_mut(run)
 }
+#[test]
+fn nested_mask_restores_the_outer_state() {
+    for prior in [0, 1] {
+        controller(|c| c.masked = prior);
+        usb_locked(|| {
+            usb_locked(|| controller(|c| assert_eq!(c.masked, 1)));
+            controller(|c| assert_eq!(c.masked, 1));
+        });
+        controller(|c| assert_eq!(c.masked, prior));
+    }
+}
+
 fn endpoint(ep: u8) -> usize {
     usize::from(ep & ENDPOINT_NUMBER_MASK)
 }

@@ -729,7 +729,7 @@ impl Bus {
         match ep {
             EP_CCID if packet.len() <= DATA_PACKET_BYTES => {
                 // SAFETY: The validated packet is live until the mailbox copy returns.
-                unsafe { ck_ccid_packet_out(packet.as_ptr(), u16::try_from(packet.len()).unwrap()) }
+                unsafe { ck_ccid_packet_out(packet) }
             }
             #[cfg(feature = "usb-hid")]
             EP_HID if packet.len() == DATA_PACKET_BYTES => {

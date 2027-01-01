@@ -148,6 +148,8 @@ struct Controller {
     reset_in_core: bool,
     reset_in_stage_write: bool,
     waiting_in_core: bool,
+    #[cfg(feature = "nfc-presence")]
+    take_up_in_core: bool,
     fido: bool,
     continuation: usize,
     response_total: usize,
@@ -174,6 +176,8 @@ impl Controller {
             reset_in_core: false,
             reset_in_stage_write: false,
             waiting_in_core: false,
+            #[cfg(feature = "nfc-presence")]
+            take_up_in_core: false,
             fido: false,
             continuation: 0,
             response_total: RESPONSE_PAYLOAD * 2,
@@ -357,6 +361,15 @@ pub(super) unsafe fn exchange(
         );
         // SAFETY: The transport fixture serializes this call and owns the fake controller state.
         assert_ne!(unsafe { ck_nfc_progress() }, 0);
+        #[cfg(feature = "nfc-presence")]
+        if controller(|c| core::mem::take(&mut c.take_up_in_core)) {
+            assert_eq!(is_nfc(), 1);
+            // SAFETY: This is the foreground Core callback, with a live fake clock.
+            unsafe {
+                assert!(take_up());
+                assert!(!take_up());
+            }
+        }
         if controller(|c| c.waiting_in_core) {
             controller(|c| c.now += u32::from(wire::WTX_INTERVAL_MS));
             let callback = controller(|c| c.timer.take().unwrap());
@@ -424,6 +437,60 @@ fn nfc_frame_survives_usb_cleanup_and_is_discarded_on_reinit() {
         ck_nfc_set_mode(0);
     }
 }
+#[test]
+fn inactive_irq_clears_flags_and_restores_the_saved_mask() {
+    let _guard = crate::TRANSPORT_TEST_LOCK.lock().unwrap();
+    controller(|c| {
+        *c = Controller::new();
+        c.masked = 1;
+        c.flags[0] = wire::FM_MAIN_ACTIVE;
+    });
+    // SAFETY: The fixture owns both controllers and simulates an already masked IRQ.
+    unsafe {
+        ck_nfc_set_mode(0);
+        nfc_handler();
+        timer();
+    }
+    assert_eq!(is_nfc(), 0);
+    controller(|c| {
+        assert_eq!(c.flags, [0; wire::FM_IRQ_BYTES]);
+        assert_eq!(c.masked, 1);
+        assert!(c.timer.is_none());
+        assert_eq!(c.sends, 0);
+    });
+}
+
+#[cfg(feature = "nfc-presence")]
+#[test]
+fn foreground_can_consume_presence_during_a_wtx_exchange() {
+    let _guard = crate::TRANSPORT_TEST_LOCK.lock().unwrap();
+    controller(|c| {
+        *c = Controller::new();
+        c.waiting_in_core = true;
+        c.take_up_in_core = true;
+    });
+    // SAFETY: The serialized fixture owns the controllers and the boot clock.
+    unsafe {
+        ck_nfc_set_mode(1);
+        init::<crate::callback_provider::CallbackProvider>();
+    }
+    frame(&COMMAND);
+    poll();
+    controller(|c| {
+        assert!(!c.take_up_in_core);
+        assert_eq!(c.calls, 1);
+        assert_eq!(c.masked, 0);
+        assert!(c.timer.is_none());
+    });
+    activate();
+    poll();
+    // SAFETY: The same foreground still owns the mode latch and clock.
+    unsafe {
+        assert!(!take_up());
+        ck_nfc_set_mode(0);
+    }
+}
+
 #[cfg(feature = "nfc-presence")]
 #[test]
 fn nfc_up_expires_and_is_rearmed_only_at_boot() {
@@ -464,8 +531,7 @@ fn nfc_link_chaining_wtx_reset_and_fido_aggregation() {
     controller(|c| *c = Controller::new());
     // SAFETY: The transport fixture serializes this call and owns the fake controller state.
     unsafe { init::<crate::callback_provider::CallbackProvider>() };
-    // SAFETY: The transport fixture serializes this call and owns the fake controller state.
-    assert_ne!(unsafe { is_nfc() }, 0);
+    assert_ne!(is_nfc(), 0);
     controller(|c| assert_eq!(c.resets, 1));
     frame(&COMMAND);
     poll();

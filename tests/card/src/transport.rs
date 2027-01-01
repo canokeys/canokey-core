@@ -53,7 +53,7 @@ impl Device for Clock {
         #[cfg(feature = "transport-nfc")]
         {
             // Observe the facade's actual RF mode, as the product Device does.
-            unsafe { canokey_ffi::entry::nfc::mode() != 0 }
+            canokey_ffi::entry::nfc::mode() != 0
         }
         #[cfg(not(feature = "transport-nfc"))]
         false

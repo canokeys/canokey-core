@@ -63,6 +63,7 @@ pub(super) fn operate(
         }
     }
     #[cfg(feature = "stack-report")]
+    // SAFETY: The serialized backend reports only byte-sized selectors.
     unsafe {
         ck_platform_stack_context(op as u8, algorithm)
     };
@@ -78,54 +79,42 @@ pub(super) fn operate(
     {
         return Err(CryptoError::Failure);
     }
-    // SAFETY: the native adapters check KeyMaterial's layout at compile time.
-    // The generic output reservation covers every result except EcSign, whose
-    // primitive checks the algorithm-specific capacity before writing.
-    let n = unsafe {
-        match op {
-            Generate => ck_key_ec_generate(algorithm, key, core::ptr::null_mut()),
-            GeneratePublic => ck_key_ec_generate(algorithm, key, out.as_mut_ptr()),
-            Validate => ck_key_ec_validate(algorithm, key),
-            Public => native.public_from_workspace(algorithm, &mut key.bytes, out),
-            EcSign => ck_key_ec_sign(
-                algorithm,
-                key,
-                input.as_ptr(),
-                input.len(),
-                out.as_mut_ptr(),
-                out.len(),
-            ),
-            #[cfg(feature = "ctap")]
-            EcSignSha384 if algorithm == alg::P384 => ck_key_es384_sign(
-                key,
-                input.as_ptr(),
-                input.len(),
-                out.as_mut_ptr(),
-                out.len(),
-            ),
-            Agree => ck_key_ec_agree(
-                algorithm,
-                key,
-                input.as_ptr(),
-                input.len(),
-                out.as_mut_ptr(),
-            ),
-            #[cfg(any(feature = "ctap", feature = "piv"))]
-            Sm2MessageDigest if algorithm == alg::SM2 => ck_sm2_message_digest(
-                key.bytes.as_mut_ptr(),
-                input.as_ptr(),
-                input.len(),
-                out.as_mut_ptr(),
-            ),
-            #[cfg(feature = "piv")]
-            Sm2Exchange if algorithm == alg::SM2 => ck_sm2_exchange(
-                key.bytes.as_mut_ptr(),
-                input.as_ptr(),
-                input.len(),
-                out.as_mut_ptr(),
-            ),
-            _ => return Err(CryptoError::Failure),
+    let (data, len) = (input.as_ptr(), input.len());
+    let (dst, capacity) = (out.as_mut_ptr(), out.len());
+    let n = match op {
+        Generate | GeneratePublic => {
+            let public = if matches!(op, GeneratePublic) {
+                dst
+            } else {
+                core::ptr::null_mut()
+            };
+            // SAFETY: The C adapter checks KeyMaterial layout at build time.
+            // Generation accepts null or the full public width reserved above.
+            unsafe { ck_key_ec_generate(algorithm, key, public) }
         }
+        // SAFETY: The serialized backend owns the whole key workspace.
+        Validate => unsafe { ck_key_ec_validate(algorithm, key) },
+        Public => native.public_from_workspace(algorithm, &mut key.bytes, out),
+        // SAFETY: Both signers check the supplied capacity before writing.
+        EcSign => unsafe { ck_key_ec_sign(algorithm, key, data, len, dst, capacity) },
+        #[cfg(feature = "ctap")]
+        // SAFETY: The same slice bounds apply after hashing the message.
+        EcSignSha384 if algorithm == alg::P384 => unsafe {
+            ck_key_es384_sign(key, data, len, dst, capacity)
+        },
+        // SAFETY: The input is length-delimited and the output covers the selected curve.
+        Agree => unsafe { ck_key_ec_agree(algorithm, key, data, len, dst) },
+        #[cfg(any(feature = "ctap", feature = "piv"))]
+        // SAFETY: SM2 uses the aligned key payload and a full-width output reservation.
+        Sm2MessageDigest if algorithm == alg::SM2 => unsafe {
+            ck_sm2_message_digest(key.bytes.as_mut_ptr(), data, len, dst)
+        },
+        #[cfg(feature = "piv")]
+        // SAFETY: The SM2 exchange receives the same disjoint, bounded buffers.
+        Sm2Exchange if algorithm == alg::SM2 => unsafe {
+            ck_sm2_exchange(key.bytes.as_mut_ptr(), data, len, dst)
+        },
+        _ => return Err(CryptoError::Failure),
     };
     // A negative status casts above the maximum length of a Rust slice.
     if n as usize > out.len() {
@@ -180,44 +169,45 @@ mod rsa {
         let width = usize::from(key.bits) / 8;
         let mut written = width;
         let output = out.as_mut_ptr();
-        // SAFETY: the caller validates the RSA selector and reserves a full
-        // modulus of output. Fixed-width inputs are checked before FFI.
-        let status = unsafe {
-            match op {
-                GeneratePublic => {
-                    super::super::rc_unit(rsa_generate_key(key, key.bits))?;
-                    rsa_get_public_key(key, output)
-                }
-                Generate => {
+        let status = match op {
+            Generate | GeneratePublic => {
+                // SAFETY: The caller checked the selector and supplied the full key workspace.
+                let status = unsafe { rsa_generate_key(key, key.bits) };
+                if matches!(op, Generate) {
                     written = 0;
-                    rsa_generate_key(key, key.bits)
-                }
-                Validate => {
-                    written = 0;
-                    rsa_check_crt_with_scratch(key, output, RSA_OUTPUT_BYTES)
-                }
-                Public => rsa_get_public_key(key, output),
-                RsaRaw if input.len() == width => rsa_private(key, input.as_ptr(), output),
-                RsaPkcs1Sign if input.len() <= width - PKCS1_OVERHEAD => {
-                    rsa_sign_pkcs_v15(key, input.as_ptr(), input.len(), output)
-                }
-                RsaPkcs1Decipher if input.len() == width => {
-                    let mut invalid = 0;
-                    written = 0;
-                    let status = rsa_decrypt_pkcs_v15(
-                        key,
-                        input.as_ptr(),
-                        &mut written,
-                        output,
-                        &mut invalid,
-                    );
-                    if invalid != 0 {
-                        return Err(CryptoError::InvalidPadding);
-                    }
                     status
+                } else {
+                    super::super::rc_unit(status)?;
+                    // SAFETY: The generated key and output cover one modulus.
+                    unsafe { rsa_get_public_key(key, output) }
                 }
-                _ => return Err(CryptoError::Failure),
             }
+            Validate => {
+                written = 0;
+                // SAFETY: The caller reserved RSA_OUTPUT_BYTES of disjoint scratch.
+                unsafe { rsa_check_crt_with_scratch(key, output, RSA_OUTPUT_BYTES) }
+            }
+            // SAFETY: The output holds the complete modulus, at every supported width.
+            Public => unsafe { rsa_get_public_key(key, output) },
+            // SAFETY: The input is exactly one modulus and output has at least that width.
+            RsaRaw if input.len() == width => unsafe { rsa_private(key, input.as_ptr(), output) },
+            RsaPkcs1Sign if input.len() <= width - PKCS1_OVERHEAD => {
+                // SAFETY: The padded input fits one modulus, as does the signature.
+                unsafe { rsa_sign_pkcs_v15(key, input.as_ptr(), input.len(), output) }
+            }
+            RsaPkcs1Decipher if input.len() == width => {
+                let mut invalid = 0;
+                written = 0;
+                // SAFETY: Both buffers cover one modulus. Status and length are distinct locals.
+                let status = unsafe {
+                    rsa_decrypt_pkcs_v15(key, input.as_ptr(), &mut written, output, &mut invalid)
+                };
+                if invalid != 0 {
+                    return Err(CryptoError::InvalidPadding);
+                }
+                status
+            }
+            _ => return Err(CryptoError::Failure),
         };
         super::super::rc_unit(status)?;
         if written > width {

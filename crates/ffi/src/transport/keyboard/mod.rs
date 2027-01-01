@@ -41,8 +41,7 @@ struct Native<'turn, P>(engine::Foreground<'turn, P>);
 impl<P: Provider> Io for Native<'_, P> {
     fn contactless(&mut self) -> bool {
         #[cfg(feature = "nfc")]
-        // SAFETY: The serialized keyboard loop owns the report and arbitrates with other transports before entering Core.
-        return unsafe { crate::transport::nfc::is_nfc() != 0 };
+        return crate::transport::nfc::is_nfc() != 0;
         #[cfg(not(feature = "nfc"))]
         false
     }
@@ -61,8 +60,7 @@ impl<P: Provider> Io for Native<'_, P> {
         false
     }
     fn epoch(&mut self) -> u32 {
-        // SAFETY: The serialized keyboard loop owns the report and arbitrates with other transports before entering Core.
-        unsafe { ck_keyboard_io_epoch() }
+        ck_keyboard_io_epoch()
     }
     fn configured(&mut self) -> bool {
         // SAFETY: The serialized keyboard loop owns the report and arbitrates with other transports before entering Core.
