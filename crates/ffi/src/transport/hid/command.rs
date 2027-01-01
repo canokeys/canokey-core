@@ -2,7 +2,7 @@
 //! Serialized main-loop boundary; USB interrupts never access HID or CORE.
 #[cfg(feature = "usb-hid")]
 use super::link::{ck_hid_execution_begin, ck_hid_execution_end};
-use crate::entry::{Provider, engine};
+use crate::entry::{Provider, engine::Foreground};
 #[cfg(feature = "usb-ccid")]
 use crate::transport::ccid::ck_ccid_idle;
 use crate::transport::pke_scratch::{self as pke, PkeLease};
@@ -16,7 +16,7 @@ crate::lazy_state!(
     Transport,
     Transport::new(),
     initialize_hid,
-    hid
+    with_hid
 );
 unsafe extern "C" {
     #[cfg(not(feature = "usb-ccid"))]
@@ -28,17 +28,32 @@ unsafe extern "C" {
 }
 // Only serialized poll/reset constructs this adapter. Its callbacks may service
 // disjoint IRQ mailboxes but must never recursively enter the shared Core.
-struct RequestScratch<P>(core::marker::PhantomData<P>);
+struct RequestScratch<'turn, P> {
+    turn: Foreground<'turn, P>,
+    lease: &'turn mut PkeLease,
+}
+
+impl<P: Provider> RequestScratch<'_, P> {
+    fn executing<R>(&mut self, cid: u32, run: impl FnOnce(&mut Foreground<'_, P>) -> R) -> R {
+        // SAFETY: The foreground owns the HID operation. Progress only
+        // services the link and cannot reenter this adapter.
+        unsafe { ck_hid_execution_begin(cid) };
+        let result = run(&mut self.turn);
+        // SAFETY: The operation returned and released its Core loan.
+        unsafe { ck_hid_execution_end() };
+        result
+    }
+}
 // The backend owns only PKE bookkeeping, never a slice into hardware memory.
 // Keep this byte out of LLVM's merged transport globals, whose padding otherwise
 // grows when the HID helper exports become internal Rust functions.
 #[cfg_attr(target_os = "none", unsafe(link_section = ".bss.ck_hid_pke_lease"))]
 static mut PKE_LEASE: PkeLease = PkeLease::new();
-impl<P: Provider> Scratch for RequestScratch<P> {
+impl<P: Provider> Scratch for RequestScratch<'_, P> {
     type Limits = canokey_core::config::CanoKeyLimits;
     fn webauthn_enabled(&mut self) -> bool {
-        // SAFETY: The serialized HID main loop owns Core during admission.
-        unsafe { engine::with_core::<P, _>(|core, p| core.router().webauthn_enabled(p.storage)) }
+        self.turn
+            .with_core(|core, p| core.router().webauthn_enabled(p.storage))
     }
     fn capacity(&self) -> usize {
         pke::capacity::<P>()
@@ -47,19 +62,13 @@ impl<P: Provider> Scratch for RequestScratch<P> {
         if preserve_context {
             return Ok(());
         }
-        // SAFETY: The serialized main loop owns Core, and this call uses the installed Provider.
-        unsafe {
-            if ck_ccid_idle() == 0 {
-                return Err(Error::Busy);
-            }
-            // Borrow execution without revoking the retained APDU context.
-            engine::with_core::<P, _>(|core, p| core.begin_ctap(p));
-            if use_pke {
-                // Transport admission has excluded retained native output.
-                if !(&mut *core::ptr::addr_of_mut!(PKE_LEASE)).acquire::<P>() {
-                    return Err(Error::Busy);
-                }
-            }
+        // SAFETY: Admission runs before borrowing Core or the CCID receiver.
+        if unsafe { ck_ccid_idle() } == 0 {
+            return Err(Error::Busy);
+        }
+        self.turn.with_core(|core, p| core.begin_ctap(p));
+        if use_pke && !self.lease.acquire::<P>() {
+            return Err(Error::Busy);
         }
         Ok(())
     }
@@ -78,48 +87,33 @@ impl<P: Provider> Scratch for RequestScratch<P> {
         }
     }
     fn begin_request(&mut self) {
-        // SAFETY: The serialized main loop owns Core, and this call uses the installed Provider.
-        unsafe { engine::with_core::<P, _>(|core, p| core.begin_hid_request(p)) };
+        self.turn.with_core(|core, p| core.begin_hid_request(p));
     }
     fn consume_request(&mut self, bytes: &[u8]) {
-        // SAFETY: The serialized main loop owns Core, and this call uses the installed Provider.
-        unsafe { engine::with_core::<P, _>(|core, _| core.consume_hid_request(bytes)) };
+        self.turn
+            .with_core(|core, _| core.consume_hid_request(bytes));
     }
     fn finish_request(&mut self, cid: u32) -> usize {
-        // SAFETY: The serialized main loop owns Core, and this call uses the installed Provider.
-        unsafe { ck_hid_execution_begin(cid) };
-        let length = P::with_usb_activity(|| {
-            // SAFETY: The serialized main loop owns Core, and this call uses the installed Provider.
-            unsafe { engine::with_core::<P, _>(|core, p| core.finish_hid_request(p)) }
-        });
-        // SAFETY: The serialized main loop owns Core, and this call uses the installed Provider.
-        unsafe { ck_hid_execution_end() };
-        length
+        self.executing(cid, |turn| {
+            P::with_usb_activity(|| turn.with_core(|core, p| core.finish_hid_request(p)))
+        })
     }
     #[inline(never)]
     fn wink(&mut self, cid: u32) {
-        // SAFETY: The serialized main loop owns Core, and this call uses the installed Provider.
-        unsafe { ck_hid_execution_begin(cid) };
-        P::with_platform(|p| p.device.wink());
-        // SAFETY: The serialized main loop owns Core, and this call uses the installed Provider.
-        unsafe { ck_hid_execution_end() };
+        self.executing(cid, |_| P::with_platform(|p| p.device.wink()));
     }
     fn read_response(&mut self, offset: usize, out: &mut [u8]) -> Result<(), Error> {
         P::with_usb_activity(|| {
-            // SAFETY: The serialized main loop owns Core, and this call uses the installed Provider.
-            unsafe { engine::with_core::<P, _>(|core, p| core.read_ctap(offset, out, p)) }
+            self.turn
+                .with_core(|core, p| core.read_ctap(offset, out, p))
                 .map_err(|_| Error::Other)
         })
     }
     fn close_response(&mut self) {
-        // SAFETY: The serialized main loop owns Core, and this call uses the installed Provider.
-        unsafe { engine::with_core::<P, _>(|core, p| core.close_ctap(p)) };
+        self.turn.with_core(|core, p| core.close_ctap(p));
     }
     fn close(&mut self) {
-        // SAFETY: The serialized main loop owns Core, and this call uses the installed Provider.
-        unsafe {
-            (&mut *core::ptr::addr_of_mut!(PKE_LEASE)).close::<P>();
-        }
+        self.lease.close::<P>();
     }
 }
 #[inline(never)]
@@ -130,11 +124,17 @@ impl<P: Provider> Scratch for RequestScratch<P> {
 pub unsafe fn reset<P: Provider>() {
     // SAFETY: The serialized main loop owns Core, and this call uses the installed Provider.
     unsafe {
-        hid().reset(&mut RequestScratch::<P>(core::marker::PhantomData));
-        #[cfg(feature = "usb-device")]
-        engine::with_core::<P, _>(|core, p| core.reset_hid(p));
-        #[cfg(not(feature = "usb-device"))]
-        engine::reset::<P>();
+        Foreground::<P>::enter(|turn| {
+            let mut scratch = RequestScratch {
+                turn,
+                lease: &mut *core::ptr::addr_of_mut!(PKE_LEASE),
+            };
+            with_hid(|hid| hid.reset(&mut scratch));
+            #[cfg(feature = "usb-device")]
+            scratch.turn.with_core(|core, p| core.reset_hid(p));
+            #[cfg(not(feature = "usb-device"))]
+            scratch.turn.with_core(|core, p| core.reset(p));
+        })
     }
 }
 /// input is null or one full report; output is a distinct writable report.
@@ -153,17 +153,38 @@ pub unsafe fn poll<P: Provider>(
 ) -> u8 {
     // SAFETY: The serialized main loop owns Core, and this call uses the installed Provider.
     unsafe {
-        let hid = hid();
-        let out = &mut *output;
-        let mut scratch = RequestScratch::<P>(core::marker::PhantomData);
-        hid.completed(&mut scratch);
-        let produced = if let Some(input) = input.as_ref() {
-            hid.receive(input, received, out, &mut scratch)
-        } else {
-            false
-        };
-        let produced =
-            produced || hid.timeout(now, out, &mut scratch) || hid.transmit(out, &mut scratch);
-        u8::from(produced) | (u8::from(hid.active()) << 1)
+        Foreground::<P>::enter(|turn| {
+            with_hid(|hid| {
+                poll_report(
+                    hid,
+                    &mut RequestScratch {
+                        turn,
+                        lease: &mut *core::ptr::addr_of_mut!(PKE_LEASE),
+                    },
+                    input.as_ref(),
+                    received,
+                    now,
+                    &mut *output,
+                )
+            })
+        })
     }
+}
+
+fn poll_report<P: Provider>(
+    hid: &mut Transport,
+    scratch: &mut RequestScratch<'_, P>,
+    input: Option<&[u8; 64]>,
+    received: u32,
+    now: u32,
+    out: &mut [u8; 64],
+) -> u8 {
+    hid.completed(scratch);
+    let produced = if let Some(input) = input {
+        hid.receive(input, received, out, scratch)
+    } else {
+        false
+    };
+    let produced = produced || hid.timeout(now, out, scratch) || hid.transmit(out, scratch);
+    u8::from(produced) | (u8::from(hid.active()) << 1)
 }

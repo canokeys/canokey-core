@@ -22,10 +22,6 @@ struct Fake {
 impl Fake {
     fn complete(&mut self) {
         assert!(self.busy);
-        // REPORT must stay unchanged for the entire controller-owned lease.
-        // SAFETY: The transport fixture serializes this call and owns the fake controller state.
-        let report = unsafe { &*core::ptr::addr_of!(REPORT) };
-        assert_eq!(report, &self.snapshot);
         self.busy = false;
     }
 }
@@ -99,10 +95,8 @@ impl Io for Fake {
     }
 }
 
-// One serialized scenario owns the production singleton, matching firmware.
 #[test]
 fn keyboard_controller_leases_retries_preemption_and_reset() {
-    let _guard = crate::TRANSPORT_TEST_LOCK.lock().unwrap();
     let mut io = Fake {
         epoch: 1,
         busy: false,
@@ -120,77 +114,79 @@ fn keyboard_controller_leases_retries_preemption_and_reset() {
         submissions: 0,
         snapshot: [0; KEYBOARD_PACKET_BYTES],
     };
-    // SAFETY: The transport fixture serializes this call and owns the fake controller state.
-    unsafe {
-        KEYBOARD = Keyboard::new();
-        REPORT = [0; KEYBOARD_PACKET_BYTES];
-        EPOCH = 0;
-        PENDING = false;
-        RESET_OUTPUT = false;
-        poll(&mut io);
-        assert_eq!((io.samples, io.consumed, io.cancelled), (0, 0, 0));
-        io.hid_busy = false;
-        io.fail = true;
-        poll(&mut io);
-        assert_eq!((io.consumed, io.submissions, io.cancelled), (1, 0, 1));
-        io.web_busy = true;
-        let before = io.samples;
-        poll(&mut io);
-        assert_eq!((io.consumed, io.submissions, io.samples), (1, 0, before));
-        io.web_busy = false;
-        poll(&mut io);
-        assert_eq!((io.consumed, io.submissions), (1, 1));
-        assert_eq!(io.snapshot, [0x40, 0, 0x1d, 0, 0, 0, 0, 0]);
-        let before = io.samples;
-        poll(&mut io);
-        assert_eq!((io.samples, io.consumed), (before + 1, 1));
-        io.complete();
-        io.web_busy = true;
-        let before = io.samples;
-        io.fail = true;
-        poll(&mut io);
-        assert_eq!((io.consumed, io.submissions, io.samples), (1, 1, before));
-        poll(&mut io);
-        assert_eq!((io.consumed, io.submissions, io.samples), (1, 2, before));
-        assert_eq!(io.snapshot, [0; 8]);
-        io.web_busy = false;
-        poll(&mut io);
-        assert_eq!(io.consumed, 1);
-        io.complete();
-        poll(&mut io);
-        assert_eq!((io.consumed, io.submissions), (2, 3));
-        io.complete();
-        poll(&mut io);
-        io.complete();
-        io.reset_on_send = true;
-        poll(&mut io);
-        assert_eq!((io.consumed, io.submissions), (3, 4));
-        poll(&mut io);
-        assert_eq!((io.submissions, io.cancelled), (4, 2));
-        io.available = 4;
-        io.fail = true;
-        poll(&mut io);
-        assert_eq!((io.consumed, io.submissions), (4, 4));
-        poll(&mut io);
-        assert_eq!((io.consumed, io.submissions), (4, 5));
-        assert_eq!(io.snapshot, [0, 0, 0, 0, 0, 0, 0, 1]);
-        io.complete();
-        io.web_busy = true;
-        poll(&mut io);
-        assert_eq!(io.submissions, 6);
-        assert_eq!(io.snapshot, [0; 8]);
-        io.complete();
-        io.web_busy = false;
-        io.epoch += 1;
-        poll(&mut io);
-        assert_eq!((io.submissions, io.cancelled), (6, 3));
-        io.contactless = true;
-        let before = io.samples;
-        poll(&mut io);
-        assert_eq!(io.samples, before);
-        io.contactless = false;
-        io.configured = false;
-        poll(&mut io);
-        assert_eq!(io.samples, before);
-    }
+    let mut session = Session::new();
+    let mut report = [0; KEYBOARD_PACKET_BYTES];
+    let mut poll = |io: &mut Fake| {
+        // SAFETY: Fake copies synchronously. The test checks the original
+        // report against that snapshot until simulated IN completion.
+        unsafe { session.poll(io, &mut report) }
+        if io.busy {
+            assert_eq!(report, io.snapshot);
+        }
+    };
+    poll(&mut io);
+    assert_eq!((io.samples, io.consumed, io.cancelled), (0, 0, 0));
+    io.hid_busy = false;
+    io.fail = true;
+    poll(&mut io);
+    assert_eq!((io.consumed, io.submissions, io.cancelled), (1, 0, 1));
+    io.web_busy = true;
+    let before = io.samples;
+    poll(&mut io);
+    assert_eq!((io.consumed, io.submissions, io.samples), (1, 0, before));
+    io.web_busy = false;
+    poll(&mut io);
+    assert_eq!((io.consumed, io.submissions), (1, 1));
+    assert_eq!(io.snapshot, [0x40, 0, 0x1d, 0, 0, 0, 0, 0]);
+    let before = io.samples;
+    poll(&mut io);
+    assert_eq!((io.samples, io.consumed), (before + 1, 1));
+    io.complete();
+    io.web_busy = true;
+    let before = io.samples;
+    io.fail = true;
+    poll(&mut io);
+    assert_eq!((io.consumed, io.submissions, io.samples), (1, 1, before));
+    poll(&mut io);
+    assert_eq!((io.consumed, io.submissions, io.samples), (1, 2, before));
+    assert_eq!(io.snapshot, [0; 8]);
+    io.web_busy = false;
+    poll(&mut io);
+    assert_eq!(io.consumed, 1);
+    io.complete();
+    poll(&mut io);
+    assert_eq!((io.consumed, io.submissions), (2, 3));
+    io.complete();
+    poll(&mut io);
+    io.complete();
+    io.reset_on_send = true;
+    poll(&mut io);
+    assert_eq!((io.consumed, io.submissions), (3, 4));
+    poll(&mut io);
+    assert_eq!((io.submissions, io.cancelled), (4, 2));
+    io.available = 4;
+    io.fail = true;
+    poll(&mut io);
+    assert_eq!((io.consumed, io.submissions), (4, 4));
+    poll(&mut io);
+    assert_eq!((io.consumed, io.submissions), (4, 5));
+    assert_eq!(io.snapshot, [0, 0, 0, 0, 0, 0, 0, 1]);
+    io.complete();
+    io.web_busy = true;
+    poll(&mut io);
+    assert_eq!(io.submissions, 6);
+    assert_eq!(io.snapshot, [0; 8]);
+    io.complete();
+    io.web_busy = false;
+    io.epoch += 1;
+    poll(&mut io);
+    assert_eq!((io.submissions, io.cancelled), (6, 3));
+    io.contactless = true;
+    let before = io.samples;
+    poll(&mut io);
+    assert_eq!(io.samples, before);
+    io.contactless = false;
+    io.configured = false;
+    poll(&mut io);
+    assert_eq!(io.samples, before);
 }

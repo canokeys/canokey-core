@@ -326,14 +326,7 @@ pub unsafe fn poll<P: Provider>() {
                     .copy_from_slice(&canokey_protocol::response::StatusWord::WRONG_LENGTH.bytes());
                 2
             } else {
-                P::with_usb_activity(|| {
-                    let error = begin_frame::<P>(length)
-                        .and_then(|()| feed_frame::<P>(&buffer[..length]))
-                        .err();
-                    // The input borrow ends before the in-place response begins.
-                    finish_frame::<P>(error, &mut buffer[..RESPONSE_LIMIT])
-                })
-                .unwrap_or_else(|| {
+                P::with_usb_activity(|| exchange::<P>(buffer, length)).unwrap_or_else(|| {
                     // Preserve a pollable APDU failure on a response-source error.
                     buffer[..2].copy_from_slice(&[0x6f, 0]);
                     2
@@ -365,60 +358,35 @@ unsafe fn ck_core_reset<P: Provider>() {
     // SAFETY: The serialized main loop owns the WebUSB session; each mailbox access keeps its USB mask.
     unsafe { crate::transport::usb::tests::ck_core_reset() }
 }
+// Only poll calls this while it owns the shared allocation. Keep each
+// platform loan local to its stage, including the abort path.
 #[cfg(not(test))]
-unsafe fn begin_frame<P: Provider>(
-    length: usize,
-) -> Result<(), canokey_protocol::response::StatusWord> {
-    // SAFETY: The serialized main loop owns the WebUSB session; each mailbox access keeps its USB mask.
+unsafe fn exchange<P: Provider>(buffer: &mut [u8], length: usize) -> Option<usize> {
+    // SAFETY: Poll owns the foreground turn with no outstanding Core borrow.
     unsafe {
-        crate::entry::engine::with_core::<P, _>(|core, p| core.begin_frame(OWNER_WEBUSB, length, p))
-    }
-}
-#[cfg(not(test))]
-unsafe fn feed_frame<P: Provider>(
-    bytes: &[u8],
-) -> Result<(), canokey_protocol::response::StatusWord> {
-    // SAFETY: The serialized main loop owns the WebUSB session; each mailbox access keeps its USB mask.
-    unsafe { crate::entry::engine::with_core::<P, _>(|core, p| core.feed_frame(bytes, p)) }
-}
-#[cfg(not(test))]
-unsafe fn finish_frame<P: Provider>(
-    error: Option<canokey_protocol::response::StatusWord>,
-    out: &mut [u8],
-) -> Option<usize> {
-    // SAFETY: The serialized main loop owns the WebUSB session; each mailbox access keeps its USB mask.
-    unsafe {
-        crate::entry::engine::with_core::<P, _>(|core, p| {
-            let reply = if let Some(sw) = error {
-                core.abort_request(OWNER_WEBUSB, p);
-                canokey_core::runtime::engine::Reply::Status(sw)
-            } else {
-                core.end_frame(p)
-            };
-            core.transmit(reply, out, p).ok()
+        crate::entry::engine::Foreground::<P>::enter(|mut turn| {
+            let error = turn
+                .with_core(|core, p| core.begin_frame(OWNER_WEBUSB, length, p))
+                .and_then(|()| turn.with_core(|core, p| core.feed_frame(&buffer[..length], p)))
+                .err();
+            // The input borrow ends before the in-place response begins.
+            turn.with_core(|core, p| {
+                let reply = if let Some(sw) = error {
+                    core.abort_request(OWNER_WEBUSB, p);
+                    canokey_core::runtime::engine::Reply::Status(sw)
+                } else {
+                    core.end_frame(p)
+                };
+                core.transmit(reply, &mut buffer[..RESPONSE_LIMIT], p).ok()
+            })
         })
     }
 }
 #[cfg(test)]
-unsafe fn begin_frame<P: Provider>(
-    length: usize,
-) -> Result<(), canokey_protocol::response::StatusWord> {
-    crate::transport::usb::tests::web_begin(length);
-    Ok(())
-}
-#[cfg(test)]
-unsafe fn feed_frame<P: Provider>(
-    bytes: &[u8],
-) -> Result<(), canokey_protocol::response::StatusWord> {
-    crate::transport::usb::tests::web_feed(bytes);
-    Ok(())
-}
-#[cfg(test)]
-unsafe fn finish_frame<P: Provider>(
-    error: Option<canokey_protocol::response::StatusWord>,
-    out: &mut [u8],
-) -> Option<usize> {
-    assert!(error.is_none());
-    // SAFETY: The serialized main loop owns the WebUSB session; each mailbox access keeps its USB mask.
-    unsafe { crate::transport::usb::tests::web_finish(OWNER_WEBUSB, out) }
+unsafe fn exchange<P: Provider>(buffer: &mut [u8], length: usize) -> Option<usize> {
+    use crate::transport::usb::tests::{web_begin, web_feed, web_finish};
+    web_begin(length);
+    web_feed(&buffer[..length]);
+    // SAFETY: The fixture owns the controller and exclusive response buffer.
+    unsafe { web_finish(OWNER_WEBUSB, &mut buffer[..RESPONSE_LIMIT]) }
 }

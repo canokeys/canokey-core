@@ -768,9 +768,6 @@ pub unsafe fn progress<P: crate::entry::Provider>() -> u8 {
         #[cfg(feature = "usb-hid")]
         {
             if ck_hid_executing() != 0 {
-                #[cfg(not(test))]
-                presence_progress::<P>();
-                #[cfg(test)]
                 presence_progress();
                 return ck_hid_progress();
             }

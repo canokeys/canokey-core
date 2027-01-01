@@ -2,6 +2,7 @@
 //! Actual USB/mailbox/handoff code with asynchronous hardware FIFOs.
 use super::*;
 use crate::transport::ccid::io::*;
+use core::cell::RefCell;
 
 const ADDRESS: u8 = 17;
 const EXTENSION_INTERVAL: u16 = 500;
@@ -36,29 +37,31 @@ struct Controller {
     #[cfg(feature = "usb-hid")]
     foreign_progress: usize,
 }
-static mut CONTROLLER: Controller = Controller {
-    masked: 0,
-    now: 0,
-    address: 0,
-    ready: false,
-    opened: [false; 8],
-    data_opens: 0,
-    halted: [false; 8],
-    stall_writes: [0; 8],
-    pending: [false; 4],
-    packets: [[0; 64]; 4],
-    lengths: [0; 4],
-    submissions: [0; 4],
-    receives: [0; 4],
-    timer: None,
-    interval: 0,
-    fail: false,
-    #[cfg(feature = "usb-hid")]
-    foreign_progress: 0,
-};
-fn controller() -> &'static mut Controller {
-    // SAFETY: The transport fixture serializes this call and owns the fake controller state.
-    unsafe { &mut *core::ptr::addr_of_mut!(CONTROLLER) }
+fn controller<T>(run: impl FnOnce(&mut Controller) -> T) -> T {
+    const INITIAL: Controller = Controller {
+        masked: 0,
+        now: 0,
+        address: 0,
+        ready: false,
+        opened: [false; 8],
+        data_opens: 0,
+        halted: [false; 8],
+        stall_writes: [0; 8],
+        pending: [false; 4],
+        packets: [[0; 64]; 4],
+        lengths: [0; 4],
+        submissions: [0; 4],
+        receives: [0; 4],
+        timer: None,
+        interval: 0,
+        fail: false,
+        #[cfg(feature = "usb-hid")]
+        foreign_progress: 0,
+    };
+    std::thread_local! {
+        static CONTROLLER: RefCell<Controller> = const { RefCell::new(INITIAL) };
+    }
+    CONTROLLER.with_borrow_mut(run)
 }
 fn endpoint(ep: u8) -> usize {
     usize::from(ep & ENDPOINT_NUMBER_MASK)
@@ -67,97 +70,106 @@ fn direction(ep: u8) -> usize {
     endpoint(ep) * 2 + usize::from(ep >> 7)
 }
 pub(crate) unsafe fn ck_usb_dcd_lock() -> u32 {
-    let c = controller();
-    let prior = c.masked;
-    c.masked = 1;
-    prior
+    controller(|c| core::mem::replace(&mut c.masked, 1))
 }
 pub(crate) unsafe fn ck_usb_dcd_unlock(prior: u32) {
-    controller().masked = prior;
+    controller(|c| c.masked = prior);
 }
 pub(crate) unsafe fn ck_platform_now() -> u32 {
-    controller().now
+    controller(|c| c.now)
 }
 pub(crate) unsafe fn ck_timer_set_timeout(next: Option<unsafe extern "C" fn()>, ms: u16) {
-    let c = controller();
-    c.timer = next;
-    c.interval = ms;
+    controller(|c| {
+        c.timer = next;
+        c.interval = ms;
+    })
 }
 pub(crate) unsafe fn ck_usb_dcd_start() {
-    assert_ne!(controller().masked, 0);
+    controller(|c| assert_ne!(c.masked, 0));
 }
 pub(crate) unsafe fn ck_usb_dcd_enable_irq() {
-    assert_ne!(controller().masked, 0);
+    controller(|c| assert_ne!(c.masked, 0));
 }
 pub(crate) unsafe fn ck_usb_dcd_stop() {
-    assert_ne!(controller().masked, 0);
+    controller(|c| assert_ne!(c.masked, 0));
 }
 pub(crate) unsafe fn ck_usb_dcd_open(ep: u8) {
-    let c = controller();
-    assert_ne!(c.masked, 0);
-    if ep & ENDPOINT_NUMBER_MASK != 0 {
-        c.data_opens += 1;
-    }
-    c.opened[direction(ep)] = true;
-    c.halted[direction(ep)] = false;
+    controller(|c| {
+        assert_ne!(c.masked, 0);
+        if ep & ENDPOINT_NUMBER_MASK != 0 {
+            c.data_opens += 1;
+        }
+        c.opened[direction(ep)] = true;
+        c.halted[direction(ep)] = false;
+    })
 }
 pub(crate) unsafe fn ck_usb_dcd_close(ep: u8) {
-    let c = controller();
-    assert_ne!(c.masked, 0);
-    c.opened[direction(ep)] = false;
-    if ep & 0x80 != 0 {
-        c.pending[endpoint(ep)] = false;
-    }
+    controller(|c| {
+        assert_ne!(c.masked, 0);
+        c.opened[direction(ep)] = false;
+        if ep & 0x80 != 0 {
+            c.pending[endpoint(ep)] = false;
+        }
+    })
 }
 pub(crate) unsafe fn ck_usb_dcd_stall(ep: u8, halt: u8) {
-    let c = controller();
-    assert_ne!(c.masked, 0);
-    c.halted[direction(ep)] = halt != 0;
-    c.stall_writes[direction(ep)] += 1;
+    controller(|c| {
+        assert_ne!(c.masked, 0);
+        c.halted[direction(ep)] = halt != 0;
+        c.stall_writes[direction(ep)] += 1;
+    })
 }
 pub(crate) unsafe fn ck_usb_dcd_address(address: u8) {
-    assert_ne!(controller().masked, 0);
-    controller().address = address;
+    controller(|c| {
+        assert_ne!(c.masked, 0);
+        c.address = address;
+    });
 }
 pub(crate) unsafe fn ck_usb_dcd_ready(ready: u8) {
-    assert_ne!(controller().masked, 0);
-    controller().ready = ready != 0;
+    controller(|c| {
+        assert_ne!(c.masked, 0);
+        c.ready = ready != 0;
+    });
 }
 pub(crate) unsafe fn ck_usb_dcd_receive(ep: u8) {
-    let c = controller();
-    assert_ne!(c.masked, 0);
-    assert!(c.opened[direction(ep)]);
-    c.receives[endpoint(ep)] += 1;
+    controller(|c| {
+        assert_ne!(c.masked, 0);
+        assert!(c.opened[direction(ep)]);
+        c.receives[endpoint(ep)] += 1;
+    })
 }
 pub(crate) unsafe fn ck_usb_dcd_write(ep: u8, bytes: *const u8, length: u16) -> u8 {
-    let c = controller();
-    let n = usize::from(length);
-    let ix = endpoint(ep);
-    assert_ne!(c.masked, 0);
-    assert!(c.opened[direction(ep)] && ep & 0x80 != 0 && !c.pending[ix]);
-    assert!(
-        n <= if ix == 0 {
-            EP0_PACKET_BYTES
-        } else {
-            DATA_PACKET_BYTES
+    controller(|c| {
+        let n = usize::from(length);
+        let ix = endpoint(ep);
+        assert_ne!(c.masked, 0);
+        assert!(c.opened[direction(ep)] && ep & 0x80 != 0 && !c.pending[ix]);
+        assert!(
+            n <= if ix == 0 {
+                EP0_PACKET_BYTES
+            } else {
+                DATA_PACKET_BYTES
+            }
+        );
+        if c.fail {
+            c.fail = false;
+            return 0;
         }
-    );
-    if c.fail {
-        c.fail = false;
-        return 0;
-    }
-    if n != 0 {
-        // SAFETY: The fixture caller supplies a live buffer for the ABI byte count.
-        c.packets[ix][..n].copy_from_slice(unsafe { core::slice::from_raw_parts(bytes, n) });
-    }
-    c.lengths[ix] = n;
-    c.pending[ix] = true;
-    c.submissions[ix] += 1;
-    1
+        if n != 0 {
+            // SAFETY: The fixture caller supplies a live buffer for the ABI byte count.
+            c.packets[ix][..n].copy_from_slice(unsafe { core::slice::from_raw_parts(bytes, n) });
+        }
+        c.lengths[ix] = n;
+        c.pending[ix] = true;
+        c.submissions[ix] += 1;
+        1
+    })
 }
 fn complete(ep: u8) {
-    assert!(controller().pending[endpoint(ep)]);
-    controller().pending[endpoint(ep)] = false;
+    controller(|c| {
+        assert!(c.pending[endpoint(ep)]);
+        c.pending[endpoint(ep)] = false;
+    });
     // SAFETY: The transport fixture serializes this call and owns the fake controller state.
     unsafe { ck_usb_in(ep) };
 }
@@ -170,19 +182,20 @@ fn setup(kind: u8, request: u8, value: u16, index: u16, length: u16) {
     unsafe { ck_usb_setup(bytes.as_ptr(), u16::try_from(bytes.len()).unwrap()) };
 }
 fn status() {
-    assert!(controller().pending[0]);
-    assert_eq!(controller().lengths[0], 0);
+    controller(|c| {
+        assert!(c.pending[0]);
+        assert_eq!(c.lengths[0], 0);
+    });
     complete(CONTROL_IN_EP);
 }
 fn read_control(output: &mut [u8]) -> usize {
     let mut n = 0;
-    while controller().pending[0] {
-        {
-            let c = controller();
+    while controller(|c| c.pending[0]) {
+        controller(|c| {
             let end = n + c.lengths[0];
             output[n..end].copy_from_slice(&c.packets[0][..c.lengths[0]]);
             n = end;
-        }
+        });
         complete(CONTROL_IN_EP);
     }
     // SAFETY: The transport fixture serializes this call and owns the fake controller state.
@@ -190,30 +203,31 @@ fn read_control(output: &mut [u8]) -> usize {
     n
 }
 fn bus_reset() {
-    {
-        let c = controller();
+    controller(|c| {
         c.pending.fill(false);
         c.opened.fill(false);
         c.halted.fill(false);
         c.opened[0] = true;
         c.opened[1] = true;
         c.address = 0;
-    }
+    });
     // SAFETY: The transport fixture serializes this call and owns the fake controller state.
     unsafe { ck_usb_bus_reset() };
 }
 fn configure() {
     // SAFETY: The transport fixture serializes this call and owns the fake controller state.
     unsafe { init() };
-    assert_ne!(controller().masked, 0);
-    assert_eq!(controller().address, 0);
-    assert!(!controller().ready);
+    controller(|c| {
+        assert_ne!(c.masked, 0);
+        assert_eq!(c.address, 0);
+        assert!(!c.ready);
+    });
     setup(0, SET_ADDRESS, u16::from(ADDRESS), 0, 0);
-    assert_eq!(controller().address, ADDRESS);
+    controller(|c| assert_eq!(c.address, ADDRESS));
     status();
-    assert_eq!(controller().address, ADDRESS);
+    controller(|c| assert_eq!(c.address, ADDRESS));
     setup(0, SET_CONFIGURATION, 1, 0, 0);
-    assert!(!controller().ready);
+    controller(|c| assert!(!c.ready));
     // SAFETY: The transport fixture serializes this call and owns the fake controller state.
     assert_ne!(unsafe { ck_usb_configured() }, 0);
     status();
@@ -223,7 +237,7 @@ fn configure() {
         crate::transport::webusb::service_reset::<crate::callback_provider::CallbackProvider>();
     }
     assert!(service_complete(service_generation()));
-    assert!(controller().ready);
+    controller(|c| assert!(c.ready));
 }
 #[cfg(feature = "usb-hid")]
 pub(crate) unsafe fn ck_hid_executing() -> u8 {
@@ -235,7 +249,7 @@ pub(crate) unsafe fn ck_hid_progress() -> u8 {
 }
 #[cfg(feature = "usb-hid")]
 pub(crate) unsafe fn ck_hid_foreign_progress() {
-    controller().foreign_progress += 1;
+    controller(|c| c.foreign_progress += 1);
 }
 #[cfg(feature = "usb-hid")]
 pub(crate) unsafe fn presence_progress() {
@@ -253,7 +267,7 @@ pub(crate) use web::{can_preempt, ck_ccid_idle, ck_core_reset, web_begin, web_fe
 fn usb_controller_control_endpoints_mailboxes_and_reset() {
     let _guard = crate::TRANSPORT_TEST_LOCK.lock().unwrap();
 
-    controller().masked = 1;
+    controller(|c| c.masked = 1);
     configure();
     let mut bytes = [0; 256];
     let packet = [0xa5; 64]; // Retained interrupt OUT data, including its entire tail.
@@ -297,28 +311,28 @@ fn usb_controller_control_endpoints_mailboxes_and_reset() {
         );
     }
     setup(0x80, GET_DESCRIPTOR, CONFIGURATION_DESCRIPTOR, 0, 255);
-    assert_eq!(controller().lengths[0], 16);
+    controller(|c| assert_eq!(c.lengths[0], 16));
     setup(0x80, GET_CONFIGURATION, 0, 0, 1);
     assert_eq!(read_control(&mut bytes), 1);
     assert_eq!(bytes[0], 1);
     setup(0x80, GET_DESCRIPTOR, CONFIGURATION_DESCRIPTOR, 0, 255);
-    let sent = controller().submissions[0];
+    let sent = controller(|c| c.submissions[0]);
     // SAFETY: The fixture holds the USB mask and the status OUT contains no bytes.
     unsafe {
         ck_usb_out(0, core::ptr::null(), 0);
-        assert!(!controller().pending[0]);
+        controller(|c| assert!(!c.pending[0]));
         ck_usb_in(CONTROL_IN_EP);
     }
-    assert_eq!(controller().submissions[0], sent);
+    controller(|c| assert_eq!(c.submissions[0], sent));
     // Invalid endpoint index high byte must stall both EP0 directions.
     setup(0x82, GET_STATUS, 0, 0x0183, 2);
-    assert!(controller().halted[0] && controller().halted[1]);
+    controller(|c| assert!(c.halted[0] && c.halted[1]));
     setup(0x80, GET_CONFIGURATION, 0, 0, 1);
-    assert!(!controller().halted[0] && !controller().halted[1]);
+    controller(|c| assert!(!c.halted[0] && !c.halted[1]));
     assert_eq!(read_control(&mut bytes), 1);
     setup(2, SET_FEATURE, 0, u16::from(EP_CCID_IN), 0);
     status();
-    assert!(controller().halted[direction(EP_CCID_IN)]);
+    controller(|c| assert!(c.halted[direction(EP_CCID_IN)]));
     // SAFETY: The controller is masked and the halted endpoint cannot retain packet.
     unsafe {
         let generation = ck_ccid_io_generation();
@@ -329,7 +343,7 @@ fn usb_controller_control_endpoints_mailboxes_and_reset() {
         assert_eq!(ck_ccid_io_generation(), generation);
         #[cfg(feature = "usb-hid")]
         assert_eq!(crate::transport::hid::io::ck_hid_io_epoch(), hid_epoch);
-        assert!(controller().halted[direction(EP_CCID_IN)]);
+        controller(|c| assert!(c.halted[direction(EP_CCID_IN)]));
         setup(0x82, GET_STATUS, 0, u16::from(EP_CCID_IN), 2);
         assert_eq!(read_control(&mut bytes), 2);
         assert_eq!(bytes[0], 1);
@@ -337,16 +351,16 @@ fn usb_controller_control_endpoints_mailboxes_and_reset() {
     }
     setup(2, CLEAR_FEATURE, 0, u16::from(EP_CCID_IN), 0);
     status();
-    assert!(!controller().halted[direction(EP_CCID_IN)]);
+    controller(|c| assert!(!c.halted[direction(EP_CCID_IN)]));
     // CLEAR_FEATURE must reach the controller even when already clear:
     // the CIU's clear-stall command also resets the endpoint DATA toggle.
-    let writes = controller().stall_writes[direction(EP_CCID_IN)];
+    let writes = controller(|c| c.stall_writes[direction(EP_CCID_IN)]);
     setup(ENDPOINT_OUT, CLEAR_FEATURE, 0, u16::from(EP_CCID_IN), 0);
     status();
-    assert_eq!(controller().stall_writes[direction(EP_CCID_IN)], writes + 1);
+    controller(|c| assert_eq!(c.stall_writes[direction(EP_CCID_IN)], writes + 1));
     setup(ENDPOINT_OUT, SET_FEATURE, 0, u16::from(EP_CCID), 0);
     status();
-    assert!(controller().halted[direction(EP_CCID)]);
+    controller(|c| assert!(c.halted[direction(EP_CCID)]));
     setup(ENDPOINT_IN, GET_STATUS, 0, u16::from(EP_CCID_IN), 2);
     assert_eq!(read_control(&mut bytes), 2);
     assert_eq!(&bytes[..2], &[0, 0]);
@@ -370,26 +384,26 @@ fn usb_controller_control_endpoints_mailboxes_and_reset() {
 
         assert_eq!(ck_usb_submit(EP_CCID_IN, payload.as_ptr(), 128, 1), 1);
         assert_eq!(ck_usb_tx_idle(EP_CCID_IN), 0);
-        assert_eq!(controller().lengths[3], 64);
-        assert_eq!(&controller().packets[3], &payload[..64]);
+        controller(|c| assert_eq!(c.lengths[3], 64));
+        controller(|c| assert_eq!(&c.packets[3], &payload[..64]));
         let submitted_generation = ck_ccid_io_generation();
-        let submitted = controller().submissions[3];
+        let submitted = controller(|c| c.submissions[3]);
         setup(DEVICE_OUT, SET_CONFIGURATION, 1, 0, 0);
         status();
         assert_eq!(ck_ccid_io_generation(), submitted_generation);
-        assert!(controller().pending[3]);
-        assert_eq!(controller().submissions[3], submitted);
-        assert_eq!(&controller().packets[3], &payload[..64]);
+        controller(|c| assert!(c.pending[3]));
+        controller(|c| assert_eq!(c.submissions[3], submitted));
+        controller(|c| assert_eq!(&c.packets[3], &payload[..64]));
         assert_eq!(ck_usb_submit(EP_CCID_IN, payload.as_ptr(), 1, 0), 0);
         complete(EP_CCID_IN);
-        assert_eq!(controller().lengths[3], 64);
-        assert_eq!(&controller().packets[3], &payload[64..]);
+        controller(|c| assert_eq!(c.lengths[3], 64));
+        controller(|c| assert_eq!(&c.packets[3], &payload[64..]));
         complete(EP_CCID_IN);
-        assert_eq!(controller().lengths[3], 0);
+        controller(|c| assert_eq!(c.lengths[3], 0));
         assert_eq!(ck_usb_tx_idle(EP_CCID_IN), 0);
         complete(EP_CCID_IN);
         assert_ne!(ck_usb_tx_idle(EP_CCID_IN), 0);
-        controller().fail = true;
+        controller(|c| c.fail = true);
         assert_eq!(ck_usb_submit(EP_CCID_IN, packet.as_ptr(), 64, 0), -1);
         assert_ne!(ck_usb_tx_idle(EP_CCID_IN), 0);
         generation = ck_ccid_io_generation();
@@ -402,29 +416,29 @@ fn usb_controller_control_endpoints_mailboxes_and_reset() {
         assert_eq!(rx, packet);
         assert_eq!(ck_ccid_io_take(generation, &mut rx, &mut tick), Some(0));
         assert_eq!(ck_ccid_io_pending(), 0);
-        assert_ne!(controller().masked, 0);
+        controller(|c| assert_ne!(c.masked, 0));
         ck_ccid_io_arm(
             generation,
             packet.first_chunk().unwrap(),
             EXTENSION_INTERVAL,
         );
-        assert_eq!(controller().interval, EXTENSION_INTERVAL);
-        assert!(controller().timer.is_some());
+        controller(|c| assert_eq!(c.interval, EXTENSION_INTERVAL));
+        controller(|c| assert!(c.timer.is_some()));
         setup(DEVICE_OUT, SET_CONFIGURATION, 1, 0, 0);
         status();
         assert_eq!(ck_ccid_io_generation(), generation);
-        assert!(controller().timer.is_some());
-        assert_eq!(controller().interval, EXTENSION_INTERVAL);
+        controller(|c| assert!(c.timer.is_some()));
+        controller(|c| assert_eq!(c.interval, EXTENSION_INTERVAL));
         #[cfg(feature = "usb-hid")]
-        let before = controller().foreign_progress;
+        let before = controller(|c| c.foreign_progress);
         assert_eq!(ck_transport_progress(), 1);
         #[cfg(feature = "usb-hid")]
-        assert_eq!(controller().foreign_progress, before + 1);
-        controller().now += u32::from(EXTENSION_INTERVAL);
-        let callback = controller().timer.unwrap();
+        controller(|c| assert_eq!(c.foreign_progress, before + 1));
+        controller(|c| c.now += u32::from(EXTENSION_INTERVAL));
+        let callback = controller(|c| c.timer.unwrap());
         callback();
-        assert!(controller().pending[3]);
-        assert_eq!(controller().lengths[3], 10);
+        controller(|c| assert!(c.pending[3]));
+        controller(|c| assert_eq!(c.lengths[3], 10));
         complete(EP_CCID_IN);
     }
     #[cfg(feature = "usb-hid")]
@@ -461,7 +475,7 @@ fn usb_controller_control_endpoints_mailboxes_and_reset() {
         assert_eq!(read_control(&mut bytes), 1);
         assert_eq!(bytes[0], 7);
         setup(0x21, 9, 0x0200, interface, 1);
-        assert!(!controller().pending[0]);
+        controller(|c| assert!(!c.pending[0]));
         let led = [0xe7];
         // SAFETY: The masked IRQ reads each LED packet synchronously before its storage expires.
         unsafe {
@@ -475,7 +489,7 @@ fn usb_controller_control_endpoints_mailboxes_and_reset() {
             setup(0x21, 9, 0x0200, interface, 1);
             assert_eq!(ck_usb_out(0, old_led.as_ptr(), 2), 1);
         }
-        assert!(controller().halted[1]);
+        controller(|c| assert!(c.halted[1]));
     }
     #[cfg(feature = "usb-hid")]
     {
@@ -487,7 +501,7 @@ fn usb_controller_control_endpoints_mailboxes_and_reset() {
             status();
             assert_ne!(ck_hid_io_epoch(), epoch);
             assert_eq!(ck_ccid_io_generation(), generation);
-            assert!(controller().timer.is_some() && controller().ready);
+            controller(|c| assert!(c.timer.is_some() && c.ready));
 
             // A HID IN completion can interrupt before the main loop services
             // a CCID-only reset. The unrelated lease must still be retired.
@@ -509,8 +523,8 @@ fn usb_controller_control_endpoints_mailboxes_and_reset() {
     web::scenario();
 
     // SETUP always reopens EP0 before dispatching the request.
-    let opens = controller().data_opens;
-    let stalled = controller().stall_writes[1];
+    let opens = controller(|c| c.data_opens);
+    let stalled = controller(|c| c.stall_writes[1]);
     setup(
         INTERFACE_OUT,
         SET_INTERFACE,
@@ -518,9 +532,11 @@ fn usb_controller_control_endpoints_mailboxes_and_reset() {
         u16::from(INTERFACES.count()),
         0,
     );
-    assert!(controller().halted[1]);
-    assert!(controller().stall_writes[1] > stalled);
-    assert_eq!(controller().data_opens, opens);
+    controller(|c| {
+        assert!(c.halted[1]);
+        assert!(c.stall_writes[1] > stalled);
+        assert_eq!(c.data_opens, opens);
+    });
 
     // SAFETY: Both resets revoke the outstanding IN lease before payload goes out of scope.
     unsafe {
@@ -532,13 +548,13 @@ fn usb_controller_control_endpoints_mailboxes_and_reset() {
             EXTENSION_INTERVAL,
         );
         bus_reset();
-        assert!(!controller().ready && controller().timer.is_none());
+        controller(|c| assert!(!c.ready && c.timer.is_none()));
         assert_eq!(ck_usb_configured(), 0);
         assert_ne!(ck_ccid_io_generation(), generation);
         assert_eq!(ck_ccid_io_take(generation, &mut rx, &mut tick), None);
-        let sent = controller().submissions[3];
+        let sent = controller(|c| c.submissions[3]);
         ck_usb_in(EP_CCID_IN);
-        assert_eq!(controller().submissions[3], sent);
+        controller(|c| assert_eq!(c.submissions[3], sent));
         setup(0, SET_ADDRESS, u16::from(ADDRESS), 0, 0);
         status();
         setup(0, SET_CONFIGURATION, 1, 0, 0);
@@ -548,51 +564,53 @@ fn usb_controller_control_endpoints_mailboxes_and_reset() {
         assert_eq!(ck_ccid_io_submit(generation, payload.as_ptr(), 128, 1), 1);
         setup(0, SET_CONFIGURATION, 0, 0, 0);
         status();
-        assert!(!controller().ready && controller().timer.is_none() && !controller().pending[3]);
+        controller(|c| assert!(!c.ready && c.timer.is_none() && !c.pending[3]));
         assert_eq!(ck_usb_configured(), 0);
         assert_ne!(ck_ccid_io_generation(), generation);
         assert_eq!(ck_ccid_io_take(generation, &mut rx, &mut tick), None);
-        let sent = controller().submissions[3];
+        let sent = controller(|c| c.submissions[3]);
         ck_usb_in(EP_CCID_IN);
-        assert_eq!(controller().submissions[3], sent);
+        controller(|c| assert_eq!(c.submissions[3], sent));
     }
     setup(0, SET_ADDRESS, 27, 0, 0);
-    assert_eq!(controller().address, 27);
+    controller(|c| assert_eq!(c.address, 27));
     setup(0x80, GET_STATUS, 0, 0, 2);
     assert_eq!(read_control(&mut bytes), 2);
-    assert_eq!(controller().address, 27);
+    controller(|c| assert_eq!(c.address, 27));
     setup(0, SET_CONFIGURATION, 1, 0, 0);
     status();
     assert!(service_complete(service_generation()));
-    assert!(controller().ready);
+    controller(|c| assert!(c.ready));
     // SAFETY: The fixture owns the controller through reset and shutdown.
     unsafe {
         ck_usb_reset();
-        assert_eq!(controller().address, 0);
-        assert!(!controller().ready && !controller().pending[0] && !controller().pending[3]);
-        assert!(!controller().opened[2] && !controller().opened[4] && !controller().opened[6]);
-        controller().masked = 0;
+        controller(|c| assert_eq!(c.address, 0));
+        controller(|c| assert!(!c.ready && !c.pending[0] && !c.pending[3]));
+        controller(|c| assert!(!c.opened[2] && !c.opened[4] && !c.opened[6]));
+        controller(|c| c.masked = 0);
         deinit();
     }
-    assert_eq!(controller().masked, 0);
+    controller(|c| assert_eq!(c.masked, 0));
 }
 
 #[test]
 fn lifecycle_cleanup_gates_class_input_and_rejects_stale_completion() {
     let _guard = crate::TRANSPORT_TEST_LOCK.lock().unwrap();
 
-    controller().masked = 1;
+    controller(|c| c.masked = 1);
     configure();
     bus_reset();
     setup(DEVICE_OUT, SET_ADDRESS, u16::from(ADDRESS), 0, 0);
     status();
-    let receives = controller().receives;
+    let receives = controller(|c| c.receives);
     setup(DEVICE_OUT, SET_CONFIGURATION, 1, 0, 0);
     status();
     let interrupted = service_generation();
     let packet = [0xa5; DATA_PACKET_BYTES];
-    assert!(!controller().ready);
-    assert_eq!(controller().receives[1..], receives[1..]);
+    controller(|c| {
+        assert!(!c.ready);
+        assert_eq!(c.receives[1..], receives[1..]);
+    });
     // SAFETY: The masked controller rejects these live reports while cleanup is pending.
     unsafe {
         assert_eq!(ck_usb_out(EP_CCID, packet.as_ptr(), 64), 0);
@@ -609,32 +627,34 @@ fn lifecycle_cleanup_gates_class_input_and_rejects_stale_completion() {
         assert_eq!(ck_usb_submit(EP_CCID_IN, packet.as_ptr(), 64, 0), 0);
         ck_usb_receive(EP_CCID);
     }
-    assert_eq!(controller().receives[1..], receives[1..]);
+    controller(|c| assert_eq!(c.receives[1..], receives[1..]));
     // Model a reset/configuration IRQ between cleanup and acknowledgement.
     setup(DEVICE_OUT, SET_CONFIGURATION, 0, 0, 0);
     status();
     setup(DEVICE_OUT, SET_CONFIGURATION, 1, 0, 0);
     status();
     assert!(!service_complete(interrupted));
-    assert!(!controller().ready);
-    assert_eq!(controller().receives[1..], receives[1..]);
+    controller(|c| {
+        assert!(!c.ready);
+        assert_eq!(c.receives[1..], receives[1..]);
+    });
     let current = service_generation();
     assert!(service_complete(current));
-    assert!(controller().ready);
+    controller(|c| assert!(c.ready));
     for ep in EP_KEYBOARD..=EP_CCID {
         assert_eq!(
-            controller().receives[ep as usize],
+            controller(|c| c.receives[ep as usize]),
             receives[ep as usize] + usize::from(INTERFACES.endpoint(ep as u16))
         );
     }
-    let armed = controller().receives;
+    let armed = controller(|c| c.receives);
     assert!(service_complete(current));
-    assert_eq!(controller().receives, armed);
+    controller(|c| assert_eq!(c.receives, armed));
     // SAFETY: The packet remains live until the controller is stopped.
     unsafe {
         assert_eq!(ck_usb_out(EP_CCID, packet.as_ptr(), 64), 0);
         assert_ne!(ck_ccid_io_pending(), 0);
         deinit();
     }
-    controller().masked = 0;
+    controller(|c| c.masked = 0);
 }

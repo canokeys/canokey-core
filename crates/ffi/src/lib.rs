@@ -32,16 +32,25 @@ macro_rules! lazy_state {
             unsafe { state.write(initial) }
         }
 
-        unsafe fn $getter() -> &'static mut $ty {
-            // SAFETY: The caller serializes access to the state and holds no other borrow of it.
-            unsafe {
+        #[inline]
+        unsafe fn $getter<R>(run: impl FnOnce(&mut $ty) -> R) -> R {
+            // Share the readiness check across callbacks without returning
+            // a long-lived mutable reference. Keep construction off hot stacks.
+            #[inline(never)]
+            unsafe fn initialized() -> *mut $ty {
                 let state = core::ptr::addr_of_mut!($state).cast::<$ty>();
-                if !$ready {
-                    $initializer(state);
-                    $ready = true;
+                // SAFETY: The caller serializes initialization and all later accesses.
+                unsafe {
+                    if !$ready {
+                        $initializer(state);
+                        $ready = true;
+                    }
                 }
-                &mut *state
+                state
             }
+            // SAFETY: The caller exclusively owns this state for run. Its
+            // borrow is scoped to the callback and cannot escape through R.
+            unsafe { run(&mut *initialized()) }
         }
     };
 }

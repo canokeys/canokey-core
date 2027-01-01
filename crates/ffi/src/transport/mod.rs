@@ -6,7 +6,7 @@ mod pke_scratch;
 #[cfg(any(feature = "usb-ccid", feature = "usb-hid", feature = "usb-keyboard"))]
 pub(crate) mod usb_io;
 #[cfg(any(feature = "usb-ccid", feature = "usb-hid", feature = "usb-keyboard"))]
-pub(crate) use lock::usb_locked;
+pub(crate) use lock::{IrqScalar, usb_locked, with_usb_mask};
 
 #[cfg(feature = "usb-ccid")]
 pub(crate) mod ccid;

@@ -3,6 +3,7 @@
 use super::*;
 use crate::transport::hid::io::{ck_hid_packet_reset, out_event, rx_can_accept};
 use canokey_protocol::usb::{DATA_PACKET_BYTES, EP_HID, EP_HID_IN};
+use core::cell::RefCell;
 const CHANNEL: u32 = 0x12345678;
 // Initial PING on CHANNEL, big-endian body length 1, payload 0xab.
 const PACKET: [u8; DATA_PACKET_BYTES] = {
@@ -16,6 +17,7 @@ const PACKET: [u8; DATA_PACKET_BYTES] = {
     packet[7] = 0xab;
     packet
 };
+#[derive(Default)]
 struct Controller {
     now: u32,
     masked: u32,
@@ -29,35 +31,31 @@ struct Controller {
     idle: bool,
     in_flight: *const u8,
 }
-static mut CONTROLLER: Controller = Controller {
-    now: 0,
-    masked: 0,
-    reset_on_lock: false,
-    received: 0,
-    resets: 0,
-    sent: 0,
-    inject: 0,
-    reset_during_poll: false,
-    respond: false,
-    idle: true,
-    in_flight: core::ptr::null(),
-};
-fn controller() -> &'static mut Controller {
-    // SAFETY: The transport fixture serializes this call and owns the fake controller state.
-    unsafe { &mut *core::ptr::addr_of_mut!(CONTROLLER) }
+fn controller<T>(run: impl FnOnce(&mut Controller) -> T) -> T {
+    std::thread_local! {
+        static CONTROLLER: RefCell<Controller> = RefCell::new(Controller {
+            idle: true,
+            ..Controller::default()
+        });
+    }
+    CONTROLLER.with_borrow_mut(run)
 }
-fn in_flight() -> &'static [u8; DATA_PACKET_BYTES] {
-    // SAFETY: The transport fixture serializes this call and owns the fake controller state.
-    unsafe { &*controller().in_flight.cast::<[u8; DATA_PACKET_BYTES]>() }
+fn in_flight() -> [u8; DATA_PACKET_BYTES] {
+    controller(|c| {
+        assert!(!c.idle && !c.in_flight.is_null());
+        // SAFETY: The simulated controller holds the full IN packet until
+        // completion. Take a snapshot rather than extending that lease.
+        unsafe { c.in_flight.cast::<[u8; DATA_PACKET_BYTES]>().read() }
+    })
 }
 pub(crate) unsafe fn ck_platform_now() -> u32 {
-    controller().now
+    controller(|c| c.now)
 }
 pub(crate) unsafe fn ck_device_delay(ms: i32) {
-    controller().now += ms as u32;
+    controller(|c| c.now += ms as u32);
 }
 pub(crate) unsafe fn ck_hid_reset<P: crate::entry::Provider>() {
-    controller().resets += 1;
+    controller(|c| c.resets += 1);
 }
 pub(crate) unsafe fn ck_hid_poll<P: crate::entry::Provider>(
     input: *const [u8; DATA_PACKET_BYTES],
@@ -65,35 +63,30 @@ pub(crate) unsafe fn ck_hid_poll<P: crate::entry::Provider>(
     now: u32,
     out: *mut [u8; DATA_PACKET_BYTES],
 ) -> u8 {
-    assert_eq!(now, controller().now);
+    controller(|c| assert_eq!(now, c.now));
     if !input.is_null() {
         assert!(tick <= now);
         // SAFETY: The transport fixture serializes this call and owns the fake controller state.
         assert_eq!(unsafe { &*input }, &PACKET);
-        if controller().inject == 2 {
-            controller().inject = 0;
+        if controller(|c| c.inject == 2) {
+            controller(|c| c.inject = 0);
             let mut next = PACKET;
             next[7] ^= 0xff;
-            // SAFETY: The transport fixture serializes this call and owns the fake controller state.
-            assert_ne!(unsafe { out_event(next.as_ptr()) }, 0);
+            packet(&next);
             // SAFETY: The transport fixture serializes this call and owns the fake controller state.
             assert_eq!(unsafe { &*input }, &PACKET);
         }
-        controller().received += 1;
+        controller(|c| c.received += 1);
     }
-    if controller().inject != 0 {
-        controller().inject = 0;
+    if controller(|c| core::mem::take(&mut c.inject)) != 0 {
         assert!(input.is_null());
-        // SAFETY: The transport fixture serializes this call and owns the fake controller state.
-        assert_ne!(unsafe { out_event(PACKET.as_ptr()) }, 0);
+        packet(&PACKET);
     }
-    if controller().reset_during_poll {
-        controller().reset_during_poll = false;
+    if controller(|c| core::mem::take(&mut c.reset_during_poll)) {
         // SAFETY: The transport fixture serializes this call and owns the fake controller state.
         unsafe { ck_hid_packet_reset() };
     }
-    if controller().respond {
-        controller().respond = false;
+    if controller(|c| core::mem::take(&mut c.respond)) {
         // SAFETY: The transport fixture serializes this call and owns the fake controller state.
         unsafe { out.write([0x5a; DATA_PACKET_BYTES]) };
         return 3;
@@ -101,14 +94,12 @@ pub(crate) unsafe fn ck_hid_poll<P: crate::entry::Provider>(
     0
 }
 pub(crate) unsafe fn ck_usb_dcd_lock() -> u32 {
-    let (prior, reset) = {
-        let c = controller();
-        let prior = c.masked;
-        c.masked = 1;
-        let reset = c.reset_on_lock;
-        c.reset_on_lock = false;
-        (prior, reset)
-    };
+    let (prior, reset) = controller(|c| {
+        (
+            core::mem::replace(&mut c.masked, 1),
+            core::mem::take(&mut c.reset_on_lock),
+        )
+    });
     if reset {
         // SAFETY: The transport fixture serializes this call and owns the fake controller state.
         unsafe { ck_hid_packet_reset() };
@@ -116,30 +107,31 @@ pub(crate) unsafe fn ck_usb_dcd_lock() -> u32 {
     prior
 }
 pub(crate) unsafe fn ck_usb_dcd_unlock(prior: u32) {
-    controller().masked = prior;
+    controller(|c| c.masked = prior);
 }
 pub(crate) unsafe fn ck_usb_configured() -> u8 {
     1
 }
 pub(crate) unsafe fn ck_usb_tx_idle(ep: u8) -> u8 {
     assert_eq!(ep, EP_HID_IN);
-    u8::from(controller().idle)
+    u8::from(controller(|c| c.idle))
 }
 pub(crate) unsafe fn ck_usb_submit(ep: u8, out: *const u8, length: u16, zlp: u8) -> i32 {
     assert_eq!(ep, EP_HID_IN);
     assert_eq!(zlp, 0);
     assert_eq!(usize::from(length), DATA_PACKET_BYTES);
-    let c = controller();
-    assert!(c.idle);
-    assert_ne!(c.masked, 0);
-    c.idle = false;
-    c.in_flight = out;
-    c.sent += 1;
-    1
+    controller(|c| {
+        assert!(c.idle);
+        assert_ne!(c.masked, 0);
+        c.idle = false;
+        c.in_flight = out;
+        c.sent += 1;
+        1
+    })
 }
 pub(crate) unsafe fn ck_usb_receive(ep: u8) {
     assert_eq!(ep, EP_HID);
-    assert_ne!(controller().masked, 0);
+    controller(|c| assert_ne!(c.masked, 0));
 }
 fn packet(bytes: &[u8; DATA_PACKET_BYTES]) {
     // SAFETY: The transport fixture serializes this call and owns the fake controller state.
@@ -158,45 +150,47 @@ fn empty_mailbox() -> bool {
 fn hid_link_interrupt_leases_progress_and_cancellation() {
     let _guard = crate::TRANSPORT_TEST_LOCK.lock().unwrap();
     // SAFETY: The transport fixture serializes this call and owns the fake controller state.
+    unsafe { ck_hid_packet_reset() };
+    controller(|c| c.inject = 1);
+    poll();
+    controller(|c| assert_eq!(c.received, 0));
+    assert!(!empty_mailbox());
+    poll();
+    controller(|c| assert_eq!(c.received, 1));
+    assert!(empty_mailbox());
+    packet(&PACKET);
+    controller(|c| c.respond = true);
+    poll();
+    controller(|c| assert_eq!(c.sent, 1));
+    // SAFETY: The test retains the transport lock across the simulated
+    // interrupt, cancellation, and completion sequence.
     unsafe {
-        ck_hid_packet_reset();
-        controller().inject = 1;
-        poll();
-        assert_eq!(controller().received, 0);
-        assert!(!empty_mailbox());
-        poll();
-        assert_eq!(controller().received, 1);
-        assert!(empty_mailbox());
-        packet(&PACKET);
-        controller().respond = true;
-        poll();
-        assert_eq!(controller().sent, 1);
         assert_ne!(ck_hid_busy(), 0);
         packet(&PACKET);
-        controller().now = TransmissionDeadline::TIMEOUT_MS;
-        let before = controller().resets;
+        controller(|c| c.now = TransmissionDeadline::TIMEOUT_MS);
+        let before = controller(|c| c.resets);
         poll();
-        assert_eq!(controller().resets, before + 1);
+        controller(|c| assert_eq!(c.resets, before + 1));
         assert_eq!(ck_hid_busy(), 0);
-        assert!(!controller().idle);
-        assert_eq!(in_flight(), &[0x5a; DATA_PACKET_BYTES]);
+        controller(|c| assert!(!c.idle));
+        assert_eq!(in_flight(), [0x5a; DATA_PACKET_BYTES]);
         poll();
-        assert_eq!(controller().received, 2);
-        assert_eq!(controller().resets, before + 1);
-        controller().idle = true;
+        controller(|c| assert_eq!(c.received, 2));
+        controller(|c| assert_eq!(c.resets, before + 1));
+        controller(|c| c.idle = true);
         poll();
-        assert_eq!(controller().received, 3);
+        controller(|c| assert_eq!(c.received, 3));
         assert_eq!(core::ptr::addr_of!(OUTGOING).read(), [0; DATA_PACKET_BYTES]);
         packet(&PACKET);
-        controller().respond = true;
-        controller().reset_during_poll = true;
+        controller(|c| c.respond = true);
+        controller(|c| c.reset_during_poll = true);
         poll();
-        assert_eq!(controller().sent, 1);
+        controller(|c| assert_eq!(c.sent, 1));
         poll();
         assert!(empty_mailbox());
         assert_eq!(ck_hid_busy(), 0);
         packet(&PACKET);
-        controller().inject = 2;
+        controller(|c| c.inject = 2);
         poll();
         assert!(!empty_mailbox());
         ck_hid_packet_reset();
@@ -219,7 +213,7 @@ fn hid_link_interrupt_leases_progress_and_cancellation() {
             (in_flight()[4], in_flight()[7]),
             (wire::KEEPALIVE, wire::STATUS_UPNEEDED)
         );
-        controller().idle = true;
+        controller(|c| c.idle = true);
         ck_hid_execution_end();
         assert_eq!(ck_hid_executing(), 0);
         ck_hid_execution_begin(CHANNEL);
@@ -230,7 +224,7 @@ fn hid_link_interrupt_leases_progress_and_cancellation() {
             (in_flight()[0], in_flight()[4], in_flight()[7]),
             (0x87, wire::ERROR, Error::Busy as u8)
         );
-        controller().idle = true;
+        controller(|c| c.idle = true);
         wire::header(&mut command, CHANNEL, wire::INIT, 8);
         packet(&command);
         assert_eq!(ck_hid_progress(), 0);
@@ -241,82 +235,82 @@ fn hid_link_interrupt_leases_progress_and_cancellation() {
         ck_hid_execution_begin(CHANNEL);
         assert_ne!(ck_hid_progress(), 0);
         ck_hid_execution_end();
-        assert!(!controller().idle);
+        controller(|c| assert!(!c.idle));
         assert_eq!(
             (in_flight()[4], in_flight()[7]),
             (wire::KEEPALIVE, wire::STATUS_PROCESSING)
         );
         assert_eq!(ck_hid_executing(), 0);
-        controller().idle = true;
+        controller(|c| c.idle = true);
         ck_hid_packet_reset();
         poll();
         packet(&PACKET);
-        controller().respond = true;
+        controller(|c| c.respond = true);
         poll();
-        controller().idle = true;
+        controller(|c| c.idle = true);
         poll();
         assert_eq!(ck_hid_busy(), 0);
         assert_eq!(core::ptr::addr_of!(OUTGOING).read(), [0; DATA_PACKET_BYTES]);
         packet(&PACKET);
-        let sent = controller().sent;
-        controller().reset_on_lock = true;
-        controller().respond = true;
+        let sent = controller(|c| c.sent);
+        controller(|c| c.reset_on_lock = true);
+        controller(|c| c.respond = true);
         poll();
-        assert_eq!(controller().sent, sent);
-        assert_eq!(controller().masked, 0);
+        controller(|c| assert_eq!(c.sent, sent));
+        controller(|c| assert_eq!(c.masked, 0));
         poll();
         ck_hid_packet_reset();
-        let received = controller().received;
+        let received = controller(|c| c.received);
         packet(&PACKET);
         poll();
-        assert_eq!(controller().received, received + 1);
-        controller().idle = true;
+        controller(|c| assert_eq!(c.received, received + 1));
+        controller(|c| c.idle = true);
         ck_hid_packet_reset();
         poll();
-        let received = controller().received;
-        let resets = controller().resets;
+        let received = controller(|c| c.received);
+        let resets = controller(|c| c.resets);
         let mut competing = [0; DATA_PACKET_BYTES];
         wire::header(&mut competing, CHANNEL, wire::CBOR, 1)[0] = 4;
         packet(&competing);
         ck_hid_foreign_progress();
-        assert!(!controller().idle);
+        controller(|c| assert!(!c.idle));
         assert_eq!(
             (in_flight()[4], in_flight()[7]),
             (wire::ERROR, Error::Busy as u8)
         );
         assert_eq!(&in_flight()[..4], &competing[..4]);
-        assert_eq!(controller().received, received);
-        assert_eq!(controller().resets, resets);
+        controller(|c| assert_eq!(c.received, received));
+        controller(|c| assert_eq!(c.resets, resets));
         assert_eq!(ck_hid_executing(), 0);
-        let saved = *in_flight();
+        let saved = in_flight();
         wire::header(&mut competing, CHANNEL, wire::INIT, 8);
         packet(&competing);
         ck_hid_foreign_progress();
-        assert_eq!(in_flight(), &saved);
+        assert_eq!(in_flight(), saved);
         assert!(!empty_mailbox());
-        controller().idle = true;
+        controller(|c| c.idle = true);
         ck_hid_foreign_progress();
         assert_eq!(in_flight()[7], Error::Busy as u8);
         assert!(empty_mailbox());
-        controller().idle = true;
+        controller(|c| c.idle = true);
         wire::header(&mut competing, CHANNEL, wire::CANCEL, 0);
-        let sent = controller().sent;
+        let sent = controller(|c| c.sent);
         packet(&competing);
         ck_hid_foreign_progress();
-        assert_eq!(controller().sent, sent);
+        controller(|c| assert_eq!(c.sent, sent));
         assert!(empty_mailbox());
         wire::header(&mut competing, 0, wire::PING, 0);
         packet(&competing);
         ck_hid_foreign_progress();
         assert_eq!(in_flight()[7], Error::Channel as u8);
-        controller().idle = true;
+        controller(|c| c.idle = true);
         ck_hid_packet_reset();
         ck_hid_foreign_progress();
-        assert_eq!(controller().resets, resets);
+        controller(|c| assert_eq!(c.resets, resets));
         poll();
-        controller().masked = 1;
-        controller().respond = true;
+        controller(|c| c.masked = 1);
+        controller(|c| c.respond = true);
         poll();
-        assert_eq!(controller().masked, 1);
+        controller(|c| assert_eq!(c.masked, 1));
     }
 }

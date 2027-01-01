@@ -191,6 +191,8 @@ impl<P: Policy> Transport<P> {
             self.phase = Phase::Queued;
         }
     }
+    // Keep APDU dispatch and its locals off unrelated main-loop paths.
+    #[inline(never)]
     pub fn execute(&mut self, hid_busy: bool, backend: &mut impl Backend, output: &mut [u8]) {
         if self.phase != Phase::Queued {
             return;
@@ -207,7 +209,6 @@ impl<P: Policy> Transport<P> {
         let command = header[0];
         let slot = header[SLOT_OFFSET];
         let sequence = header[SEQUENCE_OFFSET];
-        let kind = response_type(command);
         let mut error = P::validate(header, self.error);
         let mut unsupported = false;
         let mut length = 0;
@@ -265,7 +266,36 @@ impl<P: Policy> Transport<P> {
             }
         }
         backend.release();
+        self.finish_reply(output, length, error, unsupported);
+        self.last = backend.reply_time();
+    }
+
+    /// HID progress may already hold the application. Accept only a complete
+    /// slot poll and issue its control reply without any backend capability.
+    pub fn queue_slot_status(
+        &mut self,
+        header: &[u8; HEADER],
+        now: u32,
+        output: &mut [u8],
+    ) -> bool {
+        if output.len() < HEADER
+            || !self.completed_transaction()
+            || header[0] != SLOT_STATUS
+            || payload_length(header) != 0
+        {
+            return false;
+        }
+        self.frame.header = *header;
+        self.finish_reply(output, 0, P::validate(header, 0), false);
+        self.last = now;
+        true
+    }
+
+    fn finish_reply(&mut self, output: &mut [u8], length: usize, error: u8, unsupported: bool) {
         self.input.fill(0x00);
+        let slot = self.frame.header[SLOT_OFFSET];
+        let sequence = self.frame.header[SEQUENCE_OFFSET];
+        let kind = response_type(self.frame.header[0]);
         let status = if slot != 0x00 {
             ICC_ABSENT
         } else {
@@ -294,7 +324,6 @@ impl<P: Policy> Transport<P> {
         #[allow(clippy::cast_possible_truncation)]
         let reply_len = (HEADER + length) as u16;
         self.reply_len = reply_len;
-        self.last = backend.reply_time();
         self.phase = Phase::Reply;
     }
     /// In-flight bytes are owned by the facade's separate endpoint lease.

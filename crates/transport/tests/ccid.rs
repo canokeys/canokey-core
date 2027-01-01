@@ -68,3 +68,75 @@ fn polling_rejects_reserved_control_fields_before_power_changes() {
         }
     }
 }
+
+#[test]
+fn progress_can_only_reply_to_idle_slot_polls() {
+    use canokey_transport::ccid::{Backend, Transport};
+    struct Reader;
+    impl Backend for Reader {
+        fn reset(&mut self) {
+            panic!("unexpected reset")
+        }
+        fn exchange(&mut self, _: &[u8], _: &mut [u8]) -> Result<usize, ()> {
+            panic!("unexpected APDU")
+        }
+        fn slot_power(&mut self) -> bool {
+            true
+        }
+        fn reply_time(&self) -> u32 {
+            17
+        }
+    }
+    let mut normal = Transport::<ShortApdu>::new();
+    let mut progress = Transport::<ShortApdu>::new();
+    let mut expected = [0; HEADER + 64];
+    let mut actual = [0; HEADER];
+    let mut header = [0; HEADER];
+    for command in [TRANSFER, POWER_ON, POWER_OFF, GET_PARAMETERS] {
+        header[0] = command;
+        assert!(!progress.queue_slot_status(&header, 17, &mut actual));
+    }
+    header[0] = SLOT_STATUS;
+    header[1] = 1;
+    assert!(!progress.queue_slot_status(&header, 17, &mut actual));
+    header[1] = 0;
+    assert!(!progress.queue_slot_status(&header, 17, &mut actual[..HEADER - 1]));
+    for (index, value) in [
+        (SEQUENCE_OFFSET, 42),
+        (SLOT_OFFSET, 1),
+        (SPECIFIC_OFFSET, 2),
+    ] {
+        header[index] = value;
+        normal.receive(&header);
+        normal.execute(true, &mut Reader, &mut expected);
+        assert!(progress.queue_slot_status(&header, 17, &mut actual));
+        assert!(progress.presence_reply());
+        assert_eq!(normal.reply(&expected), progress.reply(&actual));
+        assert!(!progress.reply_expired(26, 10));
+        assert!(progress.reply_expired(27, 10));
+        assert!(!progress.queue_slot_status(&header, 20, &mut actual));
+        normal.submitted();
+        progress.submitted();
+        assert!(!progress.queue_slot_status(&header, 20, &mut actual));
+        normal.completed();
+        progress.completed();
+        header[index] = 0;
+    }
+    // The restricted path must also reflect an already powered slot.
+    header[0] = POWER_ON;
+    for transport in [&mut normal, &mut progress] {
+        transport.receive(&header);
+        transport.execute(false, &mut Reader, &mut expected);
+        transport.submitted();
+        transport.completed();
+    }
+    header[0] = SLOT_STATUS;
+    normal.receive(&header);
+    normal.execute(true, &mut Reader, &mut expected);
+    assert!(progress.queue_slot_status(&header, 17, &mut actual));
+    assert_eq!(normal.reply(&expected), progress.reply(&actual));
+    progress.submitted();
+    progress.completed();
+    progress.receive(&header[..1]);
+    assert!(!progress.queue_slot_status(&header, 17, &mut actual));
+}

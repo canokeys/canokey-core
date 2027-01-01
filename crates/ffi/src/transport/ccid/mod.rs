@@ -6,7 +6,10 @@ use canokey_core::runtime::ccid::{Backend, Transport};
 use canokey_protocol::ccid::HEADER;
 use canokey_protocol::usb::DATA_PACKET_BYTES;
 
-use crate::entry::{Provider, engine};
+use crate::entry::{
+    Provider,
+    engine::{self, Foreground},
+};
 use canokey_core::runtime::owners::OWNER_CCID;
 
 // A stopped USB controller has no further use for the foreground CCID
@@ -20,12 +23,13 @@ enum Receiver {
 }
 static mut RECEIVER: Receiver = Receiver::Ccid(Transport::new());
 
-unsafe fn ccid() -> Option<&'static mut Transport> {
+#[inline]
+unsafe fn with_ccid<R>(run: impl FnOnce(&mut Transport) -> R) -> Option<R> {
     // SAFETY: Only the serialized foreground accesses the tag. Match the
     // raw place without borrowing the whole enum while NFC owns the frame.
     unsafe {
         match *core::ptr::addr_of_mut!(RECEIVER) {
-            Receiver::Ccid(ref mut transport) => Some(transport),
+            Receiver::Ccid(ref mut transport) => Some(run(transport)),
             #[cfg(all(feature = "nfc", feature = "usb-device"))]
             Receiver::Nfc(_) => None,
         }
@@ -90,13 +94,13 @@ use self::io::{
 unsafe extern "C" {
     fn ck_hid_busy() -> u8;
 }
-// Constructed only by serialized main-loop poll/progress. Backend execution
-// never overlaps a live Core borrow; progress only services transport mailboxes.
-struct Platform<P> {
+// Only foreground poll/reset can construct a backend. HID progress
+// can queue slot status without obtaining a turn or entering Core.
+struct Platform<'turn, P> {
     generation: u32,
-    provider: core::marker::PhantomData<P>,
+    turn: Foreground<'turn, P>,
 }
-impl<P: Provider> Backend for Platform<P> {
+impl<P: Provider> Backend for Platform<'_, P> {
     #[cfg(feature = "usb-device")]
     fn reply_time(&self) -> u32 {
         io::now()
@@ -120,47 +124,30 @@ impl<P: Provider> Backend for Platform<P> {
         }
     }
     fn reset(&mut self) {
-        // SAFETY: The serialized main loop owns Core, and this call uses the installed Provider.
-        unsafe {
-            #[cfg(feature = "usb-device")]
-            if !crate::transport::usb::global_reset_pending() {
-                return engine::with_core::<P, _>(|core, p| {
-                    core.reset_apdu_interface(OWNER_CCID, p)
-                });
-            }
-            engine::reset::<P>()
+        #[cfg(feature = "usb-device")]
+        if !crate::transport::usb::global_reset_pending() {
+            return self
+                .turn
+                .with_core(|core, p| core.reset_apdu_interface(OWNER_CCID, p));
         }
+        self.turn.with_core(|core, p| core.reset(p));
     }
     fn slot_power(&mut self) -> bool {
-        // SAFETY: The serialized CCID loop owns the engine and uses the installed Provider for applet calls.
+        // A refused reset preserves foreign selection and continuations.
+        #[cfg(feature = "usb-webusb")]
+        // SAFETY: This foreground turn holds no Core or WebUSB borrow.
         unsafe {
-            // Power commands validate their complete envelope before reset.
-            // A refused reset preserves foreign selection and continuations.
-            #[cfg(feature = "usb-webusb")]
             if crate::transport::webusb::block_competitor()
                 && !crate::transport::webusb::try_preempt::<P>(true, false)
             {
                 return false;
             }
-            engine::slot_power::<P>();
-            true
         }
+        self.turn.with_core(|core, p| core.slot_power(p));
+        true
     }
     fn exchange(&mut self, request: &[u8], out: &mut [u8]) -> Result<usize, ()> {
-        let input = request;
-        let n = P::with_usb_activity(|| {
-            // SAFETY: The serialized CCID loop owns the engine and uses the installed Provider for applet calls.
-            unsafe {
-                engine::exchange::<P>(
-                    OWNER_CCID,
-                    input.as_ptr(),
-                    input.len(),
-                    out.as_mut_ptr(),
-                    out.len(),
-                )
-            }
-        });
-        if n < 0 { Err(()) } else { Ok(n as usize) }
+        P::with_usb_activity(|| self.turn.exchange(OWNER_CCID, request, out))
     }
     fn arm(&mut self, bytes: &[u8; HEADER], interval: u16) {
         // SAFETY: The serialized CCID loop owns the engine and uses the installed Provider for applet calls.
@@ -195,7 +182,7 @@ pub unsafe extern "C" fn ck_ccid_idle() -> u8 {
             GENERATION == ck_ccid_io_generation()
                 && ck_ccid_io_pending() == 0
                 && ck_ccid_io_idle() != 0
-                && ccid().is_some_and(|transport| transport.completed_transaction())
+                && with_ccid(|transport| transport.completed_transaction()).unwrap_or(false)
                 && engine::can_preempt(),
         )
     }
@@ -204,7 +191,7 @@ pub unsafe extern "C" fn ck_ccid_idle() -> u8 {
 #[inline(never)]
 unsafe fn receive_packet<P: Provider>(
     transport: &mut Transport,
-    platform: &mut Platform<P>,
+    platform: &mut Platform<'_, P>,
     pending: bool,
 ) -> bool {
     // Only consume the packet whose command was admitted by the caller's pending check.
@@ -254,15 +241,13 @@ pub(crate) unsafe fn service_reset<P: Provider>() -> bool {
             return false;
         }
         // A CCID-only interface reset cannot revoke a live WebUSB transfer.
-        let Some(transport) = ccid() else { return true };
-        if transport.owns_reply_buffer() {
-            wipe_shared();
-        }
-        transport.reset(&mut Platform::<P> {
-            generation,
-            provider: core::marker::PhantomData,
+        with_ccid(|transport| {
+            if transport.owns_reply_buffer() {
+                wipe_shared();
+            }
+            Foreground::<P>::enter(|turn| transport.reset(&mut Platform { generation, turn }));
+            GENERATION = generation;
         });
-        GENERATION = generation;
         true
     }
 }
@@ -280,61 +265,65 @@ pub unsafe fn poll<P: Provider>() {
             return;
         }
         let generation = ck_ccid_io_generation();
-        let mut platform = Platform::<P> {
-            generation,
-            provider: core::marker::PhantomData,
-        };
-        let Some(transport) = ccid() else { return };
-        // Foreign HID RX/TX permits only independent
-        // control replies and refused-body drain, never shared APDU execution.
-        let busy = hid_busy();
-        let pending = ck_ccid_io_pending() != 0;
-        // Retire the previous reply before another request can use SharedIo.
-        if ck_ccid_io_idle() != 0 {
-            retire_reply(transport);
-        }
-        #[cfg(feature = "usb-device")]
-        if transport.reply_expired(io::now(), canokey_core::runtime::usb::REPLY_TIMEOUT_MS)
-            && crate::transport::usb::abort_ccid_reply(generation, transport.in_flight())
-        {
-            service_reset::<P>();
-            return;
-        }
-        if transport.can_receive() && !receive_packet(transport, &mut platform, pending) {
-            return;
-        }
-
-        // Consume the mailbox's arrival tick before applying main-loop time:
-        // delayed polling must not expire a continuation that arrived on time.
-        transport.timeout(io::now(), &mut platform);
-        // Even an immutable slice into SharedIo would overlap a WebUSB
-        // completion IRQ while CCID is idle or has only a partial header.
-        if transport.can_receive() || generation != ck_ccid_io_generation() {
-            return;
-        }
-        // Retain the array length in the raw slice pointer. Only a queued
-        // command owns the write lease; a submitted reply may still be on IN.
-        let output: *mut [u8] = if transport.needs_apdu_buffer() {
-            core::ptr::addr_of_mut!(RESPONSE.response)
-        } else {
-            core::ptr::addr_of_mut!(CONTROL_RESPONSE)
-        };
-        if transport.queued() {
-            transport.execute(busy, &mut platform, &mut *output);
-        }
-        if generation != ck_ccid_io_generation() {
-            return;
-        }
-        if let Some(reply) = transport.reply(&*output) {
-            if ck_ccid_io_submit(
-                generation,
-                reply.as_ptr(),
-                u16::try_from(reply.len()).unwrap(),
-                u8::from(reply.len() % 64 == 0),
-            ) == 1
-            {
-                transport.submitted();
+        let aborted = with_ccid(|transport| {
+            // Foreign HID RX/TX permits only independent
+            // control replies and refused-body drain, never shared APDU execution.
+            let busy = hid_busy();
+            let pending = ck_ccid_io_pending() != 0;
+            // Retire the previous reply before another request can use SharedIo.
+            if ck_ccid_io_idle() != 0 {
+                retire_reply(transport);
             }
+            #[cfg(feature = "usb-device")]
+            if transport.reply_expired(io::now(), canokey_core::runtime::usb::REPLY_TIMEOUT_MS)
+                && crate::transport::usb::abort_ccid_reply(generation, transport.in_flight())
+            {
+                return true;
+            }
+            Foreground::<P>::enter(|turn| {
+                let mut platform = Platform { generation, turn };
+                if transport.can_receive() && !receive_packet(transport, &mut platform, pending) {
+                    return;
+                }
+
+                // Consume the mailbox's arrival tick before applying main-loop time:
+                // delayed polling must not expire a continuation that arrived on time.
+                transport.timeout(io::now(), &mut platform);
+                // Even an immutable slice into SharedIo would overlap a WebUSB
+                // completion IRQ while CCID is idle or has only a partial header.
+                if transport.can_receive() || generation != ck_ccid_io_generation() {
+                    return;
+                }
+                // Retain the array length in the raw slice pointer. Only a queued
+                // command owns the write lease; a submitted reply may still be on IN.
+                let output: *mut [u8] = if transport.needs_apdu_buffer() {
+                    core::ptr::addr_of_mut!(RESPONSE.response)
+                } else {
+                    core::ptr::addr_of_mut!(CONTROL_RESPONSE)
+                };
+                if transport.queued() {
+                    transport.execute(busy, &mut platform, &mut *output);
+                }
+                if generation != ck_ccid_io_generation() {
+                    return;
+                }
+                if let Some(reply) = transport.reply(&*output) {
+                    if ck_ccid_io_submit(
+                        generation,
+                        reply.as_ptr(),
+                        u16::try_from(reply.len()).unwrap(),
+                        u8::from(reply.len() % 64 == 0),
+                    ) == 1
+                    {
+                        transport.submitted();
+                    }
+                }
+            });
+            false
+        });
+        // Release the receiver before reset reacquires it.
+        if aborted == Some(true) {
+            service_reset::<P>();
         }
     }
 }
@@ -351,46 +340,40 @@ pub fn ck_ccid_response_buffer() -> *mut u8 {
 /// session or touch the shared workspace. Slot replies use the independent control TX buffer.
 #[cfg(all(feature = "usb-device", feature = "usb-hid"))]
 #[cfg_attr(test, allow(dead_code))]
-pub unsafe fn presence_progress<P: Provider>() {
-    // SAFETY: The serialized CCID loop owns the engine and uses the installed Provider for applet calls.
+pub unsafe fn presence_progress() {
+    // SAFETY: HID owns Core. Only the idle CCID receiver and control TX lease are available.
     unsafe {
         let generation = ck_ccid_io_generation();
         if GENERATION != generation || ck_ccid_io_idle() == 0 {
             return;
         }
-        let Some(transport) = ccid() else { return };
-        retire_reply(transport);
-        let mut platform = Platform::<P> {
-            generation,
-            provider: core::marker::PhantomData,
-        };
-        if transport.completed_transaction() {
-            let mut packet = [0; HEADER];
-            if !crate::transport::ccid::io::take_presence(generation, &mut packet) {
-                return;
+        with_ccid(|transport| {
+            retire_reply(transport);
+            if transport.completed_transaction() {
+                let mut packet = [0; HEADER];
+                if !io::take_presence(generation, &mut packet) {
+                    return;
+                }
+                transport.queue_slot_status(
+                    &packet,
+                    io::now(),
+                    &mut *core::ptr::addr_of_mut!(CONTROL_RESPONSE),
+                );
             }
-            transport.receive_at(&packet, 0, &mut platform);
-            // take_presence admits only bodyless SLOT_STATUS: execute cannot
-            // invoke the backend's reset, exchange or scratch operations.
-            transport.execute(
-                true,
-                &mut platform,
-                &mut *core::ptr::addr_of_mut!(CONTROL_RESPONSE),
-            );
-        }
-        if transport.presence_reply() {
-            if let Some(reply) = transport.reply(&*core::ptr::addr_of!(CONTROL_RESPONSE)) {
-                if ck_ccid_io_submit(
-                    generation,
-                    reply.as_ptr(),
-                    u16::try_from(reply.len()).unwrap(),
-                    0,
-                ) == 1
-                {
-                    transport.submitted();
+            if transport.presence_reply() {
+                if let Some(reply) = transport.reply(&*core::ptr::addr_of!(CONTROL_RESPONSE)) {
+                    if ck_ccid_io_submit(
+                        generation,
+                        reply.as_ptr(),
+                        u16::try_from(reply.len()).unwrap(),
+                        0,
+                    ) == 1
+                    {
+                        transport.submitted();
+                    }
                 }
             }
-        }
+        });
     }
 }
 
@@ -403,11 +386,11 @@ fn receiver_has_one_owner_and_rebinds_cleanly() {
     unsafe {
         let frame = bind_nfc_frame();
         frame.fill(0xa5);
-        assert!(ccid().is_none());
+        assert!(with_ccid(|_| ()).is_none());
         assert!(frame.iter().all(|byte| *byte == 0xa5));
         assert!(bind_nfc_frame().iter().all(|byte| *byte == 0));
         release_nfc_frame();
-        assert!(ccid().unwrap().completed_transaction());
+        assert!(with_ccid(|transport| transport.completed_transaction()).unwrap());
     }
 }
 

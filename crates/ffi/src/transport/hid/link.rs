@@ -50,9 +50,10 @@ impl Link {
 }
 static mut LINK: Link = Link::new();
 // Serialized main-loop/progress state, never borrowed across mailbox or IO calls.
-unsafe fn execution() -> &'static mut Execution {
+#[inline]
+unsafe fn with_execution<R>(run: impl FnOnce(&mut Execution) -> R) -> R {
     // SAFETY: The serialized main loop owns the HID link; only the IRQ mailbox can change asynchronously.
-    unsafe { &mut *core::ptr::addr_of_mut!(LINK.execution) }
+    unsafe { run(&mut *core::ptr::addr_of_mut!(LINK.execution)) }
 }
 unsafe fn peek_header(epoch: u32) -> Option<(u32, u8, u16)> {
     let mut header = [0; wire::INITIAL_HEADER_BYTES];
@@ -86,7 +87,7 @@ pub unsafe extern "C" fn ck_hid_busy() -> u8 {
 /// Call on the serialized main loop without holding a live borrow of the execution field.
 pub unsafe fn ck_hid_executing() -> u8 {
     // SAFETY: The serialized main loop owns the HID link; only the IRQ mailbox can change asynchronously.
-    unsafe { u8::from(execution().executing()) }
+    unsafe { u8::from(with_execution(|e| e.executing())) }
 }
 /// Command admission supplies a nonzero CID; reserved CID zero marks inactivity.
 pub unsafe fn ck_hid_execution_begin(cid: u32) {
@@ -112,8 +113,8 @@ unsafe fn send_control(cid: u32, command: u8, value: u8, epoch: u32) {
     unsafe {
         let report = &mut *core::ptr::addr_of_mut!(CONTROL);
         wire::header(report, cid, command, 1)[0] = value;
-        if ck_hid_io_send(report.as_ptr(), epoch) == 0 {
-            execution().abandon();
+        if ck_hid_io_send(report, epoch) == 0 {
+            with_execution(|e| e.abandon());
             return;
         }
         (&mut *core::ptr::addr_of_mut!(LINK.deadline)).sent(ck_platform_now());
@@ -127,7 +128,7 @@ unsafe fn send_control(cid: u32, command: u8, value: u8, epoch: u32) {
 pub unsafe fn ck_hid_foreign_progress() {
     // SAFETY: The serialized main loop owns the HID link; only the IRQ mailbox can change asynchronously.
     unsafe {
-        if execution().executing()
+        if with_execution(|e| e.executing())
             || ck_hid_io_reset_pending() != 0
             || ck_hid_io_configured() == 0
             || ck_hid_io_idle() == 0
@@ -151,7 +152,9 @@ pub unsafe fn ck_hid_foreign_progress() {
 pub unsafe fn ck_hid_progress() -> u8 {
     // SAFETY: The serialized main loop owns the HID link; only the IRQ mailbox can change asynchronously.
     unsafe {
-        if !execution().executing() || ck_hid_io_reset_pending() != 0 || ck_hid_io_configured() == 0
+        if !with_execution(|e| e.executing())
+            || ck_hid_io_reset_pending() != 0
+            || ck_hid_io_configured() == 0
         {
             return 0;
         }
@@ -160,48 +163,40 @@ pub unsafe fn ck_hid_progress() -> u8 {
             && LINK.transmitting
             && (&*core::ptr::addr_of!(LINK.deadline)).expired(ck_platform_now())
         {
-            execution().abandon();
+            with_execution(|e| e.abandon());
         }
         // Only the initial header is needed while crypto owns the core stack.
-        if let Some((cid, command, length)) = peek_header(execution().epoch()) {
+        let (current, epoch) = with_execution(|e| (e.cid(), e.epoch()));
+        if let Some((cid, command, length)) = peek_header(epoch) {
             let length = (command & wire::CMD_INIT_BIT != 0).then_some(usize::from(length));
-            let incoming = execution().receive_header(cid, command, length);
+            let incoming = with_execution(|e| e.receive_header(cid, command, length));
             match incoming {
                 Incoming::Retain => {}
                 Incoming::Consume => {
                     // CANCEL is consumed even while a keepalive owns IN;
                     // other continuations retain their mailbox until IN is idle.
-                    if idle
-                        || (cid == execution().cid()
-                            && command == wire::CANCEL
-                            && length == Some(0))
-                    {
-                        ck_hid_io_consume(execution().epoch());
+                    if idle || (cid == current && command == wire::CANCEL && length == Some(0)) {
+                        ck_hid_io_consume(epoch);
                     }
                 }
                 Incoming::Error(error) => {
                     if idle {
-                        send_control(cid, wire::ERROR, error as u8, execution().epoch());
+                        send_control(cid, wire::ERROR, error as u8, epoch);
                         idle = false;
-                        ck_hid_io_consume(execution().epoch());
+                        ck_hid_io_consume(epoch);
                     }
                 }
             }
             ck_hid_io_receive();
         }
-        if execution().cancelled() || execution().abandoned() {
+        if with_execution(|e| e.cancelled() || e.abandoned()) {
             return 0;
         }
-        if idle && execution().keepalive_due(ck_platform_now()) {
-            send_control(
-                execution().cid(),
-                wire::KEEPALIVE,
-                LINK.keepalive_status,
-                execution().epoch(),
-            );
-            execution().keepalive_sent(ck_platform_now());
+        if idle && with_execution(|e| e.keepalive_due(ck_platform_now())) {
+            send_control(current, wire::KEEPALIVE, LINK.keepalive_status, epoch);
+            with_execution(|e| e.keepalive_sent(ck_platform_now()));
         }
-        u8::from(!execution().abandoned())
+        u8::from(!with_execution(|e| e.abandoned()))
     }
 }
 pub unsafe fn ck_hid_execution_end() {
@@ -209,12 +204,12 @@ pub unsafe fn ck_hid_execution_end() {
     unsafe {
         while ck_hid_io_reset_pending() == 0 && ck_hid_io_idle() == 0 {
             if (&*core::ptr::addr_of!(LINK.deadline)).expired(ck_platform_now()) {
-                execution().abandon();
+                with_execution(|e| e.abandon());
                 break;
             }
             ck_device_delay(1);
         }
-        execution().end();
+        with_execution(|e| e.end());
     }
 }
 unsafe fn discard_output() {
@@ -316,9 +311,9 @@ pub unsafe fn poll<P: Provider>() -> u8 {
         if generation != ck_hid_io_epoch() {
             return 0;
         }
-        if execution().abandoned() {
+        if with_execution(|e| e.abandoned()) {
             discard_output();
-            execution().clear_abandonment();
+            with_execution(|e| e.clear_abandonment());
             LINK.active = false;
             LINK.transmitting = false;
             // Drop the suppressed response before processing the queued INIT.
@@ -327,7 +322,7 @@ pub unsafe fn poll<P: Provider>() -> u8 {
         }
         LINK.active = result & 2 != 0;
         if result & 1 != 0 {
-            if ck_hid_io_send(core::ptr::addr_of_mut!(OUTGOING).cast(), generation) == 0 {
+            if ck_hid_io_send(core::ptr::addr_of!(OUTGOING), generation) == 0 {
                 discard_output();
                 ck_hid_reset::<P>();
                 LINK = Link::new();

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Actual NFC facade, link and IRQ state with register and applet substitutes.
 use super::*;
+use core::cell::RefCell;
 const RESPONSE_PAYLOAD: usize = 40;
 // Empty-AID SELECT and GET RESPONSE exercise the shared short APDU buffer.
 const SELECT: [u8; 5] = [0x00, 0xa4, 0x04, 0x00, 0x00];
@@ -20,91 +21,87 @@ struct Stage {
     writes: usize,
     closes: usize,
 }
-static mut STAGE: Stage = Stage {
-    bytes: [0; canokey_core::config::CTAP_MAX_REQUEST],
-    held: false,
-    writes: 0,
-    closes: 0,
-};
-fn stage() -> &'static mut Stage {
-    // SAFETY: The transport fixture serializes this call and owns the fake controller state.
-    unsafe { &mut *core::ptr::addr_of_mut!(STAGE) }
+fn stage<T>(run: impl FnOnce(&mut Stage) -> T) -> T {
+    const INITIAL: Stage = Stage {
+        bytes: [0; canokey_core::config::CTAP_MAX_REQUEST],
+        held: false,
+        writes: 0,
+        closes: 0,
+    };
+    std::thread_local! {
+        static STAGE: RefCell<Stage> = const { RefCell::new(INITIAL) };
+    }
+    STAGE.with_borrow_mut(run)
 }
 pub(super) fn prepare(prefix: &[u8; 7]) -> Result<(), Rejection> {
     if prefix[..2] != [0x80, 0x10] {
         return Err(Rejection::Status(Sw::WRONG_LENGTH));
     }
-    if !controller().fido {
+    if controller(|c| !c.fido) {
         return Err(Rejection::Status(Sw::FILE_NOT_FOUND));
     }
     if prefix[2] & 0x7f != 0 || prefix[3] != 0 {
         return Err(Rejection::Status(Sw::WRONG_P1P2));
     }
-    if usize::from(u16::from_be_bytes([prefix[5], prefix[6]])) > stage().bytes.len() {
+    if stage(|s| usize::from(u16::from_be_bytes([prefix[5], prefix[6]])) > s.bytes.len()) {
         return Err(Rejection::TooLarge);
     }
-    assert!(!stage().held);
-    stage().held = true;
+    stage(|s| {
+        assert!(!s.held);
+        s.held = true;
+    });
     Ok(())
 }
 pub(super) fn stage_write(offset: usize, bytes: &[u8]) -> bool {
-    assert_eq!(controller().masked, 0);
-    assert!(stage().held);
-    stage().bytes[offset..offset + bytes.len()].copy_from_slice(bytes);
-    stage().writes += 1;
-    if controller().reset_in_stage_write {
-        controller().reset_in_stage_write = false;
+    controller(|c| assert_eq!(c.masked, 0));
+    stage(|s| {
+        assert!(s.held);
+        s.bytes[offset..offset + bytes.len()].copy_from_slice(bytes);
+        s.writes += 1;
+    });
+    if controller(|c| core::mem::take(&mut c.reset_in_stage_write)) {
         activate();
     }
     true
 }
 pub(super) fn stage_read(offset: usize, out: &mut [u8]) -> bool {
-    assert!(stage().held);
-    out.copy_from_slice(&stage().bytes[offset..offset + out.len()]);
+    stage(|s| {
+        assert!(s.held);
+        out.copy_from_slice(&s.bytes[offset..offset + out.len()]);
+    });
     true
 }
 pub(super) fn stage_close() {
-    assert!(stage().held);
-    stage().bytes.fill(0);
-    stage().held = false;
-    stage().closes += 1;
+    stage(|s| {
+        assert!(s.held);
+        s.bytes.fill(0);
+        s.held = false;
+        s.closes += 1;
+    });
 }
-pub(super) unsafe fn dispatch<P: Provider>(request: &mut Request, buffer: *mut u8) -> Outcome {
+pub(super) unsafe fn dispatch<P: Provider>(
+    request: &mut Request,
+    buffer: &mut [u8; apdu::SHORT_FRAME_BYTES],
+) -> Outcome {
     let mut backend = Stager::<P>(core::marker::PhantomData);
-    let result = request.finish(
-        // SAFETY: The fixture caller supplies a live buffer for the ABI byte count.
-        unsafe { core::slice::from_raw_parts(buffer, apdu::SHORT_FRAME_BYTES) },
-        &mut backend,
-    );
+    let result = request.finish(buffer, &mut backend);
     let mut input = std::vec![0; request.len()];
     if result.is_ok() {
-        assert!(request.read(
-            0,
-            &mut input,
-            // SAFETY: The fixture caller supplies a live buffer for the ABI byte count.
-            unsafe { core::slice::from_raw_parts(buffer, apdu::SHORT_FRAME_BYTES) },
-            &mut backend
-        ));
+        assert!(request.read(0, &mut input, buffer, &mut backend));
     }
     let info = apdu::parse(&input).ok().map(|command| command.info);
     request.reset(&mut backend);
     match result {
         Err(rejection) => {
+            let status;
             let response: &[u8] = match rejection {
                 Rejection::TooLarge => &[0x39, 0x90, 0],
                 Rejection::Status(sw) => {
-                    let bytes = sw.bytes();
-                    // SAFETY: This fixture writes its reply within the caller's live output buffer.
-                    unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), buffer, 2) };
-                    return Outcome {
-                        length: 2,
-                        info: None,
-                        fido: false,
-                    };
+                    status = sw.bytes();
+                    &status
                 }
             };
-            // SAFETY: This fixture writes its reply within the caller's live output buffer.
-            unsafe { core::ptr::copy_nonoverlapping(response.as_ptr(), buffer, response.len()) };
+            buffer[..response.len()].copy_from_slice(response);
             Outcome {
                 length: i32::try_from(response.len()).unwrap(),
                 info: None,
@@ -113,28 +110,25 @@ pub(super) unsafe fn dispatch<P: Provider>(request: &mut Request, buffer: *mut u
         }
         Ok(()) => {
             assert!(
-                !stage().held,
+                !stage(|s| s.held),
                 "PKE must be released before command execution"
             );
-            let pointer = if input.len() <= apdu::SHORT_FRAME_BYTES {
-                buffer as *const u8
-            } else {
-                input.as_ptr()
-            };
-            // SAFETY: The transport fixture serializes this call and owns the fake controller state.
+            // Short commands reuse the reply buffer. Only extended input
+            // comes from a separate allocation.
+            let separate = (input.len() > buffer.len()).then_some(input.as_slice());
+            // SAFETY: The serialized NFC poller owns this exchange and its progress callbacks.
             let length = unsafe {
-                ck_core_exchange(
+                exchange(
                     canokey_core::runtime::owners::OWNER_NFC,
-                    pointer,
+                    separate,
                     input.len(),
                     buffer,
-                    apdu::SHORT_REPLY_BYTES,
                 )
             };
             Outcome {
                 length,
                 info,
-                fido: controller().fido,
+                fido: controller(|c| c.fido),
             }
         }
     }
@@ -191,166 +185,171 @@ impl Controller {
         }
     }
 }
-static mut CONTROLLER: Controller = Controller::new();
-fn controller() -> &'static mut Controller {
-    // SAFETY: The transport fixture serializes this call and owns the fake controller state.
-    unsafe { &mut *core::ptr::addr_of_mut!(CONTROLLER) }
+fn controller<T>(run: impl FnOnce(&mut Controller) -> T) -> T {
+    std::thread_local! {
+        static CONTROLLER: RefCell<Controller> = const { RefCell::new(Controller::new()) };
+    }
+    CONTROLLER.with_borrow_mut(run)
 }
 pub(crate) unsafe fn ck_nfc_io_lock() -> u32 {
-    let c = controller();
-    let prior = c.masked;
-    c.masked = 1;
-    prior
+    controller(|c| core::mem::replace(&mut c.masked, 1))
 }
 pub(crate) unsafe fn ck_nfc_io_unlock(prior: u32) {
-    controller().masked = prior;
+    controller(|c| c.masked = prior);
 }
 pub(crate) unsafe fn ck_nfc_io_select(_active: u8) {}
 pub(crate) unsafe fn ck_nfc_io_delay(_milliseconds: u16) {}
 pub(crate) unsafe fn ck_nfc_io_now() -> u32 {
-    controller().now
+    controller(|c| c.now)
 }
 pub(crate) unsafe fn ck_nfc_io_schedule(
     callback: Option<unsafe extern "C" fn()>,
     milliseconds: u16,
 ) {
-    assert_ne!(controller().masked, 0);
+    controller(|c| assert_ne!(c.masked, 0));
     assert!(callback.is_none() || milliseconds == wire::WTX_INTERVAL_MS);
-    controller().timer = callback;
+    controller(|c| c.timer = callback);
 }
 pub(crate) unsafe fn ck_nfc_io_read(address: u16, out: *mut u8, length: u8) -> i32 {
     // SAFETY: The fixture caller supplies a live buffer for the ABI byte count.
     let out = unsafe { core::slice::from_raw_parts_mut(out, usize::from(length)) };
-    let c = controller();
-    assert_ne!(c.masked, 0);
-    match address {
-        wire::FM_REG_MAIN_IRQ => {
-            out.copy_from_slice(&c.flags);
-            c.flags.fill(0);
+    controller(|c| {
+        assert_ne!(c.masked, 0);
+        match address {
+            wire::FM_REG_MAIN_IRQ => {
+                out.copy_from_slice(&c.flags);
+                c.flags.fill(0);
+            }
+            wire::FM_REG_FIFO_WORDCNT => {
+                assert_eq!(out.len(), 1);
+                out[0] = u8::try_from(c.rxlen).unwrap();
+            }
+            wire::FM_REG_FIFO_ACCESS => out.copy_from_slice(&c.rx[..c.rxlen]),
+            wire::FM_REG_RF_STATUS => out[0] = wire::FM_STATE_RATS << 4,
+            wire::FM_REG_RF_RATS => out[0] = wire::fsci(wire::FRAME_LIMIT) << 4,
+            _ => panic!("unexpected NFC register {address:#x}"),
         }
-        wire::FM_REG_FIFO_WORDCNT => {
-            assert_eq!(out.len(), 1);
-            out[0] = u8::try_from(c.rxlen).unwrap();
-        }
-        wire::FM_REG_FIFO_ACCESS => out.copy_from_slice(&c.rx[..c.rxlen]),
-        wire::FM_REG_RF_STATUS => out[0] = wire::FM_STATE_RATS << 4,
-        wire::FM_REG_RF_RATS => out[0] = wire::fsci(wire::FRAME_LIMIT) << 4,
-        _ => panic!("unexpected NFC register {address:#x}"),
-    }
-    0
+        0
+    })
 }
 pub(crate) unsafe fn ck_nfc_io_write(address: u16, bytes: *const u8, length: u8) -> i32 {
     // SAFETY: The fixture caller supplies a live buffer for the ABI byte count.
     let bytes = unsafe { core::slice::from_raw_parts(bytes, usize::from(length)) };
-    let c = controller();
-    assert_ne!(c.masked, 0);
-    match address {
-        wire::FM_REG_FIFO_ACCESS => {
-            assert!(bytes.len() <= wire::FRAME_LIMIT - 2);
-            c.tx[..bytes.len()].copy_from_slice(bytes);
-            c.txlen = bytes.len();
+    controller(|c| {
+        assert_ne!(c.masked, 0);
+        match address {
+            wire::FM_REG_FIFO_ACCESS => {
+                assert!(bytes.len() <= wire::FRAME_LIMIT - 2);
+                c.tx[..bytes.len()].copy_from_slice(bytes);
+                c.txlen = bytes.len();
+            }
+            wire::FM_REG_RF_TXEN => {
+                assert_eq!(bytes, &[wire::FM_RF_TX_ENABLE]);
+                c.sends += 1;
+                c.flags[0] |= wire::FM_MAIN_TX_DONE;
+            }
+            wire::FM_REG_RESET_SILENCE
+            | wire::FM_REG_MAIN_IRQ_MASK
+            | wire::FM_REG_FIFO_IRQ_MASK
+            | wire::FM_REG_FIFO_CLEAR => {}
+            _ => panic!("unexpected NFC register {address:#x}"),
         }
-        wire::FM_REG_RF_TXEN => {
-            assert_eq!(bytes, &[wire::FM_RF_TX_ENABLE]);
-            c.sends += 1;
-            c.flags[0] |= wire::FM_MAIN_TX_DONE;
-        }
-        wire::FM_REG_RESET_SILENCE
-        | wire::FM_REG_MAIN_IRQ_MASK
-        | wire::FM_REG_FIFO_IRQ_MASK
-        | wire::FM_REG_FIFO_CLEAR => {}
-        _ => panic!("unexpected NFC register {address:#x}"),
-    }
-    0
+        0
+    })
 }
 #[cfg(feature = "usb-device")]
 pub(crate) unsafe fn deinit() {
-    assert_eq!(controller().masked, 0);
+    controller(|c| assert_eq!(c.masked, 0));
 }
 pub(crate) unsafe fn ck_core_reset() {
-    assert_eq!(controller().masked, 0);
-    controller().resets += 1;
+    controller(|c| {
+        assert_eq!(c.masked, 0);
+        c.resets += 1;
+    });
 }
 fn frame(bytes: &[u8]) {
-    let c = controller();
-    c.rx[..bytes.len()].copy_from_slice(bytes);
-    c.rxlen = bytes.len();
-    c.flags[0] |= wire::FM_MAIN_RX_DONE;
+    controller(|c| {
+        c.rx[..bytes.len()].copy_from_slice(bytes);
+        c.rxlen = bytes.len();
+        c.flags[0] |= wire::FM_MAIN_RX_DONE;
+    });
     // SAFETY: The transport fixture serializes this call and owns the fake controller state.
     unsafe { nfc_handler() };
 }
 fn activate() {
-    controller().flags[0] = wire::FM_MAIN_ACTIVE;
+    controller(|c| c.flags[0] = wire::FM_MAIN_ACTIVE);
     // SAFETY: The transport fixture serializes this call and owns the fake controller state.
     unsafe { nfc_handler() };
 }
-pub(crate) unsafe fn ck_core_exchange(
+pub(super) unsafe fn exchange(
     owner: u8,
-    input: *const u8,
+    separate: Option<&[u8]>,
     length: usize,
-    out: *mut u8,
-    capacity: usize,
+    buffer: &mut [u8],
 ) -> i32 {
-    assert_eq!(controller().masked, 0);
+    controller(|c| assert_eq!(c.masked, 0));
     assert_eq!(owner, canokey_core::runtime::owners::OWNER_NFC);
-    assert_eq!(out, response_buffer());
-    assert_eq!(capacity, apdu::SHORT_REPLY_BYTES);
-    controller().calls += 1;
-    // SAFETY: The fixture caller supplies a live buffer for the ABI byte count.
-    let input = unsafe { core::slice::from_raw_parts(input, length) };
+    assert_eq!(buffer.as_mut_ptr(), response_buffer());
+    assert_eq!(
+        buffer.len(),
+        if separate.is_some() && length <= apdu::SHORT_FRAME_BYTES {
+            apdu::SHORT_REPLY_BYTES
+        } else {
+            apdu::SHORT_FRAME_BYTES
+        }
+    );
+    controller(|c| c.calls += 1);
+    let input = separate.unwrap_or_else(|| &buffer[..length]);
+    assert_eq!(input.len(), length);
     // Read all input before mutating the aliased shared response allocation.
-    if controller().fido {
+    if controller(|c| c.fido) {
         // SAFETY: The transport fixture serializes this call and owns the fake controller state.
         assert_ne!(unsafe { ck_nfc_progress() }, 0);
         if input[1] == apdu::INS_SELECT {
             assert_eq!(length, FIDO_SELECT.len() - 3);
-            // SAFETY: The transport fixture serializes this call and owns the fake controller state.
-            unsafe {
-                out.write(0x90);
-                out.add(1).write(0x00);
-            }
+            buffer[..2].copy_from_slice(&[0x90, 0]);
             return 2;
         }
         let command = apdu::parse(input).unwrap();
         let le = command.info.le.unwrap_or(65536) as usize;
-        if input[1] == 0x10 {
+        let initial = input[1] == 0x10;
+        if initial {
             assert_eq!(input[4], 0);
-            controller().continuation = 0;
-            controller().response_offset = 0;
-            controller().executed_len = input.len();
         } else {
             assert_eq!(&input[..4], &apdu::GET_RESPONSE[..4]);
-            controller().continuation += 1;
-            controller()
-                .get_response_les
-                .push(u32::try_from(le).unwrap());
         }
-        let c = controller();
-        let n = (c.response_total - c.response_offset)
-            .min(c.response_chunk)
-            .min(le);
-        for i in 0..n {
-            // The fixture repeats the byte pattern every 256 bytes.
-            #[allow(clippy::cast_possible_truncation)]
-            let byte = (c.response_offset + i) as u8;
-            // SAFETY: This fixture writes its reply within the caller's live output buffer.
-            unsafe { out.add(i).write(byte) };
-        }
-        c.response_offset += n;
-        // SAFETY: The transport fixture serializes this call and owns the fake controller state.
-        unsafe {
-            out.add(n).write(if c.response_offset < c.response_total {
+        let reply = &mut buffer[..apdu::SHORT_REPLY_BYTES];
+        return controller(|c| {
+            if initial {
+                c.continuation = 0;
+                c.response_offset = 0;
+                c.executed_len = length;
+            } else {
+                c.continuation += 1;
+                c.get_response_les.push(u32::try_from(le).unwrap());
+            }
+            let n = (c.response_total - c.response_offset)
+                .min(c.response_chunk)
+                .min(le);
+            for (i, byte) in reply[..n].iter_mut().enumerate() {
+                // The fixture repeats the byte pattern every 256 bytes.
+                #[allow(clippy::cast_possible_truncation)]
+                let value = (c.response_offset + i) as u8;
+                *byte = value;
+            }
+            c.response_offset += n;
+            reply[n] = if c.response_offset < c.response_total {
                 0x61
             } else {
                 0x90
-            });
-            out.add(n + 1).write(0);
-        }
-        return i32::try_from(n + 2).unwrap();
+            };
+            reply[n + 1] = 0;
+            i32::try_from(n + 2).unwrap()
+        });
     } else {
         assert_eq!(
             input,
-            if input.as_ptr() == out {
+            if separate.is_none() {
                 &SELECT
             } else {
                 &apdu::GET_RESPONSE
@@ -358,38 +357,32 @@ pub(crate) unsafe fn ck_core_exchange(
         );
         // SAFETY: The transport fixture serializes this call and owns the fake controller state.
         assert_ne!(unsafe { ck_nfc_progress() }, 0);
-        if controller().waiting_in_core {
-            controller().now += u32::from(wire::WTX_INTERVAL_MS);
-            let callback = controller().timer.take().unwrap();
+        if controller(|c| c.waiting_in_core) {
+            controller(|c| c.now += u32::from(wire::WTX_INTERVAL_MS));
+            let callback = controller(|c| c.timer.take().unwrap());
             // SAFETY: The fixture invokes the callback it captured from the device timer registration.
             unsafe { callback() };
-            assert_eq!(&controller().tx[..controller().txlen], &[wire::PCB_WTX, 1]);
+            controller(|c| assert_eq!(&c.tx[..c.txlen], &[wire::PCB_WTX, 1]));
         }
-        if controller().reset_in_core {
-            controller().resets_in_core = controller().resets;
+        if controller(|c| c.reset_in_core) {
+            controller(|c| c.resets_in_core = c.resets);
             activate();
             // SAFETY: The transport fixture serializes this call and owns the fake controller state.
             assert_eq!(unsafe { ck_nfc_progress() }, 0);
-            assert_eq!(controller().resets, controller().resets_in_core);
+            controller(|c| assert_eq!(c.resets, c.resets_in_core));
         }
     }
-    for i in 0..RESPONSE_PAYLOAD {
-        // This fixture emits 40 bytes.
-        let byte = u8::try_from(i).unwrap();
-        // SAFETY: This fixture writes its reply within the caller's live output buffer.
-        unsafe { out.add(i).write(byte) };
+    let reply = &mut buffer[..apdu::SHORT_REPLY_BYTES];
+    for (i, byte) in reply[..RESPONSE_PAYLOAD].iter_mut().enumerate() {
+        *byte = u8::try_from(i).unwrap();
     }
-    // SAFETY: The transport fixture serializes this call and owns the fake controller state.
-    unsafe {
-        out.add(RESPONSE_PAYLOAD).write(0x90);
-        out.add(RESPONSE_PAYLOAD + 1).write(0);
-    }
+    reply[RESPONSE_PAYLOAD..RESPONSE_PAYLOAD + 2].copy_from_slice(&[0x90, 0]);
     i32::try_from(RESPONSE_PAYLOAD + 2).unwrap()
 }
 fn poll() {
     // SAFETY: The transport fixture serializes this call and owns the fake controller state.
     unsafe { super::poll::<crate::callback_provider::CallbackProvider>() };
-    if controller().flags[0] & wire::FM_MAIN_TX_DONE != 0 {
+    if controller(|c| c.flags[0] & wire::FM_MAIN_TX_DONE != 0) {
         // Complete the RF send before the fixture advances its clock.
         // SAFETY: The fixture owns the serialized NFC runtime and controller.
         unsafe {
@@ -405,7 +398,7 @@ fn nfc_frame_survives_usb_cleanup_and_is_discarded_on_reinit() {
     use crate::transport::ccid;
 
     let _guard = crate::TRANSPORT_TEST_LOCK.lock().unwrap();
-    *controller() = Controller::new();
+    controller(|c| *c = Controller::new());
     // SAFETY: The fixture serializes both transports and emulates boot with IRQs stopped.
     unsafe {
         ck_nfc_set_mode(0);
@@ -413,21 +406,21 @@ fn nfc_frame_survives_usb_cleanup_and_is_discarded_on_reinit() {
         frame(&COMMAND);
         init::<CallbackProvider>();
         poll();
-        assert_eq!(controller().calls, 0);
+        controller(|c| assert_eq!(c.calls, 0));
 
         frame(&COMMAND);
         ccid::io::ck_ccid_packet_reset();
         poll();
-        assert_eq!(controller().calls, 1);
+        controller(|c| assert_eq!(c.calls, 1));
         poll();
-        assert_eq!(controller().sends, 1);
+        controller(|c| assert_eq!(c.sends, 1));
 
         // The APDU for retransmission must outlive reuse of the RF frame.
-        let reply = controller().tx;
+        let reply = controller(|c| c.tx);
         frame(&[0xa2, 0, 0]);
         poll();
-        assert_eq!(controller().sends, 2);
-        assert_eq!(controller().tx, reply);
+        controller(|c| assert_eq!(c.sends, 2));
+        controller(|c| assert_eq!(c.tx, reply));
         ck_nfc_set_mode(0);
     }
 }
@@ -435,7 +428,7 @@ fn nfc_frame_survives_usb_cleanup_and_is_discarded_on_reinit() {
 #[test]
 fn nfc_up_expires_and_is_rearmed_only_at_boot() {
     let _guard = crate::TRANSPORT_TEST_LOCK.lock().unwrap();
-    *controller() = Controller::new();
+    controller(|c| *c = Controller::new());
     // SAFETY: The fixture owns the serialized NFC runtime and its clock.
     unsafe {
         ck_nfc_set_mode(0);
@@ -444,7 +437,7 @@ fn nfc_up_expires_and_is_rearmed_only_at_boot() {
         init::<crate::callback_provider::CallbackProvider>();
         activate();
         poll();
-        controller().now = NFC_UP_LIMIT_MS - 1;
+        controller(|c| c.now = NFC_UP_LIMIT_MS - 1);
         assert!(take_up());
         activate();
         poll();
@@ -452,12 +445,12 @@ fn nfc_up_expires_and_is_rearmed_only_at_boot() {
 
         // A command checks the deadline even before the next polling iteration.
         ck_nfc_set_mode(1);
-        controller().now = NFC_UP_LIMIT_MS;
+        controller(|c| c.now = NFC_UP_LIMIT_MS);
         assert!(!take_up());
 
         ck_nfc_set_mode(1);
         poll();
-        controller().now = 0;
+        controller(|c| c.now = 0);
         assert!(!take_up());
         ck_nfc_set_mode(1);
         assert!(take_up());
@@ -468,39 +461,47 @@ fn nfc_up_expires_and_is_rearmed_only_at_boot() {
 #[test]
 fn nfc_link_chaining_wtx_reset_and_fido_aggregation() {
     let _guard = crate::TRANSPORT_TEST_LOCK.lock().unwrap();
-    *controller() = Controller::new();
+    controller(|c| *c = Controller::new());
     // SAFETY: The transport fixture serializes this call and owns the fake controller state.
     unsafe { init::<crate::callback_provider::CallbackProvider>() };
     // SAFETY: The transport fixture serializes this call and owns the fake controller state.
     assert_ne!(unsafe { is_nfc() }, 0);
-    assert_eq!(controller().resets, 1);
+    controller(|c| assert_eq!(c.resets, 1));
     frame(&COMMAND);
     poll();
-    assert_eq!(controller().calls, 1);
-    assert_eq!(controller().sends, 0);
+    controller(|c| {
+        assert_eq!(c.calls, 1);
+        assert_eq!(c.sends, 0);
+    });
     poll();
-    assert_eq!(controller().sends, 1);
-    assert_eq!(controller().txlen, 30);
-    assert_eq!(controller().tx[0], 0x12);
+    controller(|c| {
+        assert_eq!(c.sends, 1);
+        assert_eq!(c.txlen, 30);
+        assert_eq!(c.tx[0], 0x12);
+    });
     // The first fragment carries only 29 payload bytes.
     for i in 0..29 {
-        assert_eq!(controller().tx[i + 1], u8::try_from(i).unwrap());
+        controller(|c| assert_eq!(c.tx[i + 1], u8::try_from(i).unwrap()));
     }
     // R-block with the current sequence requests the same chained reply again.
     frame(&[0xa2, 0, 0]);
     poll();
-    assert_eq!(controller().sends, 2);
-    assert_eq!(controller().tx[0], 0x12);
-    assert_eq!(controller().calls, 1);
+    controller(|c| {
+        assert_eq!(c.sends, 2);
+        assert_eq!(c.tx[0], 0x12);
+        assert_eq!(c.calls, 1);
+    });
     frame(&[0xa3, 0, 0]);
     poll();
-    assert_eq!(controller().sends, 3);
-    assert_eq!(controller().txlen, 14);
-    assert_eq!(controller().tx[0], 3);
-    assert_eq!(&controller().tx[12..14], &[0x90, 0]);
-    controller().now += 1000;
+    controller(|c| {
+        assert_eq!(c.sends, 3);
+        assert_eq!(c.txlen, 14);
+        assert_eq!(c.tx[0], 3);
+        assert_eq!(&c.tx[12..14], &[0x90, 0]);
+        c.now += 1000;
+    });
     poll();
-    assert_eq!(controller().resets, 1);
+    controller(|c| assert_eq!(c.resets, 1));
     #[cfg(feature = "usb-ccid")]
     const ALLOCATION: usize = crate::transport::ccid::SHARED_IO_BYTES;
     #[cfg(not(feature = "usb-ccid"))]
@@ -512,92 +513,102 @@ fn nfc_link_chaining_wtx_reset_and_fido_aggregation() {
     }
     activate();
     poll();
-    assert_eq!(controller().resets, 2);
+    controller(|c| assert_eq!(c.resets, 2));
     // SAFETY: The serialized fixture still owns the allocation after reset.
     let released = unsafe { core::slice::from_raw_parts(response_buffer(), ALLOCATION) };
     assert!(released.iter().all(|&byte| byte == 0));
-    controller().waiting_in_core = true;
+    controller(|c| c.waiting_in_core = true);
     frame(&COMMAND);
     poll();
-    let sent = controller().sends;
+    let sent = controller(|c| c.sends);
     poll();
-    assert_eq!(controller().sends, sent);
+    controller(|c| assert_eq!(c.sends, sent));
     // WTX echo releases the reply withheld during applet execution.
     frame(&[wire::PCB_WTX, 1, 0, 0]);
     poll();
-    assert_eq!(controller().sends, sent + 1);
-    assert_eq!(controller().tx[0], 0x12);
-    controller().waiting_in_core = false;
+    controller(|c| {
+        assert_eq!(c.sends, sent + 1);
+        assert_eq!(c.tx[0], 0x12);
+        c.waiting_in_core = false;
+    });
     activate();
     poll();
-    controller().reset_in_core = true;
+    controller(|c| c.reset_in_core = true);
     frame(&COMMAND);
     poll();
-    let sent = controller().sends;
-    assert_eq!(controller().resets, controller().resets_in_core);
+    let sent = controller(|c| c.sends);
+    controller(|c| assert_eq!(c.resets, c.resets_in_core));
     poll();
-    assert_eq!(controller().resets, controller().resets_in_core + 1);
-    assert_eq!(controller().sends, sent);
-    controller().reset_in_core = false;
+    controller(|c| {
+        assert_eq!(c.resets, c.resets_in_core + 1);
+        assert_eq!(c.sends, sent);
+        c.reset_in_core = false;
+    });
     activate();
     frame(&COMMAND);
     poll();
-    let calls = controller().calls;
+    let calls = controller(|c| c.calls);
     poll();
-    assert_eq!(controller().calls, calls + 1);
+    controller(|c| assert_eq!(c.calls, calls + 1));
     poll();
-    assert_eq!(controller().masked, 0);
+    controller(|c| assert_eq!(c.masked, 0));
     activate();
     poll();
-    controller().fido = true;
+    controller(|c| c.fido = true);
     frame(&FIDO_SELECT);
     poll();
     poll();
-    assert_eq!(controller().txlen, 3);
-    assert_eq!(controller().tx[1], 0x90);
+    controller(|c| {
+        assert_eq!(c.txlen, 3);
+        assert_eq!(c.tx[1], 0x90);
+    });
     frame(&FIDO_EXTENDED);
     poll();
     poll();
     let mut collected = [0; RESPONSE_PAYLOAD * 2 + 2];
     let mut total = 0;
     for blocks in 0..8 {
-        let c = controller();
-        let n = c.txlen - 1;
-        collected[total..total + n].copy_from_slice(&c.tx[1..c.txlen]);
-        total += n;
-        if c.tx[0] & 0x10 == 0 {
+        let pcb = controller(|c| {
+            let n = c.txlen - 1;
+            collected[total..total + n].copy_from_slice(&c.tx[1..c.txlen]);
+            total += n;
+            c.tx[0]
+        });
+        if pcb & 0x10 == 0 {
             break;
         }
         assert!(blocks < 7);
-        let sequence = (c.tx[0] ^ 1) & 1;
+        let sequence = (pcb ^ 1) & 1;
         frame(&[0xa2 | sequence, 0, 0]);
         poll();
-        if controller().continuation == 1 && total == RESPONSE_PAYLOAD {
+        if controller(|c| c.continuation == 1 && total == RESPONSE_PAYLOAD) {
             poll();
         }
     }
     assert_eq!(total, collected.len());
-    assert_eq!(controller().continuation, 1);
+    controller(|c| assert_eq!(c.continuation, 1));
     for (i, byte) in collected[..RESPONSE_PAYLOAD * 2].iter().enumerate() {
         // This fixture checks two 40-byte payloads.
         assert_eq!(*byte, u8::try_from(i).unwrap());
     }
     assert_eq!(&collected[RESPONSE_PAYLOAD * 2..], &[0x90, 0]);
-    controller().fido = false;
+    controller(|c| c.fido = false);
     activate();
     poll();
-    controller().waiting_in_core = true;
+    controller(|c| c.waiting_in_core = true);
     frame(&COMMAND);
     poll();
-    let sent = controller().sends;
-    let resets = controller().resets;
-    controller().now += 200;
+    let sent = controller(|c| c.sends);
+    let resets = controller(|c| c.resets);
+    controller(|c| c.now += 200);
     poll();
-    assert_eq!(controller().resets, resets + 1);
-    assert_eq!(controller().sends, sent);
+    controller(|c| {
+        assert_eq!(c.resets, resets + 1);
+        assert_eq!(c.sends, sent);
+    });
     // SAFETY: The transport fixture serializes this call and owns the fake controller state.
     assert_eq!(unsafe { ck_nfc_progress() }, 0);
-    assert_eq!(controller().masked, 0);
+    controller(|c| assert_eq!(c.masked, 0));
     // Release the mode latch so the serialized USB fixture can run afterwards.
     // SAFETY: The transport fixture serializes this call and owns the fake controller state.
     unsafe { ck_nfc_set_mode(0) };
@@ -615,10 +626,10 @@ fn exchange_blocks(command: &[u8], mut number: u8, repeat: bool) -> (std::vec::V
         poll();
         if index + 1 < count {
             if repeat {
-                let writes = stage().writes;
+                let writes = stage(|s| s.writes);
                 frame(&packet);
                 poll();
-                assert_eq!(stage().writes, writes);
+                stage(|s| assert_eq!(s.writes, writes));
             }
             number ^= 1;
         }
@@ -626,19 +637,20 @@ fn exchange_blocks(command: &[u8], mut number: u8, repeat: bool) -> (std::vec::V
     poll();
     let mut result = std::vec::Vec::new();
     for _ in 0..3000 {
-        let c = controller();
-        result.extend_from_slice(&c.tx[1..c.txlen]);
-        number = (c.tx[0] ^ 1) & 1;
-        if c.tx[0] & 0x10 == 0 {
+        let (pcb, sent) = controller(|c| {
+            result.extend_from_slice(&c.tx[1..c.txlen]);
+            (c.tx[0], c.sends)
+        });
+        number = (pcb ^ 1) & 1;
+        if pcb & 0x10 == 0 {
             return (result, number);
         }
-        let sent = c.sends;
         frame(&[0xa2 | number, 0, 0]);
         poll();
-        if controller().sends == sent {
+        if controller(|c| c.sends == sent) {
             poll(); // Internal GET RESPONSE computed, then released to RF.
         }
-        assert_eq!(controller().sends, sent + 1);
+        controller(|c| assert_eq!(c.sends, sent + 1));
     }
     panic!("NFC response did not terminate");
 }
@@ -655,12 +667,14 @@ fn large_requests_finite_le_remainder_and_staged_reset() {
         Some(65535),
         Some(65536),
     ] {
-        *controller() = Controller::new();
+        controller(|c| *c = Controller::new());
         // SAFETY: The transport fixture serializes this call and owns the fake controller state.
         unsafe { init::<crate::callback_provider::CallbackProvider>() };
-        controller().fido = true;
-        controller().response_total = 700;
-        controller().response_chunk = 256;
+        controller(|c| {
+            c.fido = true;
+            c.response_total = 700;
+            c.response_chunk = 256;
+        });
         let mut command = std::vec![0x80, 0x10, 0, 0, 0, 0x03, 0x00];
         command.resize(7 + 768, 0x5a);
         if let Some(limit) = le {
@@ -669,13 +683,13 @@ fn large_requests_finite_le_remainder_and_staged_reset() {
             let wire_limit = limit as u16;
             command.extend_from_slice(&wire_limit.to_be_bytes());
         }
-        let closed = stage().closes;
+        let closed = stage(|s| s.closes);
         let (result, number) = exchange_blocks(&command, 0, true);
         let emitted = le.unwrap_or(65536).min(700) as usize;
-        assert_eq!(controller().executed_len, command.len());
-        assert_eq!(stage().closes, closed + 1);
-        assert!(!stage().held);
-        assert!(stage().bytes.iter().all(|byte| *byte == 0));
+        controller(|c| assert_eq!(c.executed_len, command.len()));
+        stage(|s| assert_eq!(s.closes, closed + 1));
+        stage(|s| assert!(!s.held));
+        stage(|s| assert!(s.bytes.iter().all(|byte| *byte == 0)));
         assert_eq!(result.len(), emitted + 2);
         assert_eq!(
             &result[emitted..],
@@ -692,7 +706,7 @@ fn large_requests_finite_le_remainder_and_staged_reset() {
             assert_eq!(*byte, expected);
         }
         if le == Some(257) {
-            assert_eq!(controller().get_response_les, [1]);
+            controller(|c| assert_eq!(c.get_response_les, [1]));
         }
         if emitted < 700 {
             // Finite Le must preserve pending bytes for a reader's continuation.
@@ -707,18 +721,18 @@ fn large_requests_finite_le_remainder_and_staged_reset() {
         // SAFETY: The transport fixture serializes this call and owns the fake controller state.
         unsafe { ck_nfc_set_mode(0) };
     }
-    *controller() = Controller::new();
+    controller(|c| *c = Controller::new());
     // SAFETY: The transport fixture serializes this call and owns the fake controller state.
     unsafe { init::<crate::callback_provider::CallbackProvider>() };
-    controller().fido = true;
+    controller(|c| c.fido = true);
     let mut packet = std::vec![0x12, 0x80, 0x10, 0, 0, 0, 0x03, 0x00];
     packet.extend_from_slice(&[0x5a; 20]);
     packet.extend_from_slice(&[0, 0]);
     for during_write in [false, true] {
-        let closes = stage().closes;
-        let calls = controller().calls;
-        let sends = controller().sends;
-        controller().reset_in_stage_write = during_write;
+        let closes = stage(|s| s.closes);
+        let calls = controller(|c| c.calls);
+        let sends = controller(|c| c.sends);
+        controller(|c| c.reset_in_stage_write = during_write);
         packet[0] = if during_write {
             wire::PCB_I
         } else {
@@ -726,17 +740,17 @@ fn large_requests_finite_le_remainder_and_staged_reset() {
         };
         frame(&packet);
         poll();
-        assert_eq!(controller().calls, calls);
+        controller(|c| assert_eq!(c.calls, calls));
         if during_write {
-            assert_eq!(controller().sends, sends);
+            controller(|c| assert_eq!(c.sends, sends));
         } else {
-            assert!(stage().held);
+            stage(|s| assert!(s.held));
             activate();
         }
         poll();
-        assert!(!stage().held);
-        assert_eq!(stage().closes, closes + 1);
-        assert!(stage().bytes.iter().all(|byte| *byte == 0));
+        stage(|s| assert!(!s.held));
+        stage(|s| assert_eq!(s.closes, closes + 1));
+        stage(|s| assert!(s.bytes.iter().all(|byte| *byte == 0)));
     }
     // SAFETY: The transport fixture serializes this call and owns the fake controller state.
     unsafe { ck_nfc_set_mode(0) };
