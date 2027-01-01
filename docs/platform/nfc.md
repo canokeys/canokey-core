@@ -6,10 +6,15 @@ CanoKey Air always starts in NFC mode.
 
 `runtime::nfc` owns ISO-DEP block numbers, bounded command delivery, chaining,
 duplicate suppression and at most two packet retransmissions. Dual-interface
-products stop USB before reusing the CCID buffer. Air has its own 261-byte
-APDU buffer. Both enter the shared Core as owner 4 and use a 27-byte tail
-for inline envelopes. Selected
-standalone FIDO bodies above 279 bytes use transient PKE staging, up to 1296 bytes.
+products stop USB before lending the foreground CCID receiver storage to
+the RF frame. The USB IRQ mailboxes stay separate. The CCID response buffer
+holds the APDU independently so that a new RF frame cannot overwrite a reply
+needed for retransmission. Rebinding the frame requires the NFC IRQ lock and
+no outstanding frame loan. Returning to USB requires a reset.
+
+Air has its own RF frame and 261-byte APDU buffer. Both configurations enter
+the shared Core as owner 4 and use a 27-byte tail for inline envelopes.
+Selected standalone FIDO bodies above 279 bytes use transient PKE staging, up to 1296 bytes.
 Each FIDO extended command's Le controls continuous response aggregation. Core
 GET RESPONSE owns the actual response cursor. The facade removes intermediate
 61xx trailers only in this compatibility mode.

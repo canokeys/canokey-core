@@ -143,6 +143,7 @@ struct NfcState {
 
 // The mode query and IRQ can run before main-loop polling. Use a boot value
 // and borrow only the required field across each call.
+#[cfg(not(feature = "usb-device"))]
 static mut NFC_FRAME: [u8; FSC] = [0x00; FSC];
 static mut NFC: NfcState = NfcState {
     active: false,
@@ -422,6 +423,11 @@ unsafe fn reset_link<P: Provider>() {
 pub unsafe fn ck_nfc_set_mode(active: u8) {
     // SAFETY: The mode latch is set at boot before enabling controller IRQs.
     unsafe {
+        #[cfg(feature = "usb-device")]
+        if active == 0 && NFC.active {
+            NFC.io = Io::new(0, None);
+            crate::transport::ccid::release_nfc_frame();
+        }
         NFC.active = active != 0;
         #[cfg(feature = "nfc-presence")]
         {
@@ -433,6 +439,7 @@ pub unsafe fn ck_nfc_set_mode(active: u8) {
 ///
 /// # Safety
 /// Use the installed Provider on the serialized main loop during NFC startup.
+/// No CCID transaction or loan from a previous NFC session may be live.
 pub unsafe fn init<P: Provider>() {
     // SAFETY: The NFC main loop owns the APDU buffer and link; chip access is serialized by the NFC I/O lock.
     unsafe {
@@ -444,7 +451,11 @@ pub unsafe fn init<P: Provider>() {
         let now = ck_nfc_io_now();
         // Drop the previous binding before taking the sole static reference.
         NFC.io = Io::new(now, None);
-        NFC.io = Io::new(now, Some(&mut *core::ptr::addr_of_mut!(NFC_FRAME)));
+        #[cfg(feature = "usb-device")]
+        let frame = crate::transport::ccid::bind_nfc_frame();
+        #[cfg(not(feature = "usb-device"))]
+        let frame = &mut *core::ptr::addr_of_mut!(NFC_FRAME);
+        NFC.io = Io::new(now, Some(frame));
         NFC.generation = 0;
         ck_nfc_io_unlock(mask);
         reset_link::<P>();

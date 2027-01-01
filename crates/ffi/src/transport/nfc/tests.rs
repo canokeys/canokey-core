@@ -398,6 +398,39 @@ fn poll() {
         }
     }
 }
+#[cfg(feature = "usb-device")]
+#[test]
+fn nfc_frame_survives_usb_cleanup_and_is_discarded_on_reinit() {
+    use crate::callback_provider::CallbackProvider;
+    use crate::transport::ccid;
+
+    let _guard = crate::TRANSPORT_TEST_LOCK.lock().unwrap();
+    *controller() = Controller::new();
+    // SAFETY: The fixture serializes both transports and emulates boot with IRQs stopped.
+    unsafe {
+        ck_nfc_set_mode(0);
+        init::<CallbackProvider>();
+        frame(&COMMAND);
+        init::<CallbackProvider>();
+        poll();
+        assert_eq!(controller().calls, 0);
+
+        frame(&COMMAND);
+        ccid::io::ck_ccid_packet_reset();
+        poll();
+        assert_eq!(controller().calls, 1);
+        poll();
+        assert_eq!(controller().sends, 1);
+
+        // The APDU for retransmission must outlive reuse of the RF frame.
+        let reply = controller().tx;
+        frame(&[0xa2, 0, 0]);
+        poll();
+        assert_eq!(controller().sends, 2);
+        assert_eq!(controller().tx, reply);
+        ck_nfc_set_mode(0);
+    }
+}
 #[cfg(feature = "nfc-presence")]
 #[test]
 fn nfc_up_expires_and_is_rearmed_only_at_boot() {

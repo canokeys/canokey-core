@@ -8,14 +8,55 @@ use canokey_protocol::ccid::HEADER;
 use crate::entry::{Provider, engine};
 use canokey_core::runtime::owners::OWNER_CCID;
 
-crate::lazy_state!(
-    CCID,
-    CCID_READY,
-    Transport,
-    Transport::new(),
-    initialize_ccid,
-    ccid
-);
+// A stopped USB controller has no further use for the foreground CCID
+// receiver. Its IRQ mailboxes and the APDU reply remain separate. An
+// explicit tag keeps the mode check disjoint from the borrowed RF bytes.
+#[cfg_attr(all(feature = "nfc", feature = "usb-device"), repr(C, u8))]
+enum Receiver {
+    Ccid(Transport),
+    #[cfg(all(feature = "nfc", feature = "usb-device"))]
+    Nfc([u8; size_of::<Transport>()]),
+}
+static mut RECEIVER: Receiver = Receiver::Ccid(Transport::new());
+
+unsafe fn ccid() -> Option<&'static mut Transport> {
+    // SAFETY: Only the serialized foreground accesses the tag. Match the
+    // raw place without borrowing the whole enum while NFC owns the frame.
+    unsafe {
+        match *core::ptr::addr_of_mut!(RECEIVER) {
+            Receiver::Ccid(ref mut transport) => Some(transport),
+            #[cfg(all(feature = "nfc", feature = "usb-device"))]
+            Receiver::Nfc(_) => None,
+        }
+    }
+}
+
+#[cfg(all(feature = "nfc", feature = "usb-device"))]
+pub(super) unsafe fn bind_nfc_frame() -> &'static mut [u8; canokey_protocol::nfc::MAX_FRAME_BYTES] {
+    const _: () = assert!(canokey_protocol::nfc::MAX_FRAME_BYTES <= size_of::<Transport>());
+    // SAFETY: USB is stopped, no poll is live and the caller dropped the old
+    // frame under the NFC lock. Initialize the entire former CCID payload.
+    unsafe {
+        RECEIVER = Receiver::Nfc([0; size_of::<Transport>()]);
+        let Receiver::Nfc(bytes) = &mut *core::ptr::addr_of_mut!(RECEIVER) else {
+            unreachable!()
+        };
+        bytes.first_chunk_mut().unwrap()
+    }
+}
+
+#[cfg(all(feature = "nfc", feature = "usb-device"))]
+pub(super) unsafe fn release_nfc_frame() {
+    // SAFETY: Boot mode selection runs before either IRQ can fire and the
+    // caller has already released the NFC I/O binding.
+    unsafe {
+        if let Receiver::Nfc(ref mut bytes) = *core::ptr::addr_of_mut!(RECEIVER) {
+            canokey_platform_api::MemoryBackend.wipe(bytes);
+            RECEIVER = Receiver::Ccid(Transport::new());
+        }
+    }
+}
+
 static mut GENERATION: u32 = u32::MAX;
 // Endpoint-owned bytes are outside Transport. Polling/timeout may mutably
 // borrow Transport while the USB IRQ reads this buffer through its TX lease.
@@ -155,7 +196,7 @@ pub unsafe extern "C" fn ck_ccid_idle() -> u8 {
             GENERATION == ck_ccid_io_generation()
                 && ck_ccid_io_pending() == 0
                 && ck_ccid_io_idle() != 0
-                && ccid().completed_transaction()
+                && ccid().is_some_and(|transport| transport.completed_transaction())
                 && engine::can_preempt(),
         )
     }
@@ -216,10 +257,11 @@ pub(crate) unsafe fn service_reset<P: Provider>() -> bool {
             return false;
         }
         // A CCID-only interface reset cannot revoke a live WebUSB transfer.
-        if ccid().owns_reply_buffer() {
+        let Some(transport) = ccid() else { return true };
+        if transport.owns_reply_buffer() {
             wipe_shared();
         }
-        ccid().reset(&mut Platform::<P> {
+        transport.reset(&mut Platform::<P> {
             generation,
             provider: core::marker::PhantomData,
         });
@@ -245,7 +287,7 @@ pub unsafe fn poll<P: Provider>() {
             generation,
             provider: core::marker::PhantomData,
         };
-        let transport = ccid();
+        let Some(transport) = ccid() else { return };
         // Foreign HID RX/TX permits only independent
         // control replies and refused-body drain, never shared APDU execution.
         let busy = hid_busy();
@@ -327,7 +369,7 @@ pub unsafe fn presence_progress<P: Provider>() {
         if GENERATION != generation || ck_ccid_io_idle() == 0 {
             return;
         }
-        let transport = ccid();
+        let Some(transport) = ccid() else { return };
         retire_reply(transport);
         let mut platform = Platform::<P> {
             generation,
@@ -360,6 +402,23 @@ pub unsafe fn presence_progress<P: Provider>() {
                 }
             }
         }
+    }
+}
+
+#[cfg(all(test, feature = "nfc", feature = "usb-device"))]
+#[test]
+fn receiver_has_one_owner_and_rebinds_cleanly() {
+    let _guard = crate::TRANSPORT_TEST_LOCK.lock().unwrap();
+    // SAFETY: Neither IRQ nor foreground polling runs in this fixture.
+    // End each frame loan before replacing the receiver.
+    unsafe {
+        let frame = bind_nfc_frame();
+        frame.fill(0xa5);
+        assert!(ccid().is_none());
+        assert!(frame.iter().all(|byte| *byte == 0xa5));
+        assert!(bind_nfc_frame().iter().all(|byte| *byte == 0));
+        release_nfc_frame();
+        assert!(ccid().unwrap().completed_transaction());
     }
 }
 

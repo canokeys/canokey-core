@@ -238,6 +238,24 @@ pub(super) fn run() {
     hw(|h| h.masked = 0);
     transport::device_hooks(elapsed, || true);
     assert_eq!(unsafe { engine::install::<Fake>() }, 0);
+    // Inject a late USB reset after the RF IRQ queues a frame. Servicing
+    // stale USB work must leave the frame and the selected applet intact.
+    let number = reset();
+    super::portable_nfc::input(&packet(canokey_protocol::nfc::PCB_I | number, AGREEMENT));
+    unsafe {
+        let mask = ck_usb_dcd_lock();
+        usb::bus_reset();
+        ck_usb_dcd_unlock(mask);
+        usb::service::<Fake>();
+        ccid::poll::<Fake>();
+        usb::progress::<Fake>();
+        nfc::poll::<Fake>();
+        nfc::poll::<Fake>();
+    }
+    let reply = super::portable_nfc::response();
+    assert_eq!(reply[1], 0);
+    assert_eq!(KEYS.get(), 2);
+
     for body_bytes in [291, canokey_core::config::CTAP_MAX_REQUEST] {
         run_length(body_bytes);
     }

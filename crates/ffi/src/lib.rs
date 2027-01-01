@@ -17,7 +17,7 @@ extern crate std;
 static TRANSPORT_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 // Runtime entrypoints use the same serialized, lazy BSS initialization
 // pattern. Keeping it in one macro prevents the READY flag and constructor
-// safety contract from drifting between CORE, CCID and HID state.
+// safety contract from drifting between CORE and HID state.
 #[macro_export]
 macro_rules! lazy_state {
     ($state:ident, $ready:ident, $ty:ty, $init:expr, $initializer:ident, $getter:ident) => {
