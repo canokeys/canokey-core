@@ -223,17 +223,19 @@ impl Response {
 /// Private material is wiped on applet/session reset, never persisted.
 // Keep the PIN owner at the front for compact Thumb-1 field addressing. This
 // explicit volatile layout is neither serialized nor exposed through a C ABI.
+// Group the byte flags and place auth_response before the 8-byte-aligned
+// upload state to avoid padding on 32-bit targets.
 #[repr(C)]
 pub struct Session {
     pin: canokey_ctap::client_pin::Session<u8>,
     pub(crate) presence: crate::runtime::presence::Request,
     pin_attempts: canokey_ctap::client_pin::retry::Attempts,
+    pending_registration: registration::Pending,
     sm2: settings::Sm2,
+    auth_response: Option<Response>,
     upload: large_blob::Upload,
     management: management::Cursor,
     assertion: resident::Assertion,
-    auth_response: Option<Response>,
-    pending_registration: registration::Pending,
 }
 impl Default for Session {
     fn default() -> Self {
@@ -246,12 +248,12 @@ impl Session {
             pin: canokey_ctap::client_pin::Session::empty(0x00),
             presence: crate::runtime::presence::Request::new(),
             pin_attempts: canokey_ctap::client_pin::retry::Attempts::new(),
+            pending_registration: registration::Pending::empty(),
             sm2: settings::Sm2::DEFAULT,
+            auth_response: None,
             upload: large_blob::Upload::new(),
             management: management::Cursor::new(),
             assertion: resident::Assertion::new(),
-            auth_response: None,
-            pending_registration: registration::Pending::empty(),
         }
     }
     #[inline(never)]
