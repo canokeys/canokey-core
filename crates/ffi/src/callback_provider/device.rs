@@ -68,7 +68,7 @@ unsafe extern "C" {
 #[cfg(feature = "ctap")]
 // Keep WINK timing out of LLVM's merged transport globals.
 #[cfg_attr(target_os = "none", unsafe(link_section = ".bss.ck_device_presence"))]
-static mut PRESENCE: canokey_platform_api::Wink = canokey_platform_api::Wink::new();
+static PRESENCE: canokey_platform_api::Wink = canokey_platform_api::Wink::new();
 
 // Main loop only, including while neither transport owns a core session.
 #[cfg(all(feature = "ctap", feature = "callback-provider"))]
@@ -79,9 +79,8 @@ pub unsafe fn presence_sample<R: DeviceRuntime>() {
     }
     // SAFETY: The device adapter is used by the serialized board loop with its callbacks installed.
     unsafe {
-        let poll = &mut *core::ptr::addr_of_mut!(PRESENCE);
-        if let Some(on) = poll.sample(ck_platform_now()) {
-            if !poll.active() {
+        if let Some(on) = PRESENCE.sample(ck_platform_now()) {
+            if !PRESENCE.active() {
                 idle_led::<R>();
             } else {
                 ck_platform_led(u8::from(on));
@@ -172,10 +171,7 @@ impl<R: DeviceRuntime> Device for DeviceBackend<R> {
     }
     #[cfg(feature = "ctap")]
     fn wink(&mut self) {
-        // SAFETY: The device adapter is used by the serialized board loop with its callbacks installed.
-        unsafe {
-            (&mut *core::ptr::addr_of_mut!(PRESENCE)).start(ck_platform_now());
-        }
+        PRESENCE.start(self.now());
     }
     fn keepalive(&mut self, waiting: bool) {
         #[cfg(feature = "nfc")]
@@ -224,10 +220,7 @@ impl<R: DeviceRuntime> Device for DeviceBackend<R> {
     }
     fn touched(&mut self) -> bool {
         #[cfg(feature = "ctap")]
-        // SAFETY: The device adapter is used by the serialized board loop with its callbacks installed.
-        unsafe {
-            (&mut *core::ptr::addr_of_mut!(PRESENCE)).clear();
-        }
+        PRESENCE.clear();
         #[cfg(feature = "platform-device")]
         {
             // SAFETY: The device adapter is used by the serialized board loop with its callbacks installed.

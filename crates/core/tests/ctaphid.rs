@@ -401,16 +401,21 @@ fn unsupported_commands_are_rejected_without_acquiring_request_storage() {
 
 #[test]
 fn wink_led_deadline_survives_clock_wrap() {
-    for start in [0, u32::MAX - 10] {
-        let mut wink = canokey_platform_api::Wink::new();
+    for start in [0, u32::MAX - 10, u32::MAX] {
+        let wink = canokey_platform_api::Wink::new();
+        assert_eq!(wink.sample(start), None);
         wink.start(start);
         assert_eq!(wink.sample(start), Some(true));
         assert_eq!(wink.sample(start.wrapping_add(50)), Some(false));
+        assert!(wink.active());
         assert_eq!(wink.sample(start.wrapping_add(100)), Some(true));
         assert_eq!(wink.sample(start.wrapping_add(1_000)), Some(false));
         assert!(!wink.active());
         assert_eq!(wink.sample(start.wrapping_add(1_001)), None);
         wink.start(start);
+        let next = start.wrapping_add(1_000);
+        wink.start(next);
+        assert_eq!(wink.sample(next), Some(true));
         wink.clear();
         assert_eq!(wink.sample(start), None);
     }

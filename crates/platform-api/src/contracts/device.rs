@@ -82,20 +82,32 @@ const WINK_MS: u32 = 1_000;
 #[cfg(feature = "ctap")]
 const WINK_INTERVAL_MS: u32 = 50;
 
-/// LED timing for CTAPHID WINK, serviced by the main loop.
+#[cfg(feature = "ctap")]
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+
+/// LED timing for CTAPHID WINK. The serialized foreground calls start,
+/// sample and clear. Relaxed scalar access avoids borrowing mutable globals.
+/// The two fields do not publish any other data or synchronize callbacks.
 #[cfg(feature = "ctap")]
 pub struct Wink {
-    started: Option<u32>,
+    started: AtomicU32,
+    active: AtomicBool,
 }
 
 #[cfg(feature = "ctap")]
 impl Wink {
     pub const fn new() -> Self {
-        Self { started: None }
+        Self {
+            started: AtomicU32::new(0),
+            active: AtomicBool::new(false),
+        }
     }
 
-    pub fn sample(&mut self, now: u32) -> Option<bool> {
-        let elapsed = now.wrapping_sub(self.started?);
+    pub fn sample(&self, now: u32) -> Option<bool> {
+        if !self.active() {
+            return None;
+        }
+        let elapsed = now.wrapping_sub(self.started.load(Relaxed));
         if elapsed >= WINK_MS {
             self.clear();
             return Some(false);
@@ -104,14 +116,15 @@ impl Wink {
     }
 
     pub fn active(&self) -> bool {
-        self.started.is_some()
+        self.active.load(Relaxed)
     }
 
-    pub fn start(&mut self, now: u32) {
-        self.started = Some(now);
+    pub fn start(&self, now: u32) {
+        self.started.store(now, Relaxed);
+        self.active.store(true, Relaxed);
     }
 
-    pub fn clear(&mut self) {
-        self.started = None;
+    pub fn clear(&self) {
+        self.active.store(false, Relaxed);
     }
 }

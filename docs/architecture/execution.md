@@ -13,8 +13,12 @@ firmware has separate mailboxes, response storage and reset counters.
 
 ## From boot to the first command
 
-Follow [device::run_with](../../crates/ffi/src/runtime/device.rs) from the
-platform's `ck_device_main`. The diagram follows a successful boot with the
+From the platform's `ck_device_main`, follow [`Boot::prepare` and
+`Boot::run`](../../crates/ffi/src/runtime/device.rs). The board prepares once
+with a fixed Provider. Boot can repeat mode selection after recovery. Starting
+either USB or NFC consumes the startup owner.
+
+The diagram follows a successful boot with the
 relevant features enabled. [Boot policy](../platform/device.md) covers first
 provisioning, failures and settings changes.
 
@@ -64,6 +68,11 @@ A relaxed atomic load answers a single question such as "is a packet queued?"
 It grants no access to the bytes. Check the generation, copy the packet and
 arrival tick, wipe the mailbox and rearm OUT under the same mask. A packet
 arriving after an empty snapshot waits for the next poll.
+
+[`Wink`](../../crates/platform-api/src/contracts/device.rs) stores an active flag
+and a full-width start tick. Only the foreground updates or samples them.
+An off interval still belongs to WINK. At expiry the foreground returns the LED
+to idle policy once. A touch clears WINK before the board samples presence.
 
 ## USB endpoint ownership
 
