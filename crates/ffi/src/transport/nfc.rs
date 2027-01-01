@@ -326,17 +326,13 @@ unsafe fn dispatch<P: Provider>(request: &mut Request, buffer: *mut u8) -> Outco
 #[cfg(not(test))]
 fn execution_live() -> bool {
     // SAFETY: The NFC main loop owns the APDU buffer and link; chip access is serialized by the NFC I/O lock.
-    unsafe { with_io(|io, _, _| io.generation() == NFC.generation && io.live()) }
+    unsafe { with_io(|io, _| io.generation() == NFC.generation && io.live()) }
 }
-unsafe fn with_io<T>(f: impl FnOnce(&mut Io, &mut Hardware, u32) -> T) -> T {
+unsafe fn with_io<T>(f: impl FnOnce(&mut Io, &mut Hardware) -> T) -> T {
     // SAFETY: The NFC chip callbacks are installed; shared chip state is accessed under the NFC I/O lock.
     unsafe {
         let mask = ck_nfc_io_lock();
-        let result = f(
-            &mut *core::ptr::addr_of_mut!(NFC.io),
-            &mut Hardware,
-            ck_nfc_io_now(),
-        );
+        let result = f(&mut *core::ptr::addr_of_mut!(NFC.io), &mut Hardware);
         ck_nfc_io_unlock(mask);
         result
     }
@@ -352,7 +348,7 @@ pub unsafe fn is_nfc() -> u8 {
 #[cfg(any(test, feature = "usb-device", feature = "device-runtime"))]
 pub unsafe extern "C" fn ck_nfc_progress() -> u8 {
     // SAFETY: The NFC I/O lock protects the IRQ-owned execution flags until the snapshot is read.
-    unsafe { with_io(|io, _, _| io.live() as u8) }
+    unsafe { with_io(|io, _| io.live() as u8) }
 }
 /// Consume the user presence established by NFC power-on.
 ///
@@ -373,9 +369,9 @@ pub unsafe fn take_up() -> bool {
 pub unsafe fn nfc_handler() {
     // SAFETY: The NFC chip callbacks are installed; shared chip state is accessed under the NFC I/O lock.
     unsafe {
-        with_io(|io, chip, now| {
+        with_io(|io, chip| {
             if NFC.active {
-                io.interrupt(now, chip);
+                io.interrupt(ck_nfc_io_now(), chip);
             } else {
                 let _ = chip.read(wire::FM_REG_MAIN_IRQ, &mut [0; wire::FM_IRQ_BYTES]);
             }
@@ -385,7 +381,7 @@ pub unsafe fn nfc_handler() {
 unsafe extern "C" fn timer() {
     // SAFETY: The NFC chip callbacks are installed; shared chip state is accessed under the NFC I/O lock.
     unsafe {
-        with_io(|io, chip, _| {
+        with_io(|io, chip| {
             if NFC.active {
                 io.wtx_timeout(chip);
                 if io.live() {
@@ -459,13 +455,13 @@ pub unsafe fn init<P: Provider>() {
         NFC.generation = 0;
         ck_nfc_io_unlock(mask);
         reset_link::<P>();
-        with_io(|io, chip, now| io.poll(now, false, chip));
+        with_io(|io, chip| io.poll(ck_nfc_io_now(), false, chip));
     }
 }
 unsafe fn fault() {
     // SAFETY: The NFC main loop owns the APDU buffer and link; chip access is serialized by the NFC I/O lock.
     unsafe {
-        with_io(|io, _, _| {
+        with_io(|io, _| {
             if io.generation() == NFC.generation {
                 io.fault();
             }
@@ -475,7 +471,7 @@ unsafe fn fault() {
 unsafe fn send(packet: &Packet) {
     // SAFETY: The NFC main loop owns the APDU buffer and link; chip access is serialized by the NFC I/O lock.
     unsafe {
-        with_io(|io, chip, _| {
+        with_io(|io, chip| {
             if io.generation() == NFC.generation && !io.send(packet, chip) {
                 io.fault();
             }
@@ -485,7 +481,7 @@ unsafe fn send(packet: &Packet) {
 unsafe fn execute<P: Provider>(continuation: Option<&[u8]>) {
     // SAFETY: The NFC main loop owns the APDU buffer and link; chip access is serialized by the NFC I/O lock.
     unsafe {
-        let started = with_io(|io, _, _| {
+        let started = with_io(|io, _| {
             if io.generation() != NFC.generation || !io.begin_execution() {
                 return false;
             }
@@ -510,7 +506,8 @@ unsafe fn execute<P: Provider>(continuation: Option<&[u8]>) {
             (&mut *core::ptr::addr_of_mut!(NFC.budget)).begin(outcome.info.as_ref(), outcome.fido);
             outcome.length
         };
-        with_io(|io, _, now| {
+        with_io(|io, _| {
+            let now = ck_nfc_io_now();
             ck_nfc_io_schedule(None, 0);
             io.computed(now);
         });
@@ -550,7 +547,7 @@ unsafe fn send_response(retry: Option<Response>) {
     // SAFETY: Link keeps the committed I-block in the main-loop APDU
     // response window. I/O copies it before the borrowed slice expires.
     unsafe {
-        with_io(|io, chip, _| {
+        with_io(|io, chip| {
             if io.generation() != NFC.generation {
                 return;
             }
@@ -580,7 +577,7 @@ unsafe fn receive<P: Provider>() -> Option<Result<Event, canokey_core::runtime::
     // SAFETY: The main loop owns Link and the APDU buffer. The frame loan
     // removes the only backing reference from Io until we return it.
     unsafe {
-        let frame = with_io(|io, _, _| {
+        let frame = with_io(|io, _| {
             if io.generation() != NFC.generation {
                 None
             } else {
@@ -606,7 +603,7 @@ unsafe fn receive<P: Provider>() -> Option<Result<Event, canokey_core::runtime::
                 Ok(())
             },
         );
-        with_io(|io, _, _| io.return_frame(frame)).then_some(event)
+        with_io(|io, _| io.return_frame(frame)).then_some(event)
     }
 }
 ///
@@ -619,7 +616,8 @@ pub unsafe fn poll<P: Provider>() {
             return;
         }
         let dirty = (&*core::ptr::addr_of!(NFC.link)).dirty() || NFC.pending;
-        let (generation, tx_done) = with_io(|io, chip, now| {
+        let (generation, tx_done) = with_io(|io, chip| {
+            let now = ck_nfc_io_now();
             // Keep UP expired even after the millisecond clock wraps.
             #[cfg(feature = "nfc-presence")]
             if NFC.up_available && now >= NFC_UP_LIMIT_MS {
@@ -647,7 +645,7 @@ pub unsafe fn poll<P: Provider>() {
             }
         }
         if NFC.pending {
-            match with_io(|io, _, _| io.complete_execution()) {
+            match with_io(|io, _| io.complete_execution()) {
                 None => return,
                 Some(false) => {
                     reset_link::<P>();
@@ -670,7 +668,7 @@ pub unsafe fn poll<P: Provider>() {
                 send_response(Some(response));
             }
             Ok(Event::NextResponse) => next_response::<P>(),
-            Ok(Event::Ignored) => with_io(|io, _, _| io.ignored(NFC.generation)),
+            Ok(Event::Ignored) => with_io(|io, _| io.ignored(NFC.generation)),
             Ok(Event::Deselect) => {
                 send(&Packet::deselect());
                 reset_link::<P>();
