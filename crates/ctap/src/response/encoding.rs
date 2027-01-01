@@ -171,7 +171,6 @@ pub fn mldsa_header(algorithm: u8) -> Result<&'static [u8], EncodeError> {
     }
 }
 /// AKP public-key byte string header; the owner may stream its body afterwards.
-#[inline(always)]
 pub fn mldsa_public_header(e: &mut Encoder<&mut [u8]>, algorithm: u8) -> Result<(), EncodeError> {
     let params = canokey_platform_api::mldsa::parameters(algorithm).ok_or(EncodeError)?;
     e.encoded(mldsa_header(algorithm)?)

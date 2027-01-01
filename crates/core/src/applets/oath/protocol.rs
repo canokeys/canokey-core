@@ -63,6 +63,14 @@ fn proof_status(error: Error) -> Sw {
         other => status(other),
     }
 }
+fn require_end(c: &ByteCursor<'_>) -> Result<(), Sw> {
+    if c.is_empty() {
+        Ok(())
+    } else {
+        Err(Sw::WRONG_LENGTH)
+    }
+}
+
 fn field<'a>(cursor: &mut ByteCursor<'a>, expected: u8) -> Result<&'a [u8], Sw> {
     let (tag, value) = cursor.field().map_err(|_| Sw::WRONG_LENGTH)?;
     if tag != expected {
@@ -243,9 +251,7 @@ impl State {
             }
             moving[4..].copy_from_slice(counter);
         }
-        if !c.is_empty() {
-            return Err(Sw::WRONG_LENGTH);
-        }
+        require_end(c)?;
         let mut record = Credential::new(
             name,
             &key[KEY_HEADER_BYTES..],
@@ -270,9 +276,7 @@ impl State {
         let old = name(c)?;
         if h.ins == INS_RENAME {
             let new = name(c)?;
-            if !c.is_empty() {
-                return Err(Sw::WRONG_LENGTH);
-            }
+            require_end(c)?;
             service::rename(
                 &mut Store::new(p.storage, p.memory),
                 &mut Mac::new(p.crypto, p.memory),
@@ -281,9 +285,7 @@ impl State {
             )
             .map_err(status)?;
         } else {
-            if !c.is_empty() {
-                return Err(Sw::WRONG_LENGTH);
-            }
+            require_end(c)?;
             oath_pass::delete(old, pass, p).map_err(workflow_status)?;
         }
         Ok(())
@@ -302,9 +304,7 @@ impl State {
             field(c, tag::KEY)?
         };
         if key.is_empty() {
-            if !c.is_empty() {
-                return Err(Sw::WRONG_LENGTH);
-            }
+            require_end(c)?;
             self.session.clear_code(store, mac).map_err(status)?;
         } else {
             if key.len() != SET_CODE_KEY_BYTES {
@@ -316,9 +316,7 @@ impl State {
             // Access-code proofs use a host nonce, not the bounded TOTP counter.
             let challenge = field(c, tag::CHALLENGE)?;
             let response = field(c, tag::RESPONSE)?;
-            if !c.is_empty() {
-                return Err(Sw::WRONG_LENGTH);
-            }
+            require_end(c)?;
             let response = response.try_into().map_err(|_| Sw::WRONG_DATA)?;
             self.session
                 .set_code(
@@ -344,9 +342,7 @@ impl State {
             .try_into()
             .map_err(|_| Sw::WRONG_DATA)?;
         let challenge = field(c, tag::CHALLENGE)?;
-        if !c.is_empty() {
-            return Err(Sw::WRONG_LENGTH);
-        }
+        require_end(c)?;
         let mut result = [0; 20];
         self.session
             .validate(store, mac, response, challenge, &mut result)
@@ -411,9 +407,7 @@ impl State {
             return Err(Sw::WRONG_P1P2);
         }
         let name = name(c)?;
-        if !c.is_empty() {
-            return Err(Sw::WRONG_LENGTH);
-        }
+        require_end(c)?;
         oath_pass::bind(pass, SlotIndex::new(h.p1 - 1).unwrap(), name, h.p2, p)
             .map_err(workflow_status)
     }
@@ -461,9 +455,7 @@ impl State {
                 // P1=00; P2=00 returns full MACs, P2=01 dynamic truncation.
                 // The challenge is in the body and applies to the whole list.
                 let challenge = challenge(&mut c)?;
-                if !c.is_empty() {
-                    return Err(Sw::WRONG_LENGTH);
-                }
+                require_end(&c)?;
                 // Check every page before committing the first counter. A5 resumes
                 // this enumeration and must not recheck already consumed values.
                 Store::new(p.storage, p.memory)
@@ -875,6 +867,21 @@ mod parameter_tests {
                     );
                 }
             }
+            // A complete name followed by junk must never reach the store.
+            let delete = Header {
+                cla: 0,
+                ins: INS_DELETE,
+                p1: 0,
+                p2: 0,
+            };
+            assert_eq!(
+                state.execute(delete, 256, &[tag::NAME, 1, b'h', 0xff], None, &mut p),
+                Err(if locked {
+                    Sw::SECURITY_STATUS_NOT_SATISFIED
+                } else {
+                    Sw::WRONG_LENGTH
+                })
+            );
             for ins in [INS_SET_DEFAULT, 0xff] {
                 assert_eq!(
                     state.execute(

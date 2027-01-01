@@ -2,6 +2,20 @@
 use canokey_protocol::{apdu, response::*, tlv};
 
 #[test]
+fn byte_cursor_keeps_unconsumed_bytes_on_truncation() {
+    let mut cursor = tlv::ByteCursor::new(&[0x71, 0x03, 0xaa, 0xbb]);
+    assert_eq!(cursor.take(0), Ok(&[][..]));
+    assert_eq!(cursor.take(usize::MAX), Err(tlv::Error::Truncated));
+    assert_eq!(cursor.peek(), Some(0x71));
+    // A failed field has consumed the header, but none of its short value.
+    assert_eq!(cursor.field(), Err(tlv::Error::Truncated));
+    assert_eq!(cursor.take(2), Ok(&[0xaa, 0xbb][..]));
+    assert!(cursor.is_empty());
+    assert_eq!(cursor.byte(), Err(tlv::Error::Truncated));
+    assert_eq!(cursor.take(0), Ok(&[][..]));
+}
+
+#[test]
 fn select_frame_in_two_transport_fragments() {
     let bytes = [0x00, 0xa4, 0x04, 0x00, 0x05, 0xf0, 0x00, 0x00, 0x00, 0x00];
     let command = apdu::parse(&bytes).unwrap();

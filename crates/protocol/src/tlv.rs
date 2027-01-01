@@ -39,7 +39,6 @@ fn tag_complete(i: usize, byte: u8) -> Result<bool, Error> {
 pub type Header<'a> = (&'a [u8], usize, u16);
 
 /// Decode just the header. None means incomplete; the value may be absent.
-#[inline(always)]
 pub fn read_header(bytes: &[u8]) -> Result<Option<Header<'_>>, Error> {
     for (i, &byte) in bytes.iter().enumerate() {
         if tag_complete(i, byte)? {
@@ -307,15 +306,13 @@ impl<'a> ByteCursor<'a> {
         Self { remaining: bytes }
     }
     pub fn take(&mut self, n: usize) -> Result<&'a [u8], Error> {
-        if n > self.remaining.len() {
-            return Err(Error::Truncated);
-        }
-        let (value, tail) = self.remaining.split_at(n);
-        self.remaining = tail;
-        Ok(value)
+        self.remaining.split_off(..n).ok_or(Error::Truncated)
     }
     pub fn byte(&mut self) -> Result<u8, Error> {
-        Ok(self.take(1)?[0])
+        self.remaining
+            .split_off_first()
+            .copied()
+            .ok_or(Error::Truncated)
     }
     pub fn field(&mut self) -> Result<(u8, &'a [u8]), Error> {
         let tag = self.byte()?;
