@@ -324,6 +324,15 @@ fn usb_controller_control_endpoints_mailboxes_and_reset() {
         ck_usb_in(CONTROL_IN_EP);
     }
     controller(|c| assert_eq!(c.submissions[0], sent));
+    // A truncated or oversized SETUP must also cancel a pending IN.
+    for length in [0, 7, 9] {
+        setup(0x80, GET_DESCRIPTOR, CONFIGURATION_DESCRIPTOR, 0, 255);
+        controller(|c| assert!(c.pending[0]));
+        let malformed = [0; 9];
+        // SAFETY: The masked fixture owns the complete malformed packet.
+        unsafe { ck_usb_setup(malformed.as_ptr(), length) };
+        controller(|c| assert!(!c.pending[0] && c.halted[0] && c.halted[1]));
+    }
     // Invalid endpoint index high byte must stall both EP0 directions.
     setup(0x82, GET_STATUS, 0, 0x0183, 2);
     controller(|c| assert!(c.halted[0] && c.halted[1]));

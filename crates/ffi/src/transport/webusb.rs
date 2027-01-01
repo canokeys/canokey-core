@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 //! EP0/main-loop handoff. All state access is IRQ-masked; Core runs unmasked
-//! with no live borrow of STATE. The existing CCID response allocation is also
+//! with no live borrow of WEBUSB. The existing CCID response allocation is also
 //! the WebUSB RX/TX allocation, exclusively leased by main-loop admission.
 //! Core sees a command only after complete RX, preserving an earlier response
 //! source or command chain when a new SETUP aborts a partial control transfer.
 //! A single 16-byte FIFO mailbox holds a data-stage OUT packet received after
 //! SETUP admission but before the main loop accepts the command.
 use crate::entry::Provider;
+use crate::entry::engine::Foreground;
 #[cfg(not(test))]
 use crate::entry::engine::{can_preempt, reset as ck_core_reset};
 use crate::sys::ck_platform_now;
@@ -18,6 +19,7 @@ use crate::transport::hid::link::ck_hid_busy;
 use crate::transport::usb::tests::ck_hid_busy;
 #[cfg(test)]
 use crate::transport::usb::tests::{can_preempt, ck_ccid_idle};
+use crate::transport::usb::{Bus, enter};
 use crate::transport::usb_locked;
 use canokey_core::runtime::owners::OWNER_WEBUSB;
 use canokey_core::runtime::webusb::{RESPONSE_LIMIT, Request, STATUS_PROCESSING, Transport};
@@ -48,198 +50,263 @@ static mut WEBUSB: WebUsbState = WebUsbState {
     session: false,
     prepare: false,
 };
+type Shared = [u8; crate::transport::ccid::SHARED_IO_BYTES];
 
-/// Competitors yield to an EP0 reservation. A command arriving during a Core
-/// call waits in the FIFO mailbox and cannot touch the shared byte buffer.
-pub unsafe fn block_competitor() -> bool {
-    // SAFETY: The USB interrupt mask serializes the mailbox access inside this closure.
-    usb_locked(|| unsafe {
-        WEBUSB.cleanup
-            || WEBUSB.clear_input
-            || WEBUSB.session
-            || (&*core::ptr::addr_of!(WEBUSB.transport)).busy()
-    })
-}
-/// Main-loop only: a foreign APDU may replace a completed session. Native HID
-/// borrows it instead: its own scratch admission checks retained applet state,
-/// and its completion restores the WebUSB card context. Mere polling must not
-/// revoke the previous owner's authorization.
-pub unsafe fn try_preempt<P: Provider>(requested: bool, preserve_context: bool) -> bool {
-    // SAFETY: The serialized main loop owns the WebUSB session; each mailbox access keeps its USB mask.
-    unsafe {
-        if !requested {
-            return false;
-        }
-        let eligible = usb_locked(|| {
-            let eligible = !WEBUSB.cleanup
-                && !WEBUSB.clear_input
-                && !WEBUSB.waiting
-                && WEBUSB.session
-                && (&*core::ptr::addr_of!(WEBUSB.transport)).completed_transaction()
-                && (preserve_context || can_preempt());
-            if eligible && !preserve_context {
-                WEBUSB.session = false;
-                WEBUSB.prepare = false;
-                (&mut *core::ptr::addr_of_mut!(WEBUSB.transport)).reset();
-            }
-            eligible
-        });
-        if eligible && !preserve_context {
-            ck_core_reset::<P>();
-        }
-        eligible
-    }
-}
-#[cfg(test)]
-pub(crate) unsafe fn assert_packet_erased() {
-    // SAFETY: The serialized controller fixture owns the mailbox.
-    let packet = unsafe { core::ptr::addr_of!(WEBUSB.packet).read() };
-    assert_eq!(packet, [0; 16]);
-}
-unsafe fn discard_packet() {
-    // SAFETY: All callers hold the USB mask and have finished reading the mailbox.
-    unsafe {
-        canokey_platform_api::MemoryBackend.wipe(&mut *core::ptr::addr_of_mut!(WEBUSB.packet));
-        WEBUSB.packet_length = 0;
-    }
-}
-pub unsafe fn reset() {
-    // SAFETY: The caller holds the USB interrupt mask while accessing controller and endpoint state.
-    unsafe { invalidate(false) }
-}
-pub unsafe fn lifecycle_reset() {
-    // SAFETY: The caller holds the USB interrupt mask while accessing controller and endpoint state.
-    unsafe { invalidate(true) }
-}
-unsafe fn invalidate(deferred: bool) {
-    // SAFETY: The caller holds the USB interrupt mask while accessing controller and endpoint state.
-    unsafe {
-        // USB reset can interrupt an unrelated Core operation; only the main
-        // loop performs cleanup, never this IRQ-side notification.
-        let state = &mut *core::ptr::addr_of_mut!(WEBUSB.transport);
-        WEBUSB.cleanup |= deferred || WEBUSB.session || (!WEBUSB.waiting && state.busy());
-        WEBUSB.clear_input |= WEBUSB.session;
-        WEBUSB.waiting = false;
-        discard_packet();
-        // Lifecycle cleanup initializes the class on the main loop. Retain its
-        // visible status until then, but cancel an interrupted Core operation
-        // immediately so it cannot publish its old result.
-        if !deferred || state.execution_live().is_some() {
-            state.reset();
-        }
-    }
-}
-pub unsafe fn abort_control() {
-    // SAFETY: The caller holds the USB interrupt mask while accessing controller and endpoint state.
-    unsafe {
-        if WEBUSB.waiting
-            || matches!(
-                (&*core::ptr::addr_of!(WEBUSB.transport)).status(),
-                canokey_core::runtime::webusb::STATUS_SENDING
-                    | canokey_core::runtime::webusb::STATUS_RECEIVING
-            )
-        {
-            // Hardware has quiesced EP0. No Core input was published before
-            // complete RX, so abort only the byte transfer, not SELECT/PIN or
-            // a previously retained command/response chain.
-            WEBUSB.clear_input |= WEBUSB.session && !WEBUSB.waiting;
-            if WEBUSB.prepare {
-                WEBUSB.session = false;
-                WEBUSB.prepare = false;
-            }
-            WEBUSB.waiting = false;
-            discard_packet();
-            (&mut *core::ptr::addr_of_mut!(WEBUSB.transport)).reset();
-        }
-    }
-}
 pub enum Action {
     Receive,
     Send(usize),
     Status(u8),
     Reject,
 }
-pub unsafe fn setup(s: Setup, interface: u8, usb_ready: bool) -> Option<Action> {
-    // SAFETY: The caller holds the USB interrupt mask while accessing controller and endpoint state.
-    unsafe {
-        let now = ck_platform_now();
-        (&mut *core::ptr::addr_of_mut!(WEBUSB.transport)).keepalive(now);
-        let request = Request::decode(s, interface)?;
-        let state = &mut *core::ptr::addr_of_mut!(WEBUSB.transport);
-        Some(match request {
-            Request::Command(length) => {
-                // Global configuration can precede serialized session cleanup.
-                // EP0 status/enumeration remains available during that interval.
-                let admitted = usb_ready && !WEBUSB.cleanup;
-                if state.command(length, now, admitted) {
-                    WEBUSB.waiting = true;
-                    Action::Receive
-                } else {
-                    Action::Reject
-                }
+
+enum Packet {
+    None,
+    Reject,
+    Copy(usize),
+}
+
+impl WebUsbState {
+    fn discard_packet(&mut self) {
+        canokey_platform_api::MemoryBackend.wipe(&mut self.packet);
+        self.packet_length = 0;
+    }
+
+    #[inline(always)]
+    fn release(&mut self) {
+        self.session = false;
+        self.prepare = false;
+        self.transport.reset();
+    }
+
+    fn invalidate(&mut self, deferred: bool) {
+        // A reset can interrupt unrelated Core work. Only the foreground may
+        // clear shared bytes and reset the applet session.
+        self.cleanup |= deferred || self.session || (!self.waiting && self.transport.busy());
+        self.clear_input |= self.session;
+        self.waiting = false;
+        self.discard_packet();
+        // Keep the visible status until lifecycle cleanup, but cancel a live
+        // execution immediately so its result cannot be published.
+        if !deferred || self.transport.execution_live().is_some() {
+            self.transport.reset();
+        }
+    }
+
+    fn abort_control(&mut self) {
+        use canokey_core::runtime::webusb::{STATUS_RECEIVING, STATUS_SENDING};
+        if self.waiting || matches!(self.transport.status(), STATUS_SENDING | STATUS_RECEIVING) {
+            // A superseding SETUP cancels just the byte transfer. An earlier
+            // SELECT/PIN or retained command/response chain stays valid.
+            self.clear_input |= self.session && !self.waiting;
+            if self.prepare {
+                self.session = false;
+                self.prepare = false;
             }
-            Request::Response(length) if usb_ready && !WEBUSB.cleanup => {
-                match state.response(length, now) {
-                    Some(n) => Action::Send(n),
-                    None => Action::Reject,
-                }
+            self.waiting = false;
+            self.discard_packet();
+            self.transport.reset();
+        }
+    }
+
+    fn setup(&mut self, setup: Setup, interface: u8, usb_ready: bool, now: u32) -> Option<Action> {
+        self.transport.keepalive(now);
+        // Configuration can precede serialized cleanup. Keep status available.
+        let ready = usb_ready && !self.cleanup;
+        Some(match Request::decode(setup, interface)? {
+            Request::Command(length) if self.transport.command(length, now, ready) => {
+                self.waiting = true;
+                Action::Receive
             }
-            Request::Response(_) => Action::Reject,
-            Request::Status => Action::Status(state.status()),
+            Request::Response(length) if ready => self
+                .transport
+                .response(length, now)
+                .map_or(Action::Reject, Action::Send),
+            Request::Status => Action::Status(self.transport.status()),
+            _ => Action::Reject,
         })
     }
+
+    fn can_yield(&self) -> bool {
+        !self.cleanup
+            && !self.clear_input
+            && !self.waiting
+            && self.session
+            && self.transport.completed_transaction()
+    }
+
+    fn take_cleanup(&mut self) -> (bool, bool) {
+        let cleanup = core::mem::take(&mut self.cleanup);
+        if cleanup {
+            self.release();
+        }
+        (cleanup, core::mem::take(&mut self.clear_input))
+    }
+
+    fn receive(&mut self, admission: Option<bool>, now: u32) -> Packet {
+        if let Some(admitted) = admission {
+            self.waiting = false;
+            if !admitted {
+                self.discard_packet();
+                self.transport.reset();
+                return Packet::Reject;
+            }
+            self.prepare |= !self.session;
+            self.session = true;
+        }
+        if !self.session || self.packet_length == 0 {
+            return Packet::None;
+        }
+        match self.transport.receive(usize::from(self.packet_length), now) {
+            Some(offset) => Packet::Copy(offset),
+            None => {
+                self.abort_control();
+                Packet::Reject
+            }
+        }
+    }
+
+    fn copy_packet(&mut self, buffer: &mut Shared, offset: usize) -> bool {
+        let n = usize::from(self.packet_length);
+        buffer[offset..offset + n].copy_from_slice(&self.packet[..n]);
+        self.discard_packet();
+        self.transport.status() == STATUS_PROCESSING
+    }
+
+    fn command(&mut self) -> Option<(usize, bool)> {
+        if !self.session {
+            return None;
+        }
+        let length = self.transport.execute()?;
+        Some((length, core::mem::take(&mut self.prepare)))
+    }
+
+    fn publish(&mut self, n: usize, now: u32) {
+        if !self.transport.finish(n, now) {
+            self.cleanup = true;
+            self.clear_input = true;
+        }
+    }
 }
-pub unsafe fn queue_packet(bytes: *const u8, length: usize) -> bool {
-    // SAFETY: The masked IRQ owns the live packet; the size check bounds the mailbox copy.
-    unsafe {
-        if bytes.is_null() || length == 0 || length > EP0_PACKET_BYTES || WEBUSB.packet_length != 0
-        {
+
+impl Bus {
+    #[inline]
+    fn web(&mut self) -> &mut WebUsbState {
+        // SAFETY: Only masked controller entries construct Bus. Its exclusive
+        // reborrow must end before another controller action or nested entry.
+        unsafe { &mut *core::ptr::addr_of_mut!(WEBUSB) }
+    }
+
+    fn web_now(&self) -> u32 {
+        // SAFETY: Masked controller entries have the installed board clock.
+        // Borrowing Bus here excludes a live mutable mailbox loan.
+        unsafe { ck_platform_now() }
+    }
+
+    pub(super) fn web_reset(&mut self, deferred: bool) {
+        self.web().invalidate(deferred);
+    }
+
+    pub(super) fn web_abort_control(&mut self) {
+        self.web().abort_control();
+    }
+
+    pub(super) fn web_request(
+        &mut self,
+        s: Setup,
+        interface: u8,
+        usb_ready: bool,
+    ) -> Option<Action> {
+        let now = self.web_now();
+        self.web().setup(s, interface, usb_ready, now)
+    }
+
+    pub(super) fn web_queue_packet(&mut self, packet: &[u8]) -> bool {
+        let state = self.web();
+        if !(1..=EP0_PACKET_BYTES).contains(&packet.len()) || state.packet_length != 0 {
             return false;
         }
-        core::ptr::copy_nonoverlapping(
-            bytes,
-            core::ptr::addr_of_mut!(WEBUSB.packet).cast(),
-            length,
-        );
-        // The mailbox guard bounds length to 16 bytes.
-        WEBUSB.packet_length = u8::try_from(length).unwrap();
+        state.packet[..packet.len()].copy_from_slice(packet);
+        state.packet_length = u8::try_from(packet.len()).unwrap();
         true
     }
-}
-pub unsafe fn pointer(offset: usize) -> *const u8 {
-    // SAFETY: The masked caller holds the WebUSB response lease and a cursor inside its buffer.
-    unsafe { crate::transport::ccid::ck_ccid_response_buffer().add(offset) }
-}
-pub unsafe fn completed() {
-    // SAFETY: The caller holds the USB interrupt mask while accessing controller and endpoint state.
-    unsafe {
-        // EP0 has released the last packet, including a truncated response.
-        crate::transport::ccid::wipe_shared();
-        (&mut *core::ptr::addr_of_mut!(WEBUSB.transport)).completed(ck_platform_now());
+
+    /// # Safety
+    /// Call after EP0 has released the last packet of the WebUSB IN lease,
+    /// including a truncated response. No other class may own the allocation.
+    pub(super) unsafe fn web_completed(&mut self) {
+        // SAFETY: Hardware released IN. Wipe it before publishing completion.
+        unsafe { crate::transport::ccid::wipe_shared() };
+        let now = self.web_now();
+        self.web().transport.completed(now);
+    }
+
+    fn service_web_reset(&mut self) -> (bool, bool) {
+        if !self.web().cleanup {
+            let now = self.web_now();
+            if self.web().transport.reply_expired(now) {
+                self.abort_web_reply();
+            }
+        }
+        // Include any reset published by abort_web_reply in this poll.
+        self.web().take_cleanup()
     }
 }
+
+/// Competitors yield to an EP0 reservation. A command arriving during a Core
+/// call waits in the FIFO mailbox and cannot touch the shared byte buffer.
+pub unsafe fn block_competitor() -> bool {
+    // SAFETY: No controller borrow is active during this masked snapshot.
+    usb_locked(|| unsafe {
+        enter(|bus| {
+            let s = bus.web();
+            s.cleanup || s.clear_input || s.session || s.transport.busy()
+        })
+    })
+}
+/// Main-loop only: a foreign APDU may replace a completed session. Native HID
+/// borrows it instead. Mere polling must not revoke the previous authorization.
+pub unsafe fn try_preempt<P: Provider>(requested: bool, preserve_context: bool) -> bool {
+    if !requested {
+        return false;
+    }
+    let eligible = usb_locked(|| {
+        // SAFETY: Release the masked WebUSB state before querying Core.
+        let completed = unsafe { enter(|bus| bus.web().can_yield()) };
+        if !completed || preserve_context {
+            return completed;
+        }
+        // SAFETY: The serialized caller holds no Core borrow; IRQs remain masked.
+        if !unsafe { can_preempt() } {
+            return false;
+        }
+        // SAFETY: The same mask still protects the completed session.
+        unsafe { enter(|bus| bus.web().release()) };
+        true
+    });
+    if eligible && !preserve_context {
+        // SAFETY: The foreground has released the mailbox and the USB lock.
+        unsafe { ck_core_reset::<P>() };
+    }
+    eligible
+}
+
+#[cfg(test)]
+pub(crate) unsafe fn assert_packet_erased() {
+    // SAFETY: The serialized fixture inspects the mailbox under the USB mask.
+    let packet = usb_locked(|| unsafe { enter(|bus| bus.web().packet) });
+    assert_eq!(packet, [0; EP0_PACKET_BYTES]);
+}
+pub fn pointer(offset: usize) -> *const u8 {
+    crate::transport::ccid::ck_ccid_response_buffer().wrapping_add(offset)
+}
+
 /// Consume an IRQ-published lifecycle event without admitting another command.
 pub(crate) unsafe fn service_reset<P: Provider>() {
-    // SAFETY: The serialized main loop owns the WebUSB session; each mailbox access keeps its USB mask.
-    unsafe {
-        let (cleanup, clear) = usb_locked(|| {
-            if !WEBUSB.cleanup
-                && (&*core::ptr::addr_of!(WEBUSB.transport)).reply_expired(ck_platform_now())
-            {
-                crate::transport::usb::abort_web_reply();
-            }
-            let cleanup = WEBUSB.cleanup;
-            if cleanup {
-                WEBUSB.cleanup = false;
-                WEBUSB.session = false;
-                WEBUSB.prepare = false;
-                (&mut *core::ptr::addr_of_mut!(WEBUSB.transport)).reset();
-            }
-            let clear = WEBUSB.clear_input;
-            WEBUSB.clear_input = false;
-            (cleanup, clear)
-        });
-        if cleanup {
+    // SAFETY: Serialized foreground service holds the mask and no class borrow.
+    let (cleanup, clear) = usb_locked(|| unsafe { enter(Bus::service_web_reset) });
+    if cleanup {
+        // SAFETY: The serialized foreground holds neither Core nor the mailbox.
+        unsafe {
             #[cfg(not(test))]
             crate::entry::engine::with_core::<P, _>(|core, p| {
                 core.reset_apdu_interface(OWNER_WEBUSB, p)
@@ -247,143 +314,148 @@ pub(crate) unsafe fn service_reset<P: Provider>() {
             #[cfg(test)]
             ck_core_reset::<P>();
         }
-        if clear {
-            crate::transport::ccid::wipe_shared();
-        }
     }
-}
-#[inline(never)]
-///
-/// # Safety
-/// Use the installed Provider on the serialized main loop, outside any existing Core borrow.
-pub unsafe fn poll<P: Provider>() {
-    // SAFETY: The serialized main loop owns the WebUSB session; each mailbox access keeps its USB mask.
-    unsafe {
-        #[cfg(feature = "nfc")]
-        if crate::transport::nfc::is_nfc() != 0 {
-            return;
-        }
-        service_reset::<P>();
-        let command = usb_locked(|| {
-            if WEBUSB.cleanup || WEBUSB.clear_input {
-                return None;
-            }
-            let now = ck_platform_now();
-            (&mut *core::ptr::addr_of_mut!(WEBUSB.transport)).expire(now);
-            if WEBUSB.waiting {
-                let admitted = WEBUSB.session || ck_ccid_idle() != 0;
-                #[cfg(feature = "usb-hid")]
-                let admitted = admitted && ck_hid_busy() == 0;
-                WEBUSB.waiting = false;
-                if !admitted {
-                    discard_packet();
-                    (&mut *core::ptr::addr_of_mut!(WEBUSB.transport)).reset();
-                    crate::transport::usb::web_admission(false, false);
-                    return None;
-                }
-                WEBUSB.prepare |= !WEBUSB.session;
-                WEBUSB.session = true;
-            }
-            if !WEBUSB.session {
-                return None;
-            }
-            // Consume the mailbox and update EP0 before a new SETUP can replace
-            // this transfer. At most one 16-byte packet is copied under the mask.
-            let n = usize::from(WEBUSB.packet_length);
-            if n != 0 {
-                let state = &mut *core::ptr::addr_of_mut!(WEBUSB.transport);
-                let Some(offset) = state.receive(n, now) else {
-                    abort_control();
-                    crate::transport::usb::web_admission(false, false);
-                    return None;
-                };
-                core::ptr::copy_nonoverlapping(
-                    core::ptr::addr_of!(WEBUSB.packet).cast(),
-                    crate::transport::ccid::ck_ccid_response_buffer().add(offset),
-                    n,
-                );
-                discard_packet();
-                crate::transport::usb::web_admission(true, state.status() == STATUS_PROCESSING);
-            }
-            let length = (&mut *core::ptr::addr_of_mut!(WEBUSB.transport)).execute()?;
-            let prepare = WEBUSB.prepare;
-            WEBUSB.prepare = false;
-            Some((length, prepare))
-        });
-        if let Some((length, prepare)) = command {
-            if prepare {
-                ck_core_reset::<P>();
-            }
-            // Execution owns the shared allocation until publication. An IRQ
-            // can cancel the command but only the main loop may clear its input.
-            let buffer = core::slice::from_raw_parts_mut(
-                crate::transport::ccid::ck_ccid_response_buffer(),
-                crate::transport::ccid::SHARED_IO_BYTES,
-            );
-            let n = if canokey_protocol::apdu::parse(&buffer[..length]).is_err() {
-                // Malformed input must not cancel an earlier FIDO chain.
-                buffer[..2]
-                    .copy_from_slice(&canokey_protocol::response::StatusWord::WRONG_LENGTH.bytes());
-                2
-            } else {
-                P::with_usb_activity(|| exchange::<P>(buffer, length)).unwrap_or_else(|| {
-                    // Preserve a pollable APDU failure on a response-source error.
-                    buffer[..2].copy_from_slice(&[0x6f, 0]);
-                    2
-                })
-            };
-            // A short reply leaves the request tail in the same allocation.
-            canokey_platform_api::MemoryBackend.wipe(&mut buffer[n..]);
-            usb_locked(|| {
-                if !(&mut *core::ptr::addr_of_mut!(WEBUSB.transport)).finish(n, ck_platform_now()) {
-                    WEBUSB.cleanup = true;
-                    WEBUSB.clear_input = true;
-                }
-            });
-        }
+    if clear {
+        // SAFETY: EP0 has stopped and only foreground admission can reuse the bytes.
+        unsafe { crate::transport::ccid::wipe_shared() };
     }
 }
 
+/// # Safety
+/// Call on the serialized foreground under the USB mask, outside Core and
+/// other class borrows. Keep the mask through FIFO release and execution claim.
+unsafe fn take_command(bus: &mut Bus) -> Option<(usize, bool)> {
+    // A reset may have arrived after service_reset dropped the mask.
+    if bus.web().cleanup || bus.web().clear_input {
+        return None;
+    }
+    let now = bus.web_now();
+    let (waiting, session) = {
+        let state = bus.web();
+        state.transport.expire(now);
+        (state.waiting, state.session)
+    };
+    let admission = waiting.then(|| {
+        // SAFETY: Release WebUSB before asking CCID, which can query Core or
+        // take a nested USB snapshot. The serialized foreground owns all classes.
+        let idle = session || unsafe { ck_ccid_idle() != 0 };
+        #[cfg(feature = "usb-hid")]
+        // SAFETY: No HID link borrow is live during foreground admission.
+        let idle = idle && unsafe { ck_hid_busy() == 0 };
+        idle
+    });
+    match bus.web().receive(admission, now) {
+        Packet::None => {}
+        Packet::Reject => {
+            bus.web_admission(false, false);
+            return None;
+        }
+        Packet::Copy(offset) => {
+            // SAFETY: Only an admitted RX packet reaches this point. No IN
+            // lease or other class can own the shared bytes while receiving.
+            let buffer =
+                unsafe { &mut *crate::transport::ccid::ck_ccid_response_buffer().cast::<Shared>() };
+            let complete = bus.web().copy_packet(buffer, offset);
+            bus.web_admission(true, complete);
+        }
+    }
+    // Recheck the post-callback state before claiming execution.
+    bus.web().command()
+}
+
+#[inline(never)]
+/// # Safety
+/// Use the installed Provider on the serialized main loop, outside any existing Core borrow.
+pub unsafe fn poll<P: Provider>() {
+    #[cfg(feature = "nfc")]
+    // SAFETY: The boot mode is latched before transport polling.
+    if unsafe { crate::transport::nfc::is_nfc() } != 0 {
+        return;
+    }
+    // SAFETY: No Core or class borrow is live during lifecycle service.
+    unsafe { service_reset::<P>() };
+    // SAFETY: One foreground USB lock covers admission through execution claim.
+    let Some((length, prepare)) = usb_locked(|| unsafe { enter(|bus| take_command(bus)) }) else {
+        return;
+    };
+    if prepare {
+        // SAFETY: This session now owns the foreground, with no Core borrow.
+        unsafe { ck_core_reset::<P>() };
+    }
+    // SAFETY: Execution leases the shared allocation until finish. An IRQ can
+    // cancel the command but only the main loop may clear its input.
+    let buffer =
+        unsafe { &mut *crate::transport::ccid::ck_ccid_response_buffer().cast::<Shared>() };
+    let n = if canokey_protocol::apdu::parse(&buffer[..length]).is_err() {
+        // Malformed input must not cancel an earlier FIDO chain.
+        buffer[..2].copy_from_slice(&canokey_protocol::response::StatusWord::WRONG_LENGTH.bytes());
+        2
+    } else {
+        let run = |mut turn: Foreground<'_, P>| {
+            P::with_usb_activity(|| exchange(&mut turn, buffer, length))
+        };
+        // SAFETY: The installed foreground owns this command. IRQ and progress
+        // handlers cannot enter Core, and no WebUSB state borrow crosses it.
+        unsafe { Foreground::<P>::enter(run) }.unwrap_or_else(|| {
+            // Preserve a pollable APDU failure on a response-source error.
+            buffer[..2].copy_from_slice(&[0x6f, 0]);
+            2
+        })
+    };
+    // A short reply leaves the request tail in the same allocation.
+    canokey_platform_api::MemoryBackend.wipe(&mut buffer[n..]);
+    let publish = |bus: &mut Bus| {
+        let now = bus.web_now();
+        bus.web().publish(n, now);
+    };
+    // SAFETY: The shared buffer borrow ended before masked publication.
+    usb_locked(|| unsafe { enter(publish) });
+}
+
 pub unsafe fn progress() -> Option<bool> {
-    // SAFETY: The USB interrupt mask serializes the mailbox access inside this closure.
+    // SAFETY: The masked snapshot reads the execution flags without entering Core.
     usb_locked(|| unsafe {
-        (&*core::ptr::addr_of!(WEBUSB.transport))
-            .execution_live()
-            .map(|live| live && !WEBUSB.cleanup)
+        enter(|bus| {
+            let s = bus.web();
+            s.transport.execution_live().map(|live| live && !s.cleanup)
+        })
     })
 }
 
 #[cfg(test)]
 unsafe fn ck_core_reset<P: Provider>() {
-    // SAFETY: The serialized main loop owns the WebUSB session; each mailbox access keeps its USB mask.
+    // SAFETY: The fixture owns the serialized foreground.
     unsafe { crate::transport::usb::tests::ck_core_reset() }
 }
-// Only poll calls this while it owns the shared allocation. Keep each
-// platform loan local to its stage, including the abort path.
+
+// Keep each platform loan local to its stage, including the abort path.
 #[cfg(not(test))]
-unsafe fn exchange<P: Provider>(buffer: &mut [u8], length: usize) -> Option<usize> {
-    // SAFETY: Poll owns the foreground turn with no outstanding Core borrow.
-    unsafe {
-        crate::entry::engine::Foreground::<P>::enter(|mut turn| {
-            let error = turn
-                .with_core(|core, p| core.begin_frame(OWNER_WEBUSB, length, p))
-                .and_then(|()| turn.with_core(|core, p| core.feed_frame(&buffer[..length], p)))
-                .err();
-            // The input borrow ends before the in-place response begins.
-            turn.with_core(|core, p| {
-                let reply = if let Some(sw) = error {
-                    core.abort_request(OWNER_WEBUSB, p);
-                    canokey_core::runtime::engine::Reply::Status(sw)
-                } else {
-                    core.end_frame(p)
-                };
-                core.transmit(reply, &mut buffer[..RESPONSE_LIMIT], p).ok()
-            })
-        })
-    }
+fn exchange<P: Provider>(
+    turn: &mut Foreground<'_, P>,
+    buffer: &mut Shared,
+    length: usize,
+) -> Option<usize> {
+    let error = turn
+        .with_core(|core, p| core.begin_frame(OWNER_WEBUSB, length, p))
+        .and_then(|()| turn.with_core(|core, p| core.feed_frame(&buffer[..length], p)))
+        .err();
+    // The input borrow ends before the in-place response begins.
+    turn.with_core(|core, p| {
+        let reply = if let Some(sw) = error {
+            core.abort_request(OWNER_WEBUSB, p);
+            canokey_core::runtime::engine::Reply::Status(sw)
+        } else {
+            core.end_frame(p)
+        };
+        core.transmit(reply, &mut buffer[..RESPONSE_LIMIT], p).ok()
+    })
 }
 #[cfg(test)]
-unsafe fn exchange<P: Provider>(buffer: &mut [u8], length: usize) -> Option<usize> {
+fn exchange<P: Provider>(
+    _: &mut Foreground<'_, P>,
+    buffer: &mut Shared,
+    length: usize,
+) -> Option<usize> {
     use crate::transport::usb::tests::{web_begin, web_feed, web_finish};
     web_begin(length);
     web_feed(&buffer[..length]);

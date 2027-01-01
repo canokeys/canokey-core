@@ -27,6 +27,10 @@ fn policy<T>(run: impl FnOnce(&mut Policy) -> T) -> T {
     POLICY.with_borrow_mut(run)
 }
 pub(crate) unsafe fn ck_ccid_idle() -> u8 {
+    // Production admission can take a nested controller snapshot.
+    controller(|c| assert_ne!(c.masked, 0));
+    // SAFETY: WebUSB dropped its mailbox borrow and retains the USB mask.
+    let _ = unsafe { ck_usb_tx_idle(EP_CCID_IN) };
     u8::from(policy(|p| p.ccid_idle))
 }
 #[cfg(feature = "usb-hid")]
@@ -40,6 +44,7 @@ pub(crate) unsafe fn ck_core_reset() {
     policy(|p| p.resets += 1);
 }
 pub(crate) fn web_begin(_length: usize) {
+    controller(|c| assert_eq!(c.masked, 0));
     policy(|p| p.input.clear());
 }
 pub(crate) fn web_feed(bytes: &[u8]) {
@@ -74,10 +79,12 @@ pub(crate) unsafe fn web_finish(owner: u8, out: &mut [u8]) -> Option<usize> {
     }
     policy(|p| p.exchanges += 1);
     // EP0 status/progress while execution owns shared storage must leave it intact.
-    let mut bytes = [0; 256];
-    setup(VENDOR_INTERFACE_IN, 2, 0, u16::from(INTERFACES.hid), 1);
-    assert_eq!(read_control(&mut bytes), 1);
-    assert_eq!(bytes[0], STATUS_PROCESSING);
+    usb_locked(|| {
+        let mut bytes = [0; 256];
+        setup(VENDOR_INTERFACE_IN, 2, 0, u16::from(INTERFACES.hid), 1);
+        assert_eq!(read_control(&mut bytes), 1);
+        assert_eq!(bytes[0], STATUS_PROCESSING);
+    });
     #[cfg(feature = "usb-hid")]
     let before = controller(|c| c.foreign_progress);
     // SAFETY: The transport fixture serializes this call and owns the fake controller state.
@@ -86,7 +93,7 @@ pub(crate) unsafe fn web_finish(owner: u8, out: &mut [u8]) -> Option<usize> {
     controller(|c| assert_eq!(c.foreign_progress, before + 1));
     if policy(|p| p.reset_during_exchange) {
         // SAFETY: The transport fixture serializes this call and owns the fake controller state.
-        unsafe { ck_usb_reset() };
+        usb_locked(|| unsafe { ck_usb_reset() });
         // SAFETY: The transport fixture serializes this call and owns the fake controller state.
         assert_eq!(unsafe { ck_transport_progress() }, 0);
     }
@@ -122,8 +129,11 @@ fn send_command(interface: u16, bytes: &[u8]) {
     begin_command(interface, bytes);
     for packet in bytes.chunks(EP0_PACKET_BYTES) {
         queue_packet(packet);
+        // Leave the fixture's simulated IRQ context during foreground work.
+        let irq = controller(|c| core::mem::replace(&mut c.masked, 0));
         // SAFETY: The IRQ has returned and the serialized foreground owns the mailbox.
         unsafe { poll::<CallbackProvider>() };
+        controller(|c| assert_eq!(core::mem::replace(&mut c.masked, irq), 0));
     }
 }
 
@@ -381,6 +391,37 @@ pub(super) fn scenario() {
         assert_eq!(&bytes[..2], &[0x67, 0]);
         assert_eq!(core::slice::from_raw_parts(shared, 2), &[0, 0]);
     }
+    timeout_during_in(interface);
+}
+
+// Timeout closes EP0 IN, which calls back into WebUSB reset. The foreground
+// must consume that reset in the same poll, after the controller releases IN.
+fn timeout_during_in(interface: u16) {
+    use canokey_core::runtime::usb::REPLY_TIMEOUT_MS;
+    send_command(interface, &SELECT);
+    setup(VENDOR_INTERFACE_IN, 1, 0, interface, 256);
+    let resets = policy(|p| p.resets);
+    controller(|c| c.now += REPLY_TIMEOUT_MS - 1);
+    // SAFETY: The fixture serializes controller progress and transport polls.
+    unsafe { poll::<CallbackProvider>() };
+    controller(|c| {
+        assert!(c.pending[0]);
+        c.now += 1;
+    });
+    policy(|p| assert_eq!(p.resets, resets));
+    // SAFETY: After cancellation the foreground owns the released allocation.
+    unsafe {
+        poll::<CallbackProvider>();
+        assert!(!block_competitor());
+        let shared = crate::transport::ccid::ck_ccid_response_buffer();
+        assert!(
+            core::slice::from_raw_parts(shared, RESPONSE_LIMIT)
+                .iter()
+                .all(|&b| b == 0)
+        );
+    }
+    controller(|c| assert!(!c.pending[0] && c.halted[1]));
+    policy(|p| assert_eq!(p.resets, resets + 1));
 }
 
 fn retained_lifecycle() {

@@ -106,214 +106,242 @@ static mut USB: UsbState = UsbState {
     control: [0; CONTROL_BUFFER_BYTES],
 };
 
-unsafe fn stall() {
-    // SAFETY: The caller holds the USB interrupt mask while accessing controller and endpoint state.
-    unsafe {
+// A masked controller entry can make many short state borrows. The token
+// carries no reference across a FIFO write, a mailbox notification or an
+// EP0 handoff. Callbacks can access their separate transport state only.
+mod controller {
+    use super::{USB, UsbState};
+    use core::marker::PhantomData;
+
+    pub(in crate::transport) struct Bus(PhantomData<*mut ()>);
+
+    /// # Safety
+    /// Enter only while serialized by the USB mask or the IRQ dispatcher.
+    /// End all USB and WebUSB state loans before a nested masked query.
+    /// Driver callbacks must not dispatch USB events synchronously.
+    #[inline]
+    pub(in crate::transport) unsafe fn enter<R>(run: impl FnOnce(&mut Bus) -> R) -> R {
+        run(&mut Bus(PhantomData))
+    }
+
+    impl Bus {
+        #[inline]
+        pub(super) fn state(&mut self) -> &mut UsbState {
+            // SAFETY: Only enter constructs Bus. Its exclusive reborrow
+            // bounds this loan, and the token cannot leave the callback.
+            unsafe { &mut *core::ptr::addr_of_mut!(USB) }
+        }
+    }
+}
+pub(super) use controller::{Bus, enter};
+
+impl Bus {
+    fn ready(&mut self) -> bool {
+        let state = self.state();
+        state
+            .lifecycle
+            .ready(state.device.configured, state.global_generation)
+    }
+
+    fn stall(&mut self) {
         #[cfg(feature = "usb-webusb")]
-        if USB.control_web || USB.phase == Phase::WebReceive {
-            crate::transport::webusb::reset();
-            USB.control_web = false;
+        if self.state().control_web || self.state().phase == Phase::WebReceive {
+            self.web_reset(false);
+            self.state().control_web = false;
         }
-        USB.phase = Phase::Idle;
-        ck_usb_dcd_stall(0, 1);
-        ck_usb_dcd_stall(0x80, 1);
-    }
-}
-unsafe fn status(phase: Phase) {
-    // SAFETY: The caller holds the USB interrupt mask while accessing controller and endpoint state.
-    unsafe {
-        USB.phase = phase;
-        if ck_usb_dcd_write(0x80, core::ptr::null(), 0) == 0 {
-            stall();
+        self.state().phase = Phase::Idle;
+        // SAFETY: Both EP0 directions are owned by this masked controller.
+        unsafe {
+            ck_usb_dcd_stall(0, 1);
+            ck_usb_dcd_stall(DIRECTION_IN, 1);
         }
     }
-}
-unsafe fn next_control() {
-    // SAFETY: The caller holds the USB interrupt mask while accessing controller and endpoint state.
-    unsafe {
-        if let Some((offset, len)) = (&mut *core::ptr::addr_of_mut!(USB.control_in)).next_packet() {
-            let pointer = if USB.descriptor_active {
-                let source = USB.control_source;
-                source.read(
-                    offset,
-                    &mut (&mut *core::ptr::addr_of_mut!(USB.control))[..len],
-                );
-                core::ptr::addr_of!(USB.control).cast::<u8>()
+
+    fn status(&mut self, phase: Phase) {
+        self.state().phase = phase;
+        // SAFETY: The controller does not read any bytes for a status ZLP.
+        if unsafe { ck_usb_dcd_write(DIRECTION_IN, core::ptr::null(), 0) } == 0 {
+            self.stall();
+        }
+    }
+
+    fn next_control(&mut self) {
+        let state = self.state();
+        if let Some((offset, len)) = state.control_in.next_packet() {
+            let pointer = if state.descriptor_active {
+                state.control_source.read(offset, &mut state.control[..len]);
+                state.control.as_ptr()
             } else {
-                core::ptr::addr_of!(USB.control).cast::<u8>().add(offset)
+                // A WebUSB response can have a cursor beyond the local
+                // control buffer. Never offset the local pointer in that case.
+                #[cfg(feature = "usb-webusb")]
+                if state.control_web {
+                    crate::transport::webusb::pointer(offset)
+                } else {
+                    state.control[offset..].as_ptr()
+                }
+                #[cfg(not(feature = "usb-webusb"))]
+                state.control[offset..].as_ptr()
             };
-            #[cfg(feature = "usb-webusb")]
-            let pointer = if USB.control_web {
-                crate::transport::webusb::pointer(offset)
-            } else {
-                pointer
-            };
-            // ControlIn::next_packet returns at most EP0_PACKET_BYTES.
-            if ck_usb_dcd_write(0x80, pointer, u16::try_from(len).unwrap()) == 0 {
-                stall();
+            // SAFETY: ControlIn bounds the packet by the selected source
+            // and EP0 capacity. The controller copies it before returning.
+            if unsafe { ck_usb_dcd_write(DIRECTION_IN, pointer, u16::try_from(len).unwrap()) } == 0
+            {
+                self.stall();
             }
         } else {
             #[cfg(feature = "usb-webusb")]
-            if USB.control_web {
-                crate::transport::webusb::completed();
-                USB.control_web = false;
+            if state.control_web {
+                // SAFETY: The last packet has left the FIFO.
+                unsafe { self.web_completed() };
+                self.state().control_web = false;
             }
-            USB.phase = Phase::StatusOut;
+            self.state().phase = Phase::StatusOut;
         }
-        ck_usb_dcd_receive(0);
+        self.receive_control();
     }
-}
-unsafe fn mailbox_reset(ep: u8) {
-    // SAFETY: The caller holds the USB interrupt mask while accessing controller and endpoint state.
-    unsafe {
-        USB.tx[ep as usize] = Tx::EMPTY;
-        USB.halted &= !(HALT_PAIR_MASK << (ep * HALT_BITS_PER_ENDPOINT));
-        match ep {
-            EP_CCID => ck_ccid_packet_reset(),
-            #[cfg(feature = "usb-hid")]
-            EP_HID => ck_hid_packet_reset(),
-            #[cfg(feature = "usb-keyboard")]
-            EP_KEYBOARD => ck_keyboard_packet_reset(),
-            _ => (),
+
+    fn receive_control(&mut self) {
+        // SAFETY: The caller has consumed or relinquished the EP0 OUT packet.
+        unsafe { ck_usb_dcd_receive(0) }
+    }
+
+    fn begin_data_in(&mut self, length: usize, requested: u16, zero_phase: Option<Phase>) {
+        if requested == 0
+            && let Some(phase) = zero_phase
+        {
+            return self.status(phase);
         }
+        self.state().control_in.begin(length, requested);
+        self.state().phase = Phase::DataIn;
+        self.next_control();
     }
-}
-unsafe fn reset_pipe(ep: u8, enabled: bool, receive: bool) {
-    // SAFETY: The caller holds the USB interrupt mask while accessing controller and endpoint state.
-    unsafe {
-        ck_usb_dcd_close(ep);
-        ck_usb_dcd_close(ep | DIRECTION_IN);
-        mailbox_reset(ep);
-        if enabled {
-            ck_usb_dcd_open(ep);
-            ck_usb_dcd_open(ep | DIRECTION_IN);
-            if receive {
-                ck_usb_dcd_receive(ep);
+
+    fn mailbox_reset(&mut self, ep: u8) {
+        let state = self.state();
+        state.tx[ep as usize] = Tx::EMPTY;
+        state.halted &= !(HALT_PAIR_MASK << (ep * HALT_BITS_PER_ENDPOINT));
+        // SAFETY: The endpoint has stopped. These callbacks only invalidate
+        // their disjoint IRQ mailboxes and do not borrow controller state.
+        unsafe {
+            match ep {
+                EP_CCID => ck_ccid_packet_reset(),
+                #[cfg(feature = "usb-hid")]
+                EP_HID => ck_hid_packet_reset(),
+                #[cfg(feature = "usb-keyboard")]
+                EP_KEYBOARD => ck_keyboard_packet_reset(),
+                _ => (),
             }
         }
     }
+
+    fn reset_pipe(&mut self, ep: u8, enabled: bool, receive: bool) {
+        // SAFETY: The caller selected a valid data pipe. Closing both
+        // directions retires the former TX lease before resetting its mailbox.
+        unsafe {
+            ck_usb_dcd_close(ep);
+            ck_usb_dcd_close(ep | DIRECTION_IN);
+            self.mailbox_reset(ep);
+            if enabled {
+                ck_usb_dcd_open(ep);
+                ck_usb_dcd_open(ep | DIRECTION_IN);
+                if receive {
+                    ck_usb_dcd_receive(ep);
+                }
+            }
+        }
+    }
+
+    fn endpoints(&mut self, enabled: bool) {
+        #[cfg(feature = "usb-webusb")]
+        self.web_reset(true);
+        let state = self.state();
+        state.global_generation = state.global_generation.wrapping_add(1);
+        state.device.configured = false;
+        for ep in EP_KEYBOARD..=EP_CCID {
+            self.reset_pipe(ep, enabled && INTERFACES.endpoint(ep as u16), false);
+        }
+        self.state().device.configured = enabled;
+        // SAFETY: Keep OUT disabled until main-loop cleanup acknowledges this generation.
+        unsafe { ck_usb_dcd_ready(0) };
+    }
 }
+
 /// A late completion wins until the mask is held. Flush only the IN FIFO,
 /// then signal a halt so the host resynchronizes its data toggle on CLEAR_FEATURE.
 pub(super) fn abort_ccid_reply(generation: u32, in_flight: bool) -> bool {
-    // SAFETY: The mask covers the generation check, controller close and mailbox reset.
+    // SAFETY: The main loop enters under the mask with no controller borrow.
     usb_locked(|| unsafe {
-        if generation != crate::transport::ccid::io::ck_ccid_io_generation()
-            || (in_flight && !USB.tx[EP_CCID as usize].active)
-        {
-            return false;
-        }
-        ck_usb_dcd_close(EP_CCID_IN);
-        USB.tx[EP_CCID as usize] = Tx::EMPTY;
-        ck_ccid_packet_reset();
-        ck_usb_dcd_open(EP_CCID_IN);
-        USB.halted |= halt_bit(EP_CCID_IN);
-        ck_usb_dcd_stall(EP_CCID_IN, 1);
-        ck_usb_dcd_receive(EP_CCID);
-        true
+        enter(|bus| {
+            if generation != crate::transport::ccid::io::ck_ccid_io_generation()
+                || (in_flight && !bus.state().tx[EP_CCID as usize].active)
+            {
+                return false;
+            }
+            ck_usb_dcd_close(EP_CCID_IN);
+            bus.state().tx[EP_CCID as usize] = Tx::EMPTY;
+            ck_ccid_packet_reset();
+            ck_usb_dcd_open(EP_CCID_IN);
+            bus.state().halted |= halt_bit(EP_CCID_IN);
+            ck_usb_dcd_stall(EP_CCID_IN, 1);
+            ck_usb_dcd_receive(EP_CCID);
+            true
+        })
     })
 }
 
 #[cfg(feature = "usb-webusb")]
-pub(super) unsafe fn abort_web_reply() {
-    // SAFETY: Called under the USB mask. Close ends the IN buffer lease.
-    // A fresh SETUP reopens EP0. Never disturb an unrelated control transfer.
-    unsafe {
-        if USB.control_web {
-            ck_usb_dcd_close(DIRECTION_IN);
-            stall();
+impl Bus {
+    pub(super) fn abort_web_reply(&mut self) {
+        if self.state().control_web {
+            // SAFETY: Masked cancellation stops IN before releasing the response.
+            unsafe { ck_usb_dcd_close(DIRECTION_IN) };
+            self.stall();
         } else {
-            crate::transport::webusb::reset();
+            self.web_reset(false);
         }
-    }
-}
-
-unsafe fn endpoints(enabled: bool) {
-    // SAFETY: The caller holds the USB interrupt mask while accessing controller and endpoint state.
-    unsafe {
-        #[cfg(feature = "usb-webusb")]
-        crate::transport::webusb::lifecycle_reset();
-        USB.global_generation = USB.global_generation.wrapping_add(1);
-        USB.device.configured = false;
-        for ep in EP_KEYBOARD..=EP_CCID {
-            reset_pipe(ep, enabled && INTERFACES.endpoint(ep as u16), false);
-        }
-        USB.device.configured = enabled;
-        ck_usb_dcd_ready(0);
-    }
-}
-
-unsafe fn ready() -> bool {
-    // SAFETY: The caller holds the USB interrupt mask while accessing controller and endpoint state.
-    unsafe {
-        (&*core::ptr::addr_of!(USB.lifecycle)).ready(USB.device.configured, USB.global_generation)
     }
 }
 
 pub(super) fn global_reset_pending() -> bool {
-    // SAFETY: The mask protects both generations, including during deconfiguration.
+    // SAFETY: Serialized reset service takes a read-only lifecycle snapshot.
     usb_locked(|| unsafe {
-        !(&*core::ptr::addr_of!(USB.lifecycle)).ready(true, USB.global_generation)
+        enter(|bus| {
+            let state = bus.state();
+            !state.lifecycle.ready(true, state.global_generation)
+        })
     })
 }
-
 pub(crate) fn service_generation() -> u32 {
-    // SAFETY: The USB interrupt mask serializes the mailbox access inside this closure.
-    usb_locked(|| unsafe { USB.global_generation })
+    // SAFETY: Serialized reset service holds the USB interrupt mask.
+    usb_locked(|| unsafe { enter(|bus| bus.state().global_generation) })
 }
 
 /// A reset IRQ during main-loop cleanup invalidates the captured generation.
 /// Reopen reception only after all cleanup completed without another reset.
 pub(crate) fn service_complete(generation: u32) -> bool {
-    // SAFETY: The USB interrupt mask serializes the mailbox access inside this closure.
-    usb_locked(|| unsafe {
-        let Some(changed) = (&mut *core::ptr::addr_of_mut!(USB.lifecycle))
-            .complete(generation, USB.global_generation)
+    let complete = |bus: &mut Bus| {
+        let state = bus.state();
+        let Some(changed) = state
+            .lifecycle
+            .complete(generation, state.global_generation)
         else {
             return false;
         };
-        if changed {
-            if USB.device.configured {
-                for ep in EP_KEYBOARD..=EP_CCID {
-                    if INTERFACES.endpoint(ep as u16) {
-                        ck_usb_dcd_receive(ep);
-                    }
+        if changed && state.device.configured {
+            for ep in EP_KEYBOARD..=EP_CCID {
+                if INTERFACES.endpoint(ep as u16) {
+                    // SAFETY: Only configured data pipes are rearmed.
+                    unsafe { ck_usb_dcd_receive(ep) };
                 }
-                ck_usb_dcd_ready(1);
             }
+            // SAFETY: All configured pipes are ready under the same mask.
+            unsafe { ck_usb_dcd_ready(1) };
         }
         true
-    })
-}
-
-// Invalidate software mailboxes without touching hardware FIFOs on BUSRST.
-unsafe fn reset_software_pipes() {
-    // SAFETY: The caller holds the USB interrupt mask while accessing controller and endpoint state.
-    unsafe {
-        for ep in EP_KEYBOARD..=EP_CCID {
-            mailbox_reset(ep);
-        }
-    }
-}
-unsafe fn begin_data_in(length: usize, requested: u16, zero_phase: Option<Phase>) {
-    // SAFETY: The caller holds the USB interrupt mask while accessing controller and endpoint state.
-    unsafe {
-        if requested == 0
-            && let Some(zero_phase) = zero_phase
-        {
-            status(zero_phase);
-            return;
-        }
-        start_data_in(length, requested);
-    }
-}
-unsafe fn start_data_in(length: usize, requested: u16) {
-    // SAFETY: The caller holds the USB interrupt mask while accessing controller and endpoint state.
-    unsafe {
-        (&mut *core::ptr::addr_of_mut!(USB.control_in)).begin(length, requested);
-        USB.phase = Phase::DataIn;
-        next_control();
-    }
+    };
+    // SAFETY: The main loop holds the mask with no controller borrow.
+    usb_locked(|| unsafe { enter(complete) })
 }
 ///
 /// # Safety
@@ -352,162 +380,151 @@ pub unsafe fn deinit() {
     });
 }
 pub unsafe fn ck_usb_reset() {
-    // SAFETY: The caller holds the USB interrupt mask while accessing controller and endpoint state.
-    unsafe {
-        endpoints(false);
+    // SAFETY: The caller has exclusive masked access to the controller.
+    unsafe { enter(Bus::reset) }
+}
+impl Bus {
+    // Keep reset and its locals off the normal IN completion path.
+    #[inline(never)]
+    fn reset(&mut self) {
+        self.endpoints(false);
         #[cfg(feature = "usb-webusb")]
         {
-            USB.control_web = false;
+            self.state().control_web = false;
         }
-        USB.suspended = false;
-        ck_usb_dcd_close(0);
-        ck_usb_dcd_close(0x80);
-        (&mut *core::ptr::addr_of_mut!(USB.device)).reset();
-        USB.phase = Phase::Idle;
-        ck_usb_dcd_address(0);
-        ck_usb_dcd_open(0);
-        ck_usb_dcd_open(0x80);
-        ck_usb_dcd_receive(0);
+        self.state().suspended = false;
+        // SAFETY: Software reset owns both control directions. Retire
+        // previous transfers before reopening the default address.
+        unsafe {
+            ck_usb_dcd_close(0);
+            ck_usb_dcd_close(DIRECTION_IN);
+            self.state().device.reset();
+            self.state().phase = Phase::Idle;
+            ck_usb_dcd_address(0);
+            ck_usb_dcd_open(0);
+            ck_usb_dcd_open(DIRECTION_IN);
+            ck_usb_dcd_receive(0);
+        }
+    }
+}
+/// Hardware bus reset is already latched. Do not close or reopen EP0.
+///
+/// # Safety
+/// Run in serialized USB dispatch after the controller has processed its reset.
+pub unsafe fn ck_usb_bus_reset() {
+    // SAFETY: The reset quiesced data endpoints and excludes new events.
+    unsafe {
+        enter(|bus| {
+            #[cfg(feature = "usb-webusb")]
+            {
+                bus.web_reset(true);
+                bus.state().control_web = false;
+            }
+            ck_usb_dcd_ready(0);
+            let state = bus.state();
+            state.global_generation = state.global_generation.wrapping_add(1);
+            for ep in EP_KEYBOARD..=EP_CCID {
+                bus.mailbox_reset(ep);
+            }
+            let state = bus.state();
+            state.suspended = false;
+            state.device.reset();
+            state.phase = Phase::Idle;
+            state.descriptor_active = false;
+        })
+    }
+}
+/// # Safety
+/// Call only from masked USB dispatch.
+pub unsafe fn ck_usb_suspend() {
+    // SAFETY: The IRQ owns the controller.
+    unsafe { enter(|bus| bus.state().suspended = true) }
+}
+/// # Safety
+/// Call only from masked USB dispatch.
+pub unsafe fn ck_usb_resume() {
+    // SAFETY: The IRQ owns the controller.
+    unsafe { enter(|bus| bus.state().suspended = false) }
+}
+/// # Safety
+/// Call from masked USB dispatch. The setup packet must be readable for
+/// length bytes during the call and disjoint from controller state.
+pub unsafe fn ck_usb_setup(bytes: *const u8, length: u16) {
+    // Null or malformed packets still supersede the previous control
+    // transfer before stalling.
+    // SAFETY: The IRQ owns EP0. Only borrow a non-null packet with
+    // exactly eight readable bytes for this dispatch.
+    unsafe {
+        let packet = if length == 8 {
+            bytes.cast::<[u8; 8]>().as_ref()
+        } else {
+            None
+        };
+        enter(|bus| bus.setup(packet))
     }
 }
 
-/// Hardware bus reset is already latched and EP0 remains owned by the USB
-/// controller. Match the legacy C LL reset: reset protocol state and disable
-/// configured data pipes without closing/reopening EP0 from the IRQ.
-///
-/// # Safety
-/// Call only with the USB interrupt mask held, including from serialized IRQ dispatch. The controller must already have processed its hardware bus reset.
-pub unsafe fn ck_usb_bus_reset() {
-    // SAFETY: The caller holds the USB interrupt mask while accessing controller and endpoint state.
-    unsafe {
+impl Bus {
+    fn setup(&mut self, packet: Option<&[u8; 8]>) {
+        // SAFETY: SETUP supersedes both directions including unacknowledged
+        // IN. Quiesce hardware before discarding a WebUSB control transfer.
+        unsafe {
+            ck_usb_dcd_close(0);
+            ck_usb_dcd_close(DIRECTION_IN);
+            ck_usb_dcd_open(0);
+            ck_usb_dcd_open(DIRECTION_IN);
+            #[cfg(feature = "usb-webusb")]
+            self.web_abort_control();
+        }
+        let state = self.state();
         #[cfg(feature = "usb-webusb")]
         {
-            crate::transport::webusb::lifecycle_reset();
-            USB.control_web = false;
+            state.control_web = false;
         }
-        ck_usb_dcd_ready(0);
-        USB.global_generation = USB.global_generation.wrapping_add(1);
-        reset_software_pipes();
-        USB.suspended = false;
-        (&mut *core::ptr::addr_of_mut!(USB.device)).reset();
-        USB.phase = Phase::Idle;
-        USB.descriptor_active = false;
-    }
-}
-///
-/// # Safety
-/// Call only with the USB interrupt mask held, including from serialized IRQ dispatch.
-pub unsafe fn ck_usb_suspend() {
-    // SAFETY: The caller holds the USB interrupt mask while accessing controller and endpoint state.
-    unsafe {
-        USB.suspended = true;
-    }
-}
-///
-/// # Safety
-/// Call only with the USB interrupt mask held, including from serialized IRQ dispatch.
-pub unsafe fn ck_usb_resume() {
-    // SAFETY: The caller holds the USB interrupt mask while accessing controller and endpoint state.
-    unsafe {
-        USB.suspended = false;
-    }
-}
-///
-/// # Safety
-/// Call only with the USB interrupt mask held, including from serialized IRQ dispatch.
-/// The setup packet memory must be readable for `length` bytes during the call.
-pub unsafe fn ck_usb_setup(bytes: *const u8, length: u16) {
-    // SAFETY: The IRQ owns the reported RX buffer and masks competing access while it is read.
-    unsafe {
-        // SETUP supersedes the preceding transfer, including unacknowledged IN.
-        ck_usb_dcd_close(0);
-        ck_usb_dcd_close(0x80);
-        ck_usb_dcd_open(0);
-        ck_usb_dcd_open(0x80);
-        #[cfg(feature = "usb-webusb")]
-        {
-            crate::transport::webusb::abort_control();
-            USB.control_web = false;
-        }
-        USB.phase = Phase::Idle;
-        USB.descriptor_active = false;
-        if length != 8 {
-            stall();
-            return;
-        }
-        let Some(s) = Setup::decode(core::slice::from_raw_parts(bytes, 8)) else {
-            stall();
-            return;
+        state.phase = Phase::Idle;
+        state.descriptor_active = false;
+        let Some(s) = packet.and_then(|p| Setup::decode(p)) else {
+            return self.stall();
         };
         #[cfg(feature = "usb-webusb")]
-        if USB.device.configured
-            && s.index == INTERFACES.webusb() as u16
+        if state.device.configured
+            && s.index == u16::from(INTERFACES.webusb())
             && s.kind & !DIRECTION_IN == VENDOR_INTERFACE_OUT
         {
-            use crate::transport::webusb::{self as web, Action};
-            match web::setup(s, INTERFACES.webusb(), ready()) {
-                Some(Action::Receive) => {
-                    USB.phase = Phase::WebReceive;
-                    ck_usb_dcd_receive(0);
-                }
-                Some(Action::Send(n)) => {
-                    USB.control_web = true;
-                    begin_data_in(n, s.length, Some(Phase::WebStatus));
-                }
-                Some(Action::Status(value)) => {
-                    USB.control[0] = value;
-                    // This status reply begins DataIn even for a zero request.
-                    begin_data_in(1, s.length, None);
-                }
-                _ => stall(),
-            }
-            return;
+            return self.web_setup(s);
         }
-        let halted = if INTERFACES.endpoint(s.index) {
-            // INTERFACES.endpoint accepts only one-byte endpoint addresses.
-            USB.halted & halt_bit(u8::try_from(s.index).unwrap()) != 0
-        } else {
-            false
-        };
-        let reply = (&mut *core::ptr::addr_of_mut!(USB.device)).setup(
-            &CONFIGURATION,
-            s,
-            halted,
-            &mut *core::ptr::addr_of_mut!(USB.control),
-        );
+        let halted = INTERFACES.endpoint(s.index)
+            && state.halted & halt_bit(u8::try_from(s.index).unwrap()) != 0;
+        let reply = state
+            .device
+            .setup(&CONFIGURATION, s, halted, &mut state.control);
         match reply {
             Reply::Descriptor(source) => {
                 if s.length == 0 {
-                    status(Phase::StatusIn);
-                    return;
+                    return self.status(Phase::StatusIn);
                 }
-                USB.control_source = source;
-                USB.descriptor_active = true;
-                begin_data_in(source.len(), s.length, Some(Phase::StatusIn));
+                state.control_source = source;
+                state.descriptor_active = true;
+                self.begin_data_in(source.len(), s.length, Some(Phase::StatusIn));
             }
-            Reply::Data(n) => {
-                begin_data_in(n, s.length, Some(Phase::StatusIn));
-            }
-            Reply::Status => status(Phase::StatusIn),
+            Reply::Data(n) => self.begin_data_in(n, s.length, Some(Phase::StatusIn)),
+            Reply::Status => self.status(Phase::StatusIn),
             Reply::Address(address) => {
-                // The CIU controller accepts SET_ADDRESS in the same order
-                // as the legacy C stack: program it before the EP0 status ZLP.
-                (&mut *core::ptr::addr_of_mut!(USB.device)).address = address;
-                ck_usb_dcd_address(address);
-                status(Phase::StatusIn);
+                state.device.address = address;
+                // SAFETY: CIU programs the validated address before the status ZLP.
+                unsafe { ck_usb_dcd_address(address) };
+                self.status(Phase::StatusIn);
             }
             Reply::Configure(enabled) => {
-                endpoints(enabled);
-                status(Phase::StatusIn);
+                self.endpoints(enabled);
+                self.status(Phase::StatusIn);
             }
             Reply::Interface(index) => {
                 #[cfg(feature = "usb-webusb")]
                 if index == INTERFACES.webusb() {
-                    crate::transport::webusb::reset();
-                    status(Phase::StatusIn);
-                    return;
+                    self.web_reset(false);
+                    return self.status(Phase::StatusIn);
                 }
-
                 let ep = if index == INTERFACES.ccid() {
                     EP_CCID
                 } else if INTERFACES.hid && index == INTERFACES.ctap() {
@@ -515,230 +532,282 @@ pub unsafe fn ck_usb_setup(bytes: *const u8, length: u16) {
                 } else if INTERFACES.keyboard && index == INTERFACES.keyboard() {
                     EP_KEYBOARD
                 } else {
-                    stall();
-                    return;
+                    return self.stall();
                 };
-                reset_pipe(ep, true, ready());
-                status(Phase::StatusIn);
+                let ready = self.ready();
+                self.reset_pipe(ep, true, ready);
+                self.status(Phase::StatusIn);
             }
             Reply::Halt(ep, halt) => {
                 let bit = halt_bit(ep);
                 if halt {
-                    USB.halted |= bit;
+                    state.halted |= bit;
                 } else {
-                    USB.halted &= !bit;
+                    state.halted &= !bit;
                 }
-                ck_usb_dcd_stall(ep, halt as u8);
-                status(Phase::StatusIn);
+                // SAFETY: Device::setup validated this endpoint.
+                unsafe { ck_usb_dcd_stall(ep, halt as u8) };
+                self.status(Phase::StatusIn);
             }
             Reply::ReceiveLed => {
-                USB.phase = Phase::Led;
-                ck_usb_dcd_receive(0);
+                state.phase = Phase::Led;
+                self.receive_control();
             }
-            Reply::Stall => stall(),
+            Reply::Stall => self.stall(),
+        }
+    }
+
+    #[cfg(feature = "usb-webusb")]
+    fn web_setup(&mut self, s: Setup) {
+        use crate::transport::webusb::Action;
+        let ready = self.ready();
+        match self.web_request(s, INTERFACES.webusb(), ready) {
+            Some(Action::Receive) => {
+                self.state().phase = Phase::WebReceive;
+                self.receive_control();
+            }
+            Some(Action::Send(n)) => {
+                self.state().control_web = true;
+                self.begin_data_in(n, s.length, Some(Phase::WebStatus));
+            }
+            Some(Action::Status(value)) => {
+                self.state().control[0] = value;
+                // A status reply enters DataIn even for a zero request.
+                self.begin_data_in(1, s.length, None);
+            }
+            _ => self.stall(),
         }
     }
 }
-///
 /// # Safety
-/// Call only with the USB interrupt mask held, including from serialized IRQ dispatch.
+/// Call only from masked USB dispatch or under the USB lock.
 pub unsafe extern "C" fn ck_usb_configured() -> u8 {
-    // SAFETY: The caller holds the USB interrupt mask while accessing controller and endpoint state.
-    unsafe { USB.device.configured as u8 }
+    // SAFETY: The caller serializes this snapshot with configuration events.
+    unsafe { enter(|bus| u8::from(bus.state().device.configured)) }
 }
 pub unsafe fn ck_usb_tx_idle(ep: u8) -> u8 {
-    // SAFETY: The caller holds the USB interrupt mask while accessing controller and endpoint state.
+    let index = ep & ENDPOINT_NUMBER_MASK;
+    // SAFETY: The caller has masked completion events.
     unsafe {
-        u8::from(
-            ep & !ENDPOINT_ADDRESS_MASK == 0
-                && ep & ENDPOINT_NUMBER_MASK != 0
-                && !USB.tx[(ep & ENDPOINT_NUMBER_MASK) as usize].active,
-        )
+        enter(|bus| {
+            u8::from(
+                ep & !ENDPOINT_ADDRESS_MASK == 0
+                    && index != 0
+                    && !bus.state().tx[index as usize].active,
+            )
+        })
     }
 }
 const _: () = assert!(KEYBOARD_PACKET_BYTES <= u16::MAX as usize);
 const _: () = assert!(DATA_PACKET_BYTES <= u16::MAX as usize);
-unsafe fn transmit(ep: u8) -> bool {
-    // SAFETY: The masked endpoint owns a live IN buffer whose remaining length bounds this pointer advance.
-    unsafe {
-        let tx = &mut USB.tx[(ep & ENDPOINT_NUMBER_MASK) as usize];
-        // Both packet constants fit u16 by the assertions above.
+
+impl Bus {
+    fn transmit(&mut self, ep: u8) -> bool {
+        let index = ep & ENDPOINT_NUMBER_MASK;
+        // Copy the cursor, never a packet. Release the state borrow before
+        // calling the driver and advance only on a successful FIFO write.
+        let tx = &self.state().tx[index as usize];
         #[allow(clippy::cast_possible_truncation)]
-        let packet_bytes = if ep & ENDPOINT_NUMBER_MASK == EP_KEYBOARD {
+        let packet_bytes = if index == EP_KEYBOARD {
             KEYBOARD_PACKET_BYTES as u16
         } else {
             DATA_PACKET_BYTES as u16
         };
         let n = tx.remaining.min(packet_bytes);
-        if ck_usb_dcd_write(ep | DIRECTION_IN, tx.bytes, n) == 0 {
+        let bytes = tx.bytes;
+        // SAFETY: submit retains the IN lease through completion. The
+        // controller reads exactly n bytes synchronously, none for a ZLP.
+        if unsafe { ck_usb_dcd_write(ep | DIRECTION_IN, bytes, n) } == 0 {
             return false;
         }
         if n != 0 {
-            tx.bytes = tx.bytes.add(n as usize);
+            let cursor = &mut self.state().tx[index as usize];
+            cursor.bytes = cursor.bytes.wrapping_add(usize::from(n));
+            cursor.remaining -= n;
         }
-        tx.remaining -= n;
         true
     }
-}
-pub unsafe fn ck_usb_submit(ep: u8, bytes: *const u8, length: u16, zlp: u8) -> i32 {
-    // SAFETY: The USB mask protects the IN lease, and the caller retains the buffer until completion.
-    unsafe {
-        if !USB.device.configured
+
+    fn submit(&mut self, ep: u8, tx: Tx) -> i32 {
+        let index = ep & ENDPOINT_NUMBER_MASK;
+        if !self.state().device.configured
             || ep & DIRECTION_IN == 0
-            || ep & ENDPOINT_NUMBER_MASK == 0
-            || !INTERFACES.endpoint(ep as u16)
+            || index == 0
+            || !INTERFACES.endpoint(u16::from(ep))
         {
             return -1;
         }
-        if !ready()
-            || USB.suspended
-            || USB.halted & halt_bit(ep | DIRECTION_IN) != 0
-            || USB.tx[(ep & ENDPOINT_NUMBER_MASK) as usize].active
+        if !self.ready()
+            || self.state().suspended
+            || self.state().halted & halt_bit(ep) != 0
+            || self.state().tx[index as usize].active
         {
             return 0;
         }
-        if length != 0 && bytes.is_null() {
+        if tx.remaining != 0 && tx.bytes.is_null() {
             return -1;
         }
-        USB.tx[(ep & ENDPOINT_NUMBER_MASK) as usize] = Tx {
-            bytes,
-            remaining: length,
-            zlp: zlp != 0 && length != 0,
-            active: true,
-        };
-        if !transmit(ep) {
-            USB.tx[(ep & ENDPOINT_NUMBER_MASK) as usize] = Tx::EMPTY;
+        self.state().tx[index as usize] = tx;
+        if !self.transmit(ep) {
+            self.state().tx[index as usize] = Tx::EMPTY;
             return -1;
         }
         1
     }
-}
-pub unsafe fn ck_usb_receive(ep: u8) {
-    // SAFETY: The caller holds the USB interrupt mask while accessing controller and endpoint state.
-    unsafe {
-        if ready() && ep & DIRECTION_IN == 0 && ep != 0 && INTERFACES.endpoint(ep as u16) {
-            ck_usb_dcd_receive(ep);
-        }
-    }
-}
-///
-/// # Safety
-/// Call only with the USB interrupt mask held, including from serialized IRQ dispatch.
-/// The endpoint must identify the completed controller transfer.
-pub unsafe fn ck_usb_in(ep: u8) {
-    // SAFETY: The caller holds the USB interrupt mask while accessing controller and endpoint state.
-    unsafe {
-        if ep == 0 || ep == 0x80 {
-            match USB.phase {
-                Phase::DataIn => next_control(),
-                Phase::StatusIn => USB.phase = Phase::Idle,
+
+    fn complete(&mut self, ep: u8) {
+        if ep == 0 || ep == DIRECTION_IN {
+            match self.state().phase {
+                Phase::DataIn => self.next_control(),
+                Phase::StatusIn => self.state().phase = Phase::Idle,
                 #[cfg(feature = "usb-webusb")]
                 Phase::WebStatus => {
-                    crate::transport::webusb::completed();
-                    USB.control_web = false;
-                    USB.phase = Phase::Idle;
+                    // SAFETY: The final EP0 packet has completed under the mask.
+                    unsafe { self.web_completed() };
+                    self.state().control_web = false;
+                    self.state().phase = Phase::Idle;
                 }
-
                 _ => (),
             }
-        } else if ep & !ENDPOINT_ADDRESS_MASK == 0
-            && ready()
-            && USB.tx[(ep & ENDPOINT_NUMBER_MASK) as usize].active
-        {
-            if USB.tx[(ep & ENDPOINT_NUMBER_MASK) as usize].remaining != 0 {
-                if !transmit(ep) {
-                    ck_usb_reset();
-                }
-            } else if USB.tx[(ep & ENDPOINT_NUMBER_MASK) as usize].zlp {
-                USB.tx[(ep & ENDPOINT_NUMBER_MASK) as usize].zlp = false;
-                if !transmit(ep) {
-                    ck_usb_reset();
-                }
-            } else {
-                USB.tx[(ep & ENDPOINT_NUMBER_MASK) as usize] = Tx::EMPTY;
+            return;
+        }
+        if ep & !ENDPOINT_ADDRESS_MASK != 0 || !self.ready() {
+            return;
+        }
+        let tx = &mut self.state().tx[(ep & ENDPOINT_NUMBER_MASK) as usize];
+        if !tx.active {
+            return;
+        }
+        if tx.remaining == 0 {
+            if !tx.zlp {
+                *tx = Tx::EMPTY;
+                return;
             }
+            tx.zlp = false;
+        }
+        if !self.transmit(ep) {
+            self.reset();
         }
     }
-}
-///
-/// # Safety
-/// Call only with the USB interrupt mask held, including from serialized IRQ dispatch.
-/// The controller RX buffer must be readable for `length` bytes during the call.
-pub unsafe fn ck_usb_out(ep: u8, bytes: *const u8, length: u16) -> u8 {
-    // SAFETY: The IRQ owns the reported RX buffer and masks competing access while it is read.
-    unsafe {
+
+    fn receive(&mut self, ep: u8, packet: &[u8]) -> u8 {
         if ep == 0 {
-            match USB.phase {
-                Phase::StatusOut | Phase::DataIn if length == 0 => {
-                    ck_usb_dcd_close(0x80);
-                    ck_usb_dcd_open(0x80);
-                    #[cfg(feature = "usb-webusb")]
-                    if USB.control_web {
-                        crate::transport::webusb::abort_control();
-                        USB.control_web = false;
+            match self.state().phase {
+                Phase::StatusOut | Phase::DataIn if packet.is_empty() => {
+                    // SAFETY: The host ended the IN stage. Stop EP0 before
+                    // releasing any remaining WebUSB response bytes.
+                    unsafe {
+                        ck_usb_dcd_close(DIRECTION_IN);
+                        ck_usb_dcd_open(DIRECTION_IN);
+                        #[cfg(feature = "usb-webusb")]
+                        if self.state().control_web {
+                            self.web_abort_control();
+                            self.state().control_web = false;
+                        }
                     }
-                    USB.phase = Phase::Idle;
+                    self.state().phase = Phase::Idle;
                 }
                 #[cfg(feature = "usb-webusb")]
                 Phase::WebReceive => {
-                    if crate::transport::webusb::queue_packet(bytes, usize::from(length)) {
+                    if self.web_queue_packet(packet) {
                         return 0; // Main-loop admission releases the FIFO.
                     }
-                    crate::transport::webusb::reset();
-                    stall();
+                    self.web_reset(false);
+                    self.stall();
                 }
-                Phase::Led if length == KEYBOARD_LED_BYTES => {
-                    USB.device.policy.leds = *bytes & KEYBOARD_LED_MASK;
-                    status(Phase::StatusIn);
+                Phase::Led if packet.len() == usize::from(KEYBOARD_LED_BYTES) => {
+                    self.state().device.policy.leds = packet[0] & KEYBOARD_LED_MASK;
+                    self.status(Phase::StatusIn);
                 }
-                _ => stall(),
+                _ => self.stall(),
             }
             return 1;
         }
-        if !ready() {
+        if !self.ready() {
             return 0;
         }
         match ep {
-            EP_CCID if usize::from(length) <= DATA_PACKET_BYTES => {
-                ck_ccid_packet_out(bytes, length)
+            EP_CCID if packet.len() <= DATA_PACKET_BYTES => {
+                // SAFETY: The validated packet is live until the mailbox copy returns.
+                unsafe { ck_ccid_packet_out(packet.as_ptr(), u16::try_from(packet.len()).unwrap()) }
             }
             #[cfg(feature = "usb-hid")]
-            EP_HID if usize::from(length) == DATA_PACKET_BYTES => {
-                hid_out(bytes);
+            EP_HID if packet.len() == DATA_PACKET_BYTES => {
+                // SAFETY: A complete HID report is available under the USB mask.
+                unsafe { hid_out(packet.as_ptr()) };
                 0 // Only main-loop consumption releases the FIFO.
             }
             #[cfg(feature = "usb-keyboard")]
-            EP_KEYBOARD if length == KEYBOARD_LED_BYTES => {
-                USB.device.policy.leds = *bytes & KEYBOARD_LED_MASK;
+            EP_KEYBOARD if packet.len() == usize::from(KEYBOARD_LED_BYTES) => {
+                self.state().device.policy.leds = packet[0] & KEYBOARD_LED_MASK;
                 1
             }
-            _ => 1, // Ignore malformed interrupt reports; never parse stale tail.
+            _ => 1, // Ignore malformed reports without reading a stale tail.
         }
     }
-}
 
-#[cfg(feature = "usb-webusb")]
-pub(crate) unsafe fn web_admission(accepted: bool, complete: bool) {
-    // SAFETY: The caller holds the USB interrupt mask while accessing controller and endpoint state.
-    unsafe {
-        if USB.phase != Phase::WebReceive {
+    #[cfg(feature = "usb-webusb")]
+    pub(super) fn web_admission(&mut self, accepted: bool, complete: bool) {
+        if self.state().phase != Phase::WebReceive {
             return;
         }
         if !accepted {
-            // Main-loop admission already released the input transfer. Refusal
-            // must not schedule a Core reset that revokes a retained APDU grant
-            // or interrupts the native HID operation borrowing that context.
-            USB.phase = Phase::Idle;
-            stall();
-        } else if complete {
-            status(Phase::StatusIn);
-            ck_usb_dcd_receive(0);
-        } else {
-            ck_usb_dcd_receive(0);
+            // Refusal must not revoke an APDU grant or reset an active HID command.
+            self.state().phase = Phase::Idle;
+            return self.stall();
         }
+        if complete {
+            self.status(Phase::StatusIn);
+        }
+        self.receive_control();
     }
 }
 
+pub unsafe fn ck_usb_submit(ep: u8, bytes: *const u8, length: u16, zlp: u8) -> i32 {
+    let tx = Tx {
+        bytes,
+        remaining: length,
+        zlp: zlp != 0 && length != 0,
+        active: true,
+    };
+    // SAFETY: The masked caller keeps bytes live until IN completes or is aborted.
+    unsafe { enter(|bus| bus.submit(ep, tx)) }
+}
+pub unsafe fn ck_usb_receive(ep: u8) {
+    // SAFETY: The caller owns the OUT mailbox and masks the controller.
+    unsafe {
+        enter(|bus| {
+            if bus.ready()
+                && ep & DIRECTION_IN == 0
+                && ep != 0
+                && INTERFACES.endpoint(u16::from(ep))
+            {
+                ck_usb_dcd_receive(ep);
+            }
+        })
+    }
+}
+/// # Safety
+/// Call only from serialized USB IRQ dispatch for the completed endpoint.
+pub unsafe fn ck_usb_in(ep: u8) {
+    // SAFETY: Completion runs with the controller masked.
+    unsafe { enter(|bus| bus.complete(ep)) }
+}
+/// # Safety
+/// Call only from serialized USB IRQ dispatch. The RX packet must be
+/// readable for length bytes and disjoint from the mailbox destinations.
+pub unsafe fn ck_usb_out(ep: u8, bytes: *const u8, length: u16) -> u8 {
+    // SAFETY: The IRQ owns the controller and packet for this dispatch.
+    // Zero-length status packets may carry a null pointer.
+    unsafe {
+        let packet = if length == 0 {
+            &[]
+        } else {
+            core::slice::from_raw_parts(bytes, usize::from(length))
+        };
+        enter(|bus| bus.receive(ep, packet))
+    }
+}
 /// Cooperative progress dispatch is portable policy. Native code only waits
 /// one hardware tick before calling this function; no callback enters Core.
 #[cfg(test)]
@@ -787,10 +856,6 @@ pub unsafe fn progress<P: crate::entry::Provider>() -> u8 {
 /// # Safety
 /// Call from the serialized settings path while the board USB driver and lock callbacks are installed.
 pub unsafe extern "C" fn ck_usb_set_landing(enabled: u8) {
-    // SAFETY: The USB interrupt mask serializes the mailbox access inside this closure.
-    usb_locked(|| unsafe {
-        (&mut *core::ptr::addr_of_mut!(USB.device))
-            .policy
-            .set_landing(enabled != 0);
-    });
+    // SAFETY: The settings callback masks USB while updating the descriptor policy.
+    usb_locked(|| unsafe { enter(|bus| bus.state().device.policy.set_landing(enabled != 0)) });
 }

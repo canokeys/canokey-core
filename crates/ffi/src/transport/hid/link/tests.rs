@@ -27,6 +27,7 @@ struct Controller {
     sent: usize,
     inject: u8,
     reset_during_poll: bool,
+    progress_during_poll: bool,
     respond: bool,
     idle: bool,
     in_flight: *const u8,
@@ -85,6 +86,25 @@ pub(crate) unsafe fn ck_hid_poll<P: crate::entry::Provider>(
     if controller(|c| core::mem::take(&mut c.reset_during_poll)) {
         // SAFETY: The transport fixture serializes this call and owns the fake controller state.
         unsafe { ck_hid_packet_reset() };
+    }
+    if controller(|c| core::mem::take(&mut c.progress_during_poll)) {
+        // SAFETY: Command execution owns OUTGOING. Progress may update the
+        // link and submit CONTROL, but must leave the command output intact.
+        let response = unsafe { &mut *out };
+        response.fill(0x5a);
+        // SAFETY: The foreground has no link loan while the command runs.
+        unsafe {
+            ck_hid_execution_begin(CHANNEL);
+            ck_hid_keepalive(1);
+            assert_ne!(ck_hid_progress(), 0);
+        }
+        assert_eq!(in_flight()[4], wire::KEEPALIVE);
+        assert_eq!(in_flight()[7], wire::STATUS_UPNEEDED);
+        controller(|c| c.idle = true);
+        // SAFETY: The simulated IN completion has released CONTROL.
+        unsafe { ck_hid_execution_end() };
+        assert_eq!(*response, [0x5a; DATA_PACKET_BYTES]);
+        return 3;
     }
     if controller(|c| core::mem::take(&mut c.respond)) {
         // SAFETY: The transport fixture serializes this call and owns the fake controller state.
@@ -308,9 +328,14 @@ fn hid_link_interrupt_leases_progress_and_cancellation() {
         ck_hid_foreign_progress();
         controller(|c| assert_eq!(c.resets, resets));
         poll();
-        controller(|c| c.masked = 1);
-        controller(|c| c.respond = true);
+        controller(|c| {
+            c.masked = 1;
+            c.progress_during_poll = true;
+        });
         poll();
         controller(|c| assert_eq!(c.masked, 1));
+        assert_eq!(in_flight(), [0x5a; DATA_PACKET_BYTES]);
+        assert_eq!(ck_hid_executing(), 0);
+        assert_ne!(ck_hid_busy(), 0);
     }
 }
