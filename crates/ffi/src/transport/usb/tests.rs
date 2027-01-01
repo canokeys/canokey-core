@@ -260,16 +260,9 @@ fn configure() {
     controller(|c| assert!(c.ready));
 }
 #[cfg(feature = "usb-hid")]
-pub(crate) unsafe fn ck_hid_executing() -> u8 {
-    0
-}
-#[cfg(feature = "usb-hid")]
-pub(crate) unsafe fn ck_hid_progress() -> u8 {
-    0
-}
-#[cfg(feature = "usb-hid")]
-pub(crate) unsafe fn ck_hid_foreign_progress() {
+pub(crate) unsafe fn service_progress(_slot_status: impl FnOnce()) -> Option<u8> {
     controller(|c| c.foreign_progress += 1);
+    None
 }
 #[cfg(feature = "usb-hid")]
 pub(crate) unsafe fn presence_progress() {
@@ -289,6 +282,9 @@ fn hardware_reset_leaves_ep0_to_the_controller() {
     controller(|c| c.masked = 1);
     configure();
     let receives = controller(|c| c.receives);
+    for ep in [0, CONTROL_IN_EP, EP_CCID, 0x84, 0xff] {
+        assert!(!crate::transport::usb_io::tx_idle(ep));
+    }
     for ep in [0, CONTROL_IN_EP, EP_CCID_IN, 4, 0xff] {
         // SAFETY: The fixture masks the controller and owns all OUT mailboxes.
         unsafe { ck_usb_receive(ep) };

@@ -99,7 +99,7 @@ impl DeviceRuntime for Runtime {
         #[cfg(feature = "usb-hid")]
         // SAFETY: The device adapter is used by the serialized board loop with its callbacks installed.
         unsafe {
-            crate::transport::hid::link::ck_hid_keepalive(u8::from(waiting))
+            crate::entry::hid::keepalive(waiting)
         };
         #[cfg(not(feature = "usb-hid"))]
         let _ = waiting;

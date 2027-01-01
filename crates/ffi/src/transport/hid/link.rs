@@ -136,8 +136,10 @@ pub unsafe fn ck_hid_executing() -> u8 {
     // SAFETY: The foreground caller has no outstanding link borrow.
     unsafe { Turn::<()>::enter(|turn| u8::from(turn.link().execution.executing())) }
 }
-pub unsafe fn ck_hid_keepalive(waiting: u8) {
-    let status = if waiting != 0 {
+/// # Safety
+/// Call on the serialized main loop during HID execution, outside a link borrow.
+pub unsafe fn keepalive(waiting: bool) {
+    let status = if waiting {
         wire::STATUS_UPNEEDED
     } else {
         wire::STATUS_PROCESSING
@@ -146,19 +148,31 @@ pub unsafe fn ck_hid_keepalive(waiting: u8) {
     unsafe { Turn::<()>::enter(|turn| turn.link().keepalive_status = status) }
 }
 
-/// Service competing HID traffic while another transport borrows Core.
-/// No transport poll/reset or session cleanup is allowed on this call path.
+/// Service exactly one owner, without entering command processing.
+///
+/// # Safety
+/// The serialized owner has no outstanding link or CCID borrow. The slot
+/// callback can answer status only and must leave the HID command untouched.
 #[cfg(any(feature = "usb-device", test))]
 #[cfg_attr(all(test, feature = "usb-device"), allow(dead_code))]
-pub unsafe fn ck_hid_foreign_progress() {
-    // SAFETY: The foreign owner has no loan of the HID link.
-    unsafe { Turn::enter(foreign_progress) }
+pub(crate) unsafe fn service_progress(slot_status: impl FnOnce()) -> Option<u8> {
+    let service = |turn: &mut Turn| {
+        if turn.link().execution.executing() {
+            slot_status();
+            Some(progress(turn))
+        } else {
+            foreign_progress(turn);
+            None
+        }
+    };
+    // SAFETY: The service owns a link-only turn and releases LINK before
+    // answering slot status. It cannot poll or reset a command.
+    unsafe { Turn::enter(service) }
 }
 
 #[cfg(any(feature = "usb-device", test))]
-#[cfg_attr(all(test, feature = "usb-device"), allow(dead_code))]
 fn foreign_progress(turn: &mut Turn) {
-    if turn.link().execution.executing() || !turn.ready() || !turn.idle() {
+    if !turn.ready() || !turn.idle() {
         return;
     }
     let epoch = turn.epoch();
@@ -266,8 +280,7 @@ impl<P: Provider> Turn<P> {
 
     #[cfg(feature = "usb-webusb")]
     fn admitted(&mut self) -> bool {
-        // SAFETY: The foreground checks WebUSB only when HID has released its session.
-        if self.link().active || !unsafe { crate::transport::webusb::block_competitor() } {
+        if self.link().active || !crate::transport::webusb::block_competitor() {
             return true;
         }
         if !self.ready() || !self.idle() {
@@ -285,8 +298,7 @@ impl<P: Provider> Turn<P> {
         }
         let requested = !matches!(cid, 0 | wire::BROADCAST)
             && matches!(command, wire::PING | wire::CBOR | wire::WINK);
-        // SAFETY: The foreground holds no WebUSB loan while checking eligibility.
-        requested && unsafe { crate::transport::webusb::can_borrow() }
+        requested && crate::transport::webusb::can_borrow()
     }
 }
 

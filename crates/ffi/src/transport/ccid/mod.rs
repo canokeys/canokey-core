@@ -83,7 +83,7 @@ static mut RESPONSE: [u8; SHARED_IO_BYTES] = [0; SHARED_IO_BYTES];
 static mut CONTROL_RESPONSE: [u8; canokey_core::runtime::ccid::CONTROL_REPLY] =
     [0; canokey_core::runtime::ccid::CONTROL_REPLY];
 use self::io::{
-    ck_ccid_io_arm, ck_ccid_io_disarm, ck_ccid_io_generation, ck_ccid_io_idle, ck_ccid_io_pending,
+    ck_ccid_io_arm, ck_ccid_io_disarm, ck_ccid_io_generation, ck_ccid_io_pending,
     ck_ccid_io_submit, ck_ccid_io_take,
 };
 #[cfg(all(feature = "ctap", not(feature = "usb-hid")))]
@@ -172,7 +172,7 @@ pub unsafe extern "C" fn ck_ccid_idle() -> u8 {
     // the receiver before querying Core for retained command/response state.
     unsafe {
         u8::from(
-            ck_ccid_io_idle() != 0
+            io::idle()
                 && with_ccid(|transport| transport.completed_transaction()).unwrap_or(false)
                 && engine::can_preempt(),
         )
@@ -213,8 +213,7 @@ pub(super) unsafe fn wipe_shared() {
 // Caller has exclusive access to the active receiver. Idle is required even
 // for a ZLP and a passive completion never releases a WebUSB allocation.
 unsafe fn retire_if_idle(transport: &mut Transport) -> bool {
-    // SAFETY: The foreground owns this receiver and its completion checks.
-    if unsafe { ck_ccid_io_idle() } == 0 {
+    if !io::idle() {
         return false;
     }
     if transport.apdu_in_flight() {

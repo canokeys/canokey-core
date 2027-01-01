@@ -376,9 +376,9 @@ fn ccid_controller_leases_timer_reset_and_fragmentation() {
     reset_during_submission();
 }
 
-fn idle() -> bool {
-    // SAFETY: The fixture holds the transport lock and has no controller loan.
-    unsafe { ck_ccid_io_idle() != 0 }
+pub(super) fn tx_idle(ep: u8) -> bool {
+    // SAFETY: This standalone fixture has its own masked CCID controller.
+    usb_locked(|| unsafe { ck_usb_tx_idle(ep) != 0 })
 }
 
 fn submit(epoch: u32, packet: &'static [u8], zlp: bool) -> i32 {
@@ -399,8 +399,7 @@ fn extension_and_completion() {
     // SAFETY: The serialized fixture owns the active timer and endpoint.
     unsafe { ck_ccid_io_arm(epoch, &EXTENSION, EXTENSION_INTERVAL) };
     controller(|c| assert!(c.timer.is_some()));
-    // SAFETY: No controller loan is active during the masked query.
-    assert_ne!(unsafe { ck_ccid_io_live() }, 0);
+    assert!(live());
     fire();
     controller(|c| assert_eq!(c.length, EXTENSION.len()));
     controller(|c| assert_eq!(&c.saved[..EXTENSION.len()], &EXTENSION));
@@ -418,8 +417,7 @@ fn extension_and_completion() {
     // SAFETY: The serialized foreground owns the running timer.
     unsafe { ck_ccid_io_disarm() };
     controller(|c| assert!(c.timer.is_none()));
-    // SAFETY: No controller loan is active during the masked query.
-    assert_eq!(unsafe { ck_ccid_io_live() }, 0);
+    assert!(!live());
     assert_eq!(submit(epoch, &FINAL_PACKET, true), 0);
     complete();
     assert_eq!(submit(epoch, &FINAL_PACKET, true), 1);

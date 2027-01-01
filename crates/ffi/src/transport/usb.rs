@@ -832,36 +832,29 @@ pub unsafe extern "C" fn ck_transport_progress() -> u8 {
 /// # Safety
 /// Call on the serialized main loop with the installed Provider. Core may already be executing.
 pub unsafe fn progress<P: crate::entry::Provider>() -> u8 {
-    use crate::transport::ccid::io::ck_ccid_io_live;
     #[cfg(all(feature = "usb-hid", not(test)))]
     use crate::transport::ccid::presence_progress;
     #[cfg(feature = "usb-hid")]
     #[cfg(not(test))]
-    use crate::transport::hid::link::{ck_hid_executing, ck_hid_foreign_progress, ck_hid_progress};
+    use crate::transport::hid::link::service_progress;
     #[cfg(all(test, feature = "usb-hid"))]
-    use tests::{ck_hid_executing, ck_hid_foreign_progress, ck_hid_progress, presence_progress};
+    use tests::{presence_progress, service_progress};
     #[cfg(feature = "nfc")]
     if crate::transport::nfc::is_nfc() != 0 {
         // SAFETY: Progress may inspect chip liveness without entering Core.
         return unsafe { crate::transport::nfc::ck_nfc_progress() };
     }
     #[cfg(feature = "usb-hid")]
-    // SAFETY: Only the active HID owner may service slot status. Neither
-    // path borrows Core or the suspended command's output.
-    unsafe {
-        if ck_hid_executing() != 0 {
-            presence_progress();
-            return ck_hid_progress();
-        }
-        ck_hid_foreign_progress();
+    // SAFETY: Core execution holds no link loan. Only HID execution
+    // permits slot-status service, when CCID has no receiver loan.
+    if let Some(live) = unsafe { service_progress(|| presence_progress()) } {
+        return live;
     }
     #[cfg(feature = "usb-webusb")]
-    // SAFETY: The foreground has no active controller or mailbox borrow.
-    if let Some(live) = unsafe { crate::transport::webusb::progress() } {
+    if let Some(live) = crate::transport::webusb::progress() {
         return live as u8;
     }
-    // SAFETY: This masked check only inspects the CCID timer and controller.
-    unsafe { ck_ccid_io_live() }
+    u8::from(crate::transport::ccid::io::live())
 }
 
 /// Main-loop settings notification. Only the IRQ-local descriptor snapshot is

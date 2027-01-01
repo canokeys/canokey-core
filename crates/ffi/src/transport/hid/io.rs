@@ -6,7 +6,7 @@ use super::{Report, Turn};
 #[cfg(not(all(test, not(feature = "usb-device"))))]
 use crate::sys::ck_platform_now;
 use crate::transport::lock::UsbMask;
-use crate::transport::usb_io::{ck_usb_configured, ck_usb_receive, ck_usb_submit, ck_usb_tx_idle};
+use crate::transport::usb_io::{self, ck_usb_receive, ck_usb_submit};
 use crate::transport::{usb_locked, with_usb_mask};
 use canokey_protocol::usb::*;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
@@ -109,13 +109,11 @@ pub unsafe fn ck_hid_io_consume(generation: u32) {
 impl<P> Turn<P> {
     #[inline(always)]
     pub(super) fn ready(&mut self) -> bool {
-        // SAFETY: The foreground reads the reset flag before querying the masked endpoint.
-        ck_hid_io_reset_pending() == 0 && usb_locked(|| unsafe { ck_usb_configured() != 0 })
+        ck_hid_io_reset_pending() == 0 && usb_io::configured()
     }
 
     pub(super) fn idle(&mut self) -> bool {
-        // SAFETY: The foreground observes endpoint readiness under the USB mask.
-        usb_locked(|| unsafe { ck_usb_tx_idle(EP_HID_IN) != 0 })
+        usb_io::tx_idle(EP_HID_IN)
     }
 
     #[inline(always)]

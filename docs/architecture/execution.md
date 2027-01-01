@@ -56,6 +56,10 @@ lifetime of each borrow. Their unsafe entry points still rely on the platform
 to serialize execution and prevent synchronous reentry. Host tests provide
 the same serialization.
 
+[USB status queries](../../crates/ffi/src/transport/usb_io.rs) return only a
+boolean with the interrupt mask restored. An idle observation cannot reserve
+a buffer. Submission checks the mailbox generation under the mask again.
+
 A relaxed atomic load answers a single question such as "is a packet queued?"
 It grants no access to the bytes. Check the generation, copy the packet and
 arrival tick, wipe the mailbox and rearm OUT under the same mask. A packet

@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Main-loop keyboard policy; hardware reset notifications remain in a mailbox.
-use self::io::{
-    ck_keyboard_io_configured, ck_keyboard_io_epoch, ck_keyboard_io_idle, ck_keyboard_io_send,
-};
+use self::io::{ck_keyboard_io_epoch, ck_keyboard_io_send};
 use crate::entry::{Provider, engine};
 use crate::sys::ck_platform_now;
 use crate::sys::ck_platform_touched;
 #[cfg(feature = "usb-hid")]
 use crate::transport::hid::link::ck_hid_busy;
+use crate::transport::usb_io;
 use canokey_core::runtime::keyboard::{Keyboard, Report};
 // Only the report can outlive a poll through a controller IN transfer.
 static mut REPORT: Report = [0; canokey_protocol::usb::KEYBOARD_PACKET_BYTES];
@@ -47,8 +46,7 @@ impl<P: Provider> Io for Native<'_, P> {
     }
     fn web_busy(&mut self) -> bool {
         #[cfg(feature = "usb-webusb")]
-        // SAFETY: The serialized keyboard loop owns the report and arbitrates with other transports before entering Core.
-        return unsafe { crate::transport::webusb::block_competitor() };
+        return crate::transport::webusb::block_competitor();
         #[cfg(not(feature = "usb-webusb"))]
         false
     }
@@ -63,12 +61,10 @@ impl<P: Provider> Io for Native<'_, P> {
         ck_keyboard_io_epoch()
     }
     fn configured(&mut self) -> bool {
-        // SAFETY: The serialized keyboard loop owns the report and arbitrates with other transports before entering Core.
-        unsafe { ck_keyboard_io_configured() != 0 }
+        usb_io::configured()
     }
     fn idle(&mut self) -> bool {
-        // SAFETY: The serialized keyboard loop owns the report and arbitrates with other transports before entering Core.
-        unsafe { ck_keyboard_io_idle() != 0 }
+        usb_io::tx_idle(canokey_protocol::usb::EP_KEYBOARD_IN)
     }
     fn touched(&mut self) -> bool {
         // SAFETY: The serialized keyboard loop owns the report and arbitrates with other transports before entering Core.

@@ -16,3 +16,20 @@ unsafe extern "C" {
     pub(crate) fn ck_usb_submit(endpoint: u8, bytes: *const u8, length: u16, zlp: u8) -> i32;
     pub(crate) fn ck_usb_receive(endpoint: u8);
 }
+
+// Only scalar snapshots leave the mask. No controller or mailbox borrow
+// survives these queries. Submission and OUT rearming still require ownership.
+#[cfg(any(feature = "usb-hid", feature = "usb-keyboard"))]
+pub(super) fn configured() -> bool {
+    // SAFETY: The board serializes this snapshot with configuration events.
+    super::usb_locked(|| unsafe { ck_usb_configured() != 0 })
+}
+
+#[cfg(any(feature = "usb-device", feature = "usb-hid", not(test)))]
+pub(super) fn tx_idle(ep: u8) -> bool {
+    use canokey_protocol::usb::{EP_CCID_IN, EP_HID_IN, EP_KEYBOARD_IN};
+    matches!(ep, EP_CCID_IN | EP_HID_IN | EP_KEYBOARD_IN)
+        // SAFETY: Query only a data IN bank under the mask. The answer
+        // does not confer ownership of the endpoint's previous payload.
+        && super::usb_locked(|| unsafe { ck_usb_tx_idle(ep) != 0 })
+}

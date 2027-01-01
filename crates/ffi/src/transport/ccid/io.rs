@@ -7,7 +7,9 @@ use crate::sys::ck_platform_now;
 #[cfg(all(test, feature = "usb-device"))]
 use crate::transport::usb::tests::ck_timer_set_timeout;
 #[cfg(not(all(test, not(feature = "usb-device"))))]
-use crate::transport::usb_io::{ck_usb_configured, ck_usb_receive, ck_usb_submit, ck_usb_tx_idle};
+use crate::transport::usb_io::{
+    ck_usb_configured, ck_usb_receive, ck_usb_submit, ck_usb_tx_idle, tx_idle,
+};
 #[cfg(all(test, not(feature = "usb-device")))]
 pub(crate) mod tests;
 use crate::transport::{lock::UsbMask, usb_locked, with_usb_mask};
@@ -17,7 +19,7 @@ use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, Ordering::R
 #[cfg(all(test, not(feature = "usb-device")))]
 use tests::{
     ck_platform_now, ck_timer_set_timeout, ck_usb_configured, ck_usb_receive, ck_usb_submit,
-    ck_usb_tx_idle,
+    ck_usb_tx_idle, tx_idle,
 };
 #[cfg(all(not(feature = "device-runtime"), not(test)))]
 unsafe extern "C" {
@@ -53,18 +55,16 @@ pub fn ck_ccid_io_generation() -> u32 {
 pub fn ck_ccid_io_pending() -> u8 {
     u8::from(QUEUED.load(Relaxed) != 0)
 }
-pub unsafe fn ck_ccid_io_idle() -> u8 {
-    // SAFETY: The USB interrupt mask serializes this endpoint snapshot.
-    usb_locked(|| unsafe { ck_usb_tx_idle(EP_CCID_IN) })
+pub(super) fn idle() -> bool {
+    tx_idle(EP_CCID_IN)
 }
-pub unsafe fn ck_ccid_io_live() -> u8 {
+
+pub(in crate::transport) fn live() -> bool {
     usb_locked(|| {
-        u8::from(
-            REPEATING.load(Relaxed)
-                && REPEAT_GENERATION.load(Relaxed) == ck_ccid_io_generation()
-                // SAFETY: No mailbox or controller loan spans this masked query.
-                && unsafe { ck_usb_configured() != 0 },
-        )
+        REPEATING.load(Relaxed)
+            && REPEAT_GENERATION.load(Relaxed) == ck_ccid_io_generation()
+            // SAFETY: Read configuration under the same mask as the timer.
+            && unsafe { ck_usb_configured() != 0 }
     })
 }
 pub unsafe fn ck_ccid_io_submit(epoch: u32, bytes: *const u8, length: u16, zlp: u8) -> i32 {
@@ -78,8 +78,7 @@ pub unsafe fn ck_ccid_io_submit(epoch: u32, bytes: *const u8, length: u16, zlp: 
 }
 unsafe extern "C" fn repeat_tick() {
     usb_locked(|| {
-        // SAFETY: This timer runs only on the serialized controller.
-        if unsafe { ck_ccid_io_live() } == 0 {
+        if !live() {
             return;
         }
         // SAFETY: Only arm can replace REPEAT and only when IN is idle.

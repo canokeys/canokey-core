@@ -261,15 +261,16 @@ impl Bus {
 /// Competitors yield to an EP0 reservation. A command arriving during a Core
 /// call waits in the FIFO mailbox and cannot touch the shared byte buffer.
 #[cfg(any(feature = "usb-hid", feature = "usb-keyboard", test))]
-pub unsafe fn block_competitor() -> bool {
-    // SAFETY: No controller borrow is active during this masked snapshot.
+pub(super) fn block_competitor() -> bool {
+    // SAFETY: The mask excludes IRQ writes. The private web() loan
+    // ends before any callback and only the reservation bit escapes.
     usb_locked(|| unsafe { enter(|bus| bus.web().reserved()) })
 }
 
 /// HID may borrow a completed session without changing its selection or grants.
 #[cfg(any(feature = "usb-hid", test))]
-pub(super) unsafe fn can_borrow() -> bool {
-    // SAFETY: The serialized foreground holds no controller borrow.
+pub(super) fn can_borrow() -> bool {
+    // SAFETY: The masked query reads only the private session flags.
     usb_locked(|| unsafe { enter(|bus| bus.web().can_yield()) })
 }
 
@@ -427,7 +428,7 @@ pub unsafe fn poll<P: Provider>() {
     usb_locked(|| unsafe { enter(publish) });
 }
 
-pub unsafe fn progress() -> Option<bool> {
+pub(super) fn progress() -> Option<bool> {
     // SAFETY: The masked snapshot reads the execution flags without entering Core.
     usb_locked(|| unsafe {
         enter(|bus| {

@@ -93,8 +93,10 @@ pub(super) fn poll_report<P: Provider>(
         let run = || {
             // SAFETY: The foreground has no link loan while the command runs.
             unsafe {
-                ck_hid_keepalive(1);
-                assert_ne!(ck_hid_progress(), 0);
+                keepalive(true);
+                let mut answered = false;
+                assert_eq!(service_progress(|| answered = true), Some(1));
+                assert!(answered);
             }
             assert_eq!(in_flight()[4], wire::KEEPALIVE);
             assert_eq!(in_flight()[7], wire::STATUS_UPNEEDED);
@@ -216,7 +218,7 @@ fn hid_link_interrupt_leases_progress_and_cancellation() {
         ck_hid_packet_reset();
         poll();
         Turn::<()>::enter(|turn| turn.begin_execution(CHANNEL));
-        ck_hid_keepalive(1);
+        keepalive(true);
         assert_ne!(ck_hid_executing(), 0);
         assert_ne!(ck_hid_busy(), 0);
         assert_ne!(ck_hid_progress(), 0);
@@ -292,7 +294,7 @@ fn hid_link_interrupt_leases_progress_and_cancellation() {
         let mut competing = [0; DATA_PACKET_BYTES];
         wire::header(&mut competing, CHANNEL, wire::CBOR, 1)[0] = 4;
         packet(&competing);
-        ck_hid_foreign_progress();
+        assert_eq!(service_progress(|| unreachable!()), None);
         controller(|c| assert!(!c.idle));
         assert_eq!(
             (in_flight()[4], in_flight()[7]),
@@ -305,27 +307,27 @@ fn hid_link_interrupt_leases_progress_and_cancellation() {
         let saved = in_flight();
         wire::header(&mut competing, CHANNEL, wire::INIT, 8);
         packet(&competing);
-        ck_hid_foreign_progress();
+        assert_eq!(service_progress(|| unreachable!()), None);
         assert_eq!(in_flight(), saved);
         assert!(!empty_mailbox());
         controller(|c| c.idle = true);
-        ck_hid_foreign_progress();
+        assert_eq!(service_progress(|| unreachable!()), None);
         assert_eq!(in_flight()[7], Error::Busy as u8);
         assert!(empty_mailbox());
         controller(|c| c.idle = true);
         wire::header(&mut competing, CHANNEL, wire::CANCEL, 0);
         let sent = controller(|c| c.sent);
         packet(&competing);
-        ck_hid_foreign_progress();
+        assert_eq!(service_progress(|| unreachable!()), None);
         controller(|c| assert_eq!(c.sent, sent));
         assert!(empty_mailbox());
         wire::header(&mut competing, 0, wire::PING, 0);
         packet(&competing);
-        ck_hid_foreign_progress();
+        assert_eq!(service_progress(|| unreachable!()), None);
         assert_eq!(in_flight()[7], Error::Channel as u8);
         controller(|c| c.idle = true);
         ck_hid_packet_reset();
-        ck_hid_foreign_progress();
+        assert_eq!(service_progress(|| unreachable!()), None);
         controller(|c| assert_eq!(c.resets, resets));
         poll();
         controller(|c| {

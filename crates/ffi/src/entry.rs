@@ -33,14 +33,9 @@ pub mod nfc {
 }
 #[cfg(feature = "usb-hid")]
 pub mod hid {
-    pub use crate::transport::hid::link::{ck_hid_active as active, ck_hid_busy as busy, poll};
-    ///
-    /// # Safety
-    /// Call on the serialized main loop during an active HID execution.
-    pub unsafe fn keepalive(waiting: bool) {
-        // SAFETY: The caller is on the serialized main loop during an active HID execution.
-        unsafe { crate::transport::hid::link::ck_hid_keepalive(u8::from(waiting)) }
-    }
+    pub use crate::transport::hid::link::{
+        ck_hid_active as active, ck_hid_busy as busy, keepalive, poll,
+    };
 }
 #[cfg(feature = "usb-ccid")]
 pub mod ccid {
