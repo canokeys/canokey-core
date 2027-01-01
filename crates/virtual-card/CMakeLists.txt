@@ -8,7 +8,8 @@ if(CANOKEY_APDU_REPLAY)
     add_test(NAME apdu-replay COMMAND "${Python3_EXECUTABLE}"
     "${CANOKEY_ROOT}/tests/integration/replay_normal.py" $<TARGET_FILE:apdu-replay-image>)
     add_test(NAME fuzz-seed-baselines COMMAND "${Python3_EXECUTABLE}"
-      "${CANOKEY_ROOT}/tests/support/fuzz_seeds.py" --validate-only --replay $<TARGET_FILE:apdu-replay-image>)
+      "${CANOKEY_ROOT}/tests/support/fuzz_seeds.py" "${CANOKEY_ROOT}/tests/fixtures/fuzz-seeds"
+      --validate-only --replay $<TARGET_FILE:apdu-replay-image>)
   endif()
 endif()
 

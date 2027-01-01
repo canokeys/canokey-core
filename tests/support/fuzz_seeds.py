@@ -5,6 +5,7 @@
 Normal commands have SELECT context and expected status/data checks. Imported
 legacy mutations are coverage inputs, not validated applet-path baselines.
 --refresh-builtins replaces only previously generated named seeds.
+--validate-only with an output directory also checks its built-in seeds.
 """
 import argparse
 import hashlib
@@ -98,6 +99,25 @@ def write_seed(directory, name, content):
     (directory / f"{name}-{digest[:12]}").write_bytes(content)
 
 
+def builtin_seeds():
+    """Map each built-in seed file name to its framed content."""
+    reverse_tags = {name: tag for tag, name in TAGS.items()}
+    seeds = {}
+    for name, events, _ in BASELINES + FAULT_CASES:
+        content = b"".join(frame(reverse_tags[kind], payload) for kind, payload in events)
+        seeds[f"{name}-{hashlib.sha1(content).hexdigest()[:12]}"] = content
+    return seeds
+
+
+def check_builtins(directory):
+    """Require the committed built-in seeds to match the validated events."""
+    for name, content in builtin_seeds().items():
+        path = directory / name
+        if not path.is_file() or path.read_bytes() != content:
+            raise SystemExit(f"stale or missing built-in seed {path}; run --refresh-builtins")
+    print(f"built-in seeds in {directory} match the generator")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path, nargs="?")
@@ -111,6 +131,8 @@ def main():
     if args.replay:
         validate_baselines(args.replay)
     if args.validate_only:
+        if args.output:
+            check_builtins(args.output)
         return
     if not args.output:
         parser.error("output directory required")
@@ -123,10 +145,8 @@ def main():
             if entry.is_file() and any(re.fullmatch(re.escape(prefix) + r"-[0-9a-f]{12}", entry.name)
                                        for prefix in prefixes):
                 entry.unlink()
-    reverse_tags = {name: tag for tag, name in TAGS.items()}
-    for name, events, _ in BASELINES + FAULT_CASES:
-        write_seed(args.output, name, b"".join(frame(reverse_tags[kind], payload)
-                                             for kind, payload in events))
+    for name, content in builtin_seeds().items():
+        (args.output / name).write_bytes(content)
     for directory in args.import_legacy:
         for entry in sorted(directory.iterdir()):
             if entry.is_file() and 0 < entry.stat().st_size <= MAX_APDU_LEN:

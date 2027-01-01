@@ -245,7 +245,7 @@ jobs:
     - name: Build - CanoKey tests
       run: |
         mkdir build && pushd build
-        cmake .. -DENABLE_TESTS=ON -DCMAKE_BUILD_TYPE=Debug \
+        cmake .. -DENABLE_TESTS=ON -DENABLE_APDU_REPLAY=ON -DCMAKE_BUILD_TYPE=Debug \
           -DCANOKEY_VERSIONS_FILE="$GITHUB_WORKSPACE/tests/pcsc/versions.cmake" \
           -DPython3_EXECUTABLE="$GITHUB_WORKSPACE/.venv-host/bin/python"
         make -j2
