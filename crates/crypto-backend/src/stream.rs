@@ -72,6 +72,7 @@ impl State {
     }
 
     fn abort(&mut self, data: *mut u8) {
+        // SAFETY: The state identifies the active member of the paired scratch buffer.
         unsafe { ck_stream_abort(data, self.alg, self.kind) };
         self.begin(0, 0, 0);
     }
@@ -99,15 +100,19 @@ impl State {
             return Err(CryptoError::Failure);
         }
 
+        // SAFETY: Only output-producing stream states reach this point.
         let source = unsafe { ck_stream_output(data, self.alg, self.kind) };
         let mut written = 0;
         while written < out.len() {
             if self.position == self.length {
+                // SAFETY: The previous chunk is exhausted and the stream still owns data.
                 let length =
                     unsafe { ck_stream_refill(data, self.alg, self.kind, self.remaining.into()) };
                 self.accept_chunk(length)?;
             }
             let count = usize::from(self.length - self.position).min(out.len() - written);
+            // SAFETY: accept_chunk bounds the available source and count also
+            // fits the disjoint output slice. No refill occurs during the copy.
             unsafe {
                 core::ptr::copy_nonoverlapping(
                     source.add(self.position.into()),
@@ -132,158 +137,159 @@ pub(super) fn operate(
 ) -> Result<usize, CryptoError> {
     use StreamOperation::*;
     let (data, state) = parts(scratch);
-    // SAFETY: operation guards establish the active union member before use.
-    // Seed and output parameters are checked before invoking their primitives.
-    unsafe {
-        match op {
-            Abort => state.abort(data),
-            Read => return state.read(data, out),
-            PublicInit => {
-                let total = if let Some(params) =
-                    mldsa::parameters(alg).filter(|_| input.len() == mldsa::SEED_BYTES)
+    match op {
+        Abort => state.abort(data),
+        Read => return state.read(data, out),
+        PublicInit => {
+            let total = if let Some(params) =
+                mldsa::parameters(alg).filter(|_| input.len() == mldsa::SEED_BYTES)
+            {
+                params.public_bytes
+            } else {
+                #[cfg(feature = "piv")]
                 {
-                    params.public_bytes
+                    mlkem::parameters(alg)
+                        .filter(|_| input.len() == mlkem::SEED_BYTES)
+                        .ok_or(CryptoError::Failure)?
+                        .public_bytes
+                }
+                #[cfg(not(feature = "piv"))]
+                return Err(CryptoError::Failure);
+            };
+            state.abort(data);
+            // The provider may buffer only the first chunk; `read` refills
+            // the rest. ML-DSA-87 public keys exceed the workspace.
+            state.begin(PUBLIC, alg, total);
+            // SAFETY: The selected variant fixes the seed size and scratch layout.
+            let length = unsafe { ck_stream_public_init(alg, data, input.as_ptr()) };
+            if state.accept_chunk(length).is_err() {
+                state.abort(data);
+                return Err(CryptoError::Failure);
+            }
+            return Ok(total);
+        }
+        SignInit | MldsaSignInit
+            if input.len()
+                == if alg == alg::ED448 {
+                    canokey_platform_api::curve448::ED448_BYTES
                 } else {
-                    #[cfg(feature = "piv")]
-                    {
-                        mlkem::parameters(alg)
-                            .filter(|_| input.len() == mlkem::SEED_BYTES)
-                            .ok_or(CryptoError::Failure)?
-                            .public_bytes
-                    }
-                    #[cfg(not(feature = "piv"))]
-                    return Err(CryptoError::Failure);
-                };
+                    CLASSIC_SEED_BYTES
+                } =>
+        {
+            let total = match alg {
+                alg::ED25519 | alg::SM2 => CLASSIC_SIGNATURE_BYTES,
+                alg::ED448 if cfg!(feature = "piv") => {
+                    canokey_platform_api::curve448::SIGNATURE_BYTES
+                }
+                _ => {
+                    mldsa::parameters(alg)
+                        .ok_or(CryptoError::Failure)?
+                        .signature_bytes
+                }
+            };
+            let defer_context = matches!(op, MldsaSignInit);
+            if defer_context && (!cfg!(feature = "piv") || mldsa::parameters(alg).is_none()) {
+                return Err(CryptoError::Failure);
+            }
+            state.abort(data);
+            state.begin(
+                if defer_context {
+                    MLDSA_PENDING
+                } else {
+                    SIGNING
+                },
+                alg,
+                total,
+            );
+            // SAFETY: The validated algorithm fixes the seed length for this provider.
+            if unsafe { ck_stream_sign_init(alg, data, input.as_ptr(), defer_context) } != 0 {
                 state.abort(data);
-                // The provider may buffer only the first chunk; `read` refills
-                // the rest. ML-DSA-87 public keys exceed the workspace.
-                state.begin(PUBLIC, alg, total);
-                let length = ck_stream_public_init(alg, data, input.as_ptr());
-                if state.accept_chunk(length).is_err() {
-                    state.abort(data);
-                    return Err(CryptoError::Failure);
-                }
-                return Ok(total);
+                return Err(CryptoError::Failure);
             }
-            SignInit | MldsaSignInit
-                if input.len()
-                    == if alg == alg::ED448 {
-                        canokey_platform_api::curve448::ED448_BYTES
-                    } else {
-                        CLASSIC_SEED_BYTES
-                    } =>
-            {
-                let total = match alg {
-                    alg::ED25519 | alg::SM2 => CLASSIC_SIGNATURE_BYTES,
-                    alg::ED448 if cfg!(feature = "piv") => {
-                        canokey_platform_api::curve448::SIGNATURE_BYTES
-                    }
-                    _ => {
-                        mldsa::parameters(alg)
-                            .ok_or(CryptoError::Failure)?
-                            .signature_bytes
-                    }
-                };
-                let defer_context = matches!(op, MldsaSignInit);
-                if defer_context && (!cfg!(feature = "piv") || mldsa::parameters(alg).is_none()) {
-                    return Err(CryptoError::Failure);
-                }
+        }
+        Sm2Identity
+            if state.kind == SIGNING
+                && state.alg == alg::SM2
+                && input.len() <= SM2_ID_MAX_BYTES =>
+        {
+            // SAFETY: The active SM2 stream accepts this bounded identity.
+            super::rc_unit(unsafe { ck_stream_sm2_identity(data, input.as_ptr(), input.len()) })?;
+        }
+        SignUpdate
+            if state.kind == SIGNING || (state.kind == MLDSA_PENDING && input.len() == 1) =>
+        {
+            state.kind = SIGNING;
+            // SAFETY: The active stream consumes the borrowed input synchronously.
+            super::rc_unit(unsafe {
+                ck_stream_sign_update(data, state.alg, input.as_ptr(), input.len())
+            })?;
+        }
+        #[cfg(feature = "piv")]
+        MldsaMuUpdate if matches!(state.kind, MLDSA_PENDING | MLDSA_MU) => {
+            let offset = usize::from(state.position);
+            if input.len() > mldsa::MU_BYTES - offset {
+                return Err(CryptoError::Failure);
+            }
+            // SAFETY: The checked range fits in the pending message representative.
+            unsafe { ck_stream_mldsa_mu_update(data, offset, input.as_ptr(), input.len()) };
+            state.kind = MLDSA_MU;
+            state.position += input.len() as u16;
+        }
+        SignFinal
+            if state.kind == SIGNING
+                || (state.kind == MLDSA_MU && usize::from(state.position) == mldsa::MU_BYTES) =>
+        {
+            let external_mu = state.kind == MLDSA_MU;
+            state.kind = SIGNATURE;
+            state.position = 0;
+            let total = usize::from(state.remaining);
+            // SAFETY: The active stream has a complete message or a full external mu.
+            let n = unsafe { ck_stream_sign_final(data, state.alg, total, external_mu) };
+            if state.accept_chunk(n).is_err() {
                 state.abort(data);
-                state.begin(
-                    if defer_context {
-                        MLDSA_PENDING
-                    } else {
-                        SIGNING
-                    },
-                    alg,
-                    total,
-                );
-                if ck_stream_sign_init(alg, data, input.as_ptr(), defer_context) != 0 {
-                    state.abort(data);
-                    return Err(CryptoError::Failure);
-                }
+                return Err(CryptoError::Failure);
             }
-            Sm2Identity
-                if state.kind == SIGNING
-                    && state.alg == alg::SM2
-                    && input.len() <= SM2_ID_MAX_BYTES =>
-            {
-                super::rc_unit(ck_stream_sm2_identity(data, input.as_ptr(), input.len()))?;
-            }
-            SignUpdate
-                if state.kind == SIGNING || (state.kind == MLDSA_PENDING && input.len() == 1) =>
-            {
-                state.kind = SIGNING;
-                super::rc_unit(ck_stream_sign_update(
-                    data,
-                    state.alg,
-                    input.as_ptr(),
-                    input.len(),
-                ))?;
-            }
-            #[cfg(feature = "piv")]
-            MldsaMuUpdate if matches!(state.kind, MLDSA_PENDING | MLDSA_MU) => {
-                let offset = usize::from(state.position);
-                if input.len() > mldsa::MU_BYTES - offset {
-                    return Err(CryptoError::Failure);
-                }
-                ck_stream_mldsa_mu_update(data, offset, input.as_ptr(), input.len());
-                state.kind = MLDSA_MU;
-                state.position += input.len() as u16;
-            }
-            SignFinal
-                if state.kind == SIGNING
-                    || (state.kind == MLDSA_MU
-                        && usize::from(state.position) == mldsa::MU_BYTES) =>
-            {
-                let external_mu = state.kind == MLDSA_MU;
-                state.kind = SIGNATURE;
-                state.position = 0;
-                let total = usize::from(state.remaining);
-                let n = ck_stream_sign_final(data, state.alg, total, external_mu);
-                if state.accept_chunk(n).is_err() {
-                    state.abort(data);
-                    return Err(CryptoError::Failure);
-                }
-                return Ok(total);
-            }
-            #[cfg(feature = "piv")]
-            DecapsulateInit if input.len() == mlkem::SEED_BYTES => {
-                let total = mlkem::parameters(alg)
-                    .ok_or(CryptoError::Failure)?
-                    .ciphertext_bytes;
-                state.abort(data);
-                ck_stream_decapsulate_init(data, input.as_ptr());
-                state.begin(DECAPSULATING, alg, total);
-            }
-            #[cfg(feature = "piv")]
-            DecapsulateUpdate
-                if state.kind == DECAPSULATING && input.len() <= usize::from(state.remaining) =>
-            {
+            return Ok(total);
+        }
+        #[cfg(feature = "piv")]
+        DecapsulateInit if input.len() == mlkem::SEED_BYTES => {
+            let total = mlkem::parameters(alg)
+                .ok_or(CryptoError::Failure)?
+                .ciphertext_bytes;
+            state.abort(data);
+            // SAFETY: The guard requires a full seed in the borrowed input.
+            unsafe { ck_stream_decapsulate_init(data, input.as_ptr()) };
+            state.begin(DECAPSULATING, alg, total);
+        }
+        #[cfg(feature = "piv")]
+        DecapsulateUpdate
+            if state.kind == DECAPSULATING && input.len() <= usize::from(state.remaining) =>
+        {
+            // SAFETY: The received prefix and this chunk fit the ciphertext.
+            unsafe {
                 ck_stream_decapsulate_update(
                     data,
                     state.position.into(),
                     input.as_ptr(),
                     input.len(),
-                );
-                state.position += input.len() as u16;
-                state.remaining -= input.len() as u16;
-            }
-            #[cfg(feature = "piv")]
-            DecapsulateFinal
-                if state.kind == DECAPSULATING
-                    && state.remaining == 0
-                    && out.len() >= mlkem::SHARED_KEY_BYTES =>
-            {
-                super::rc_unit(ck_stream_decapsulate_final(
-                    data,
-                    state.alg,
-                    out.as_mut_ptr(),
-                ))?;
-                return Ok(mlkem::SHARED_KEY_BYTES);
-            }
-            _ => return Err(CryptoError::Failure),
+                )
+            };
+            state.position += input.len() as u16;
+            state.remaining -= input.len() as u16;
         }
+        #[cfg(feature = "piv")]
+        DecapsulateFinal
+            if state.kind == DECAPSULATING
+                && state.remaining == 0
+                && out.len() >= mlkem::SHARED_KEY_BYTES =>
+        {
+            // SAFETY: The ciphertext is complete and the output holds a shared key.
+            super::rc_unit(unsafe {
+                ck_stream_decapsulate_final(data, state.alg, out.as_mut_ptr())
+            })?;
+            return Ok(mlkem::SHARED_KEY_BYTES);
+        }
+        _ => return Err(CryptoError::Failure),
     }
     Ok(0)
 }
