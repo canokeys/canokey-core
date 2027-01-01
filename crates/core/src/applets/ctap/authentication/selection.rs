@@ -106,6 +106,10 @@ impl<B: crate::platform_api::Backends> selection::Backend for Operation<'_, '_, 
         let session = &mut *self.session;
         let uv = self.uv;
         if let Some(hmac) = &params.hmac {
+            // CTAP 2.3 §6.2.2 processes §12.7 after PIN/UV and credential lookup.
+            if !params.up {
+                return Err(Status::UnsupportedOption);
+            }
             session.prepare_hmac(hmac, w, p)?;
         }
         if !params.make {

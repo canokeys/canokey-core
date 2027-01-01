@@ -93,9 +93,8 @@ readiness/publication points, primitive validation/errors and zeroization.
 empty-authentication presence probes, option checks, PIN/always-UV/resident policy
 and token admission. Product hooks read policy, service the probe and verify the
 existing token; the result retains a product deadline or the bound-session marker.
-The explicit silent-secret check order preserves error/read precedence for the
-borrowed and streamed schema adapters. Selection and normal UP use the separate `selection` capability. Products
-supply storage and signing.
+The `selection` capability handles credential lookup and normal UP. Products
+process extensions after selection and supply storage and signing.
 
 `client_pin::operation` owns standard state admission, agreement, authenticated
 new-PIN preparation and Set/Change/Token sequencing. Its synchronous backend
