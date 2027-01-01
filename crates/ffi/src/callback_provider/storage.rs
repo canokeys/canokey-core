@@ -24,9 +24,11 @@ fn io_count(n: i32, expected: Option<usize>, failure: StorageError) -> Result<us
 }
 
 #[cfg(feature = "storage")]
-fn stage(op: u8, file: u8, data: *const u8, len: usize) -> Result<(), StorageError> {
+fn stage(op: u8, file: u8, input: Option<&[u8]>) -> Result<(), StorageError> {
+    // Preserve the null control sentinel even though APPEND may supply an empty slice.
+    let (data, len) = input.map_or((core::ptr::null(), 0), |b| (b.as_ptr(), b.len()));
     io_count(
-        // SAFETY: The stage opcode determines whether the caller supplies live input or the null control sentinel.
+        // SAFETY: The synchronous callback borrows exactly the slice or receives NULL/0.
         unsafe { ck_platform_stage(op, file, data, len) },
         Some(0),
         StorageError::Uncertain,
@@ -212,11 +214,11 @@ impl Storage for StorageBackend {
     }
     #[cfg(feature = "storage")]
     fn remove(&mut self, id: Record) -> Result<(), StorageError> {
-        stage(stage_operation::REMOVE, id.id(), core::ptr::null(), 0)
+        stage(stage_operation::REMOVE, id.id(), None)
     }
     #[cfg(feature = "piv")]
     fn move_record(&mut self, from: Record, to: Record) -> Result<(), StorageError> {
-        stage(stage_operation::RENAME, from.id(), &(to.id()), 1)
+        stage(stage_operation::RENAME, from.id(), Some(&[to.id()]))
     }
 
     #[cfg(any(
@@ -227,7 +229,7 @@ impl Storage for StorageBackend {
         feature = "ndef"
     ))]
     fn stage_begin(&mut self) -> Result<(), StorageError> {
-        stage(stage_operation::BEGIN, 0, core::ptr::null(), 0)
+        stage(stage_operation::BEGIN, 0, None)
     }
     #[cfg(any(
         feature = "oath",
@@ -237,7 +239,7 @@ impl Storage for StorageBackend {
         feature = "ndef"
     ))]
     fn stage_append(&mut self, b: &[u8]) -> Result<(), StorageError> {
-        stage(stage_operation::APPEND, 0, b.as_ptr(), b.len())
+        stage(stage_operation::APPEND, 0, Some(b))
     }
     #[cfg(any(
         feature = "oath",
@@ -247,7 +249,7 @@ impl Storage for StorageBackend {
         feature = "ndef"
     ))]
     fn stage_commit(&mut self, id: Record) -> Result<(), StorageError> {
-        stage(stage_operation::PUBLISH, id.id(), core::ptr::null(), 0)
+        stage(stage_operation::PUBLISH, id.id(), None)
     }
     #[cfg(any(
         feature = "oath",
@@ -257,7 +259,7 @@ impl Storage for StorageBackend {
         feature = "ndef"
     ))]
     fn stage_abort(&mut self) {
-        let _ = stage(stage_operation::ABORT, 0, core::ptr::null(), 0);
+        let _ = stage(stage_operation::ABORT, 0, None);
     }
 
     fn size(&mut self, file: Record) -> Result<u32, StorageError> {

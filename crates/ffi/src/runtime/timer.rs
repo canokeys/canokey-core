@@ -44,9 +44,7 @@ pub unsafe fn ck_timer_irq() {
     // Drop the old lease before calling out so the callback may rearm itself.
     // Only transport callbacks may register here: never Core/storage/crypto.
     if let Some(next) = next {
-        // SAFETY: The board interrupt mask serializes access to the board's timer callback slot.
-        unsafe {
-            next();
-        }
+        // SAFETY: Registration requires the callback to remain valid and IRQ-safe until invocation.
+        unsafe { next() };
     }
 }

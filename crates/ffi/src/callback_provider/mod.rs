@@ -91,8 +91,8 @@ impl DeviceRuntime for Runtime {
     }
     #[cfg(all(feature = "device-runtime", feature = "platform-serial"))]
     fn serial(out: &mut [u8; 4]) {
-        // SAFETY: The synchronous native callback receives the live slice pointer and its matching length.
-        unsafe { crate::runtime::device::serial::<CallbackProvider>(out.as_mut_ptr()) };
+        // SAFETY: The serialized board loop uses this Provider for all device callbacks.
+        *out = unsafe { crate::runtime::device::serial::<CallbackProvider>() };
     }
     #[cfg(feature = "ctap")]
     fn keepalive(waiting: bool) {
@@ -121,21 +121,11 @@ impl crate::entry::FirmwareProvider for CallbackProvider {
     const NFC_EEPROM_PROVISIONED_BY_BOOTLOADER: bool = true;
 
     unsafe fn storage_mount() -> Result<(), canokey_platform_api::StorageError> {
-        #[cfg(all(feature = "storage", not(test)))]
-        // SAFETY: The device adapter is used by the serialized board loop with its callbacks installed.
-        unsafe {
-            return storage_status(
-                crate::sys::ck_storage_init(),
-                canokey_platform_api::StorageError::Unavailable,
-            );
-        }
-        #[cfg(all(feature = "storage", test))]
-        // SAFETY: The device adapter is used by the serialized board loop with its callbacks installed.
-        unsafe {
-            return storage_status(
-                crate::runtime::device::tests::hal::ck_storage_init(),
-                canokey_platform_api::StorageError::Unavailable,
-            );
+        #[cfg(feature = "storage")]
+        {
+            // SAFETY: The serialized boot sequence has exclusive access to storage.
+            let result = unsafe { crate::sys::ck_storage_init() };
+            storage_status(result, canokey_platform_api::StorageError::Unavailable)
         }
         #[cfg(not(feature = "storage"))]
         {
@@ -143,21 +133,11 @@ impl crate::entry::FirmwareProvider for CallbackProvider {
         }
     }
     unsafe fn storage_format() -> Result<(), canokey_platform_api::StorageError> {
-        #[cfg(all(feature = "storage", not(test)))]
-        // SAFETY: The device adapter is used by the serialized board loop with its callbacks installed.
-        unsafe {
-            return storage_status(
-                crate::sys::ck_storage_format(),
-                canokey_platform_api::StorageError::Uncertain,
-            );
-        }
-        #[cfg(all(feature = "storage", test))]
-        // SAFETY: The device adapter is used by the serialized board loop with its callbacks installed.
-        unsafe {
-            return storage_status(
-                crate::runtime::device::tests::hal::ck_storage_format(),
-                canokey_platform_api::StorageError::Uncertain,
-            );
+        #[cfg(feature = "storage")]
+        {
+            // SAFETY: The serialized boot sequence has exclusive access to storage.
+            let result = unsafe { crate::sys::ck_storage_format() };
+            storage_status(result, canokey_platform_api::StorageError::Uncertain)
         }
         #[cfg(not(feature = "storage"))]
         {
@@ -172,10 +152,7 @@ impl crate::entry::FirmwareProvider for CallbackProvider {
             device::presence_sample::<Runtime>()
         };
         #[cfg(test)]
-        // SAFETY: The device adapter is used by the serialized board loop with its callbacks installed.
-        unsafe {
-            crate::runtime::device::tests::ck_core_presence_sample()
-        };
+        crate::runtime::device::tests::ck_core_presence_sample();
     }
 }
 

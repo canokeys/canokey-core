@@ -21,14 +21,14 @@ use crate::transport::usb::tests::{can_preempt, ck_ccid_idle};
 use crate::transport::usb_locked;
 use canokey_core::runtime::owners::OWNER_WEBUSB;
 use canokey_core::runtime::webusb::{RESPONSE_LIMIT, Request, STATUS_PROCESSING, Transport};
-use canokey_protocol::usb::Setup;
+use canokey_protocol::usb::{EP0_PACKET_BYTES, Setup};
 // Shared by EP0 IRQ and the main loop under the USB mask. Core runs with the
 // mask released and without a borrow of this structure.
 struct WebUsbState {
     transport: Transport,
     waiting: bool,
     // IRQ publishes the packet and the main loop consumes it. Zero is empty.
-    packet: [u8; 16],
+    packet: [u8; EP0_PACKET_BYTES],
     packet_length: u8,
     // IRQ may schedule cleanup. Only the main loop performs it.
     cleanup: bool,
@@ -41,7 +41,7 @@ struct WebUsbState {
 static mut WEBUSB: WebUsbState = WebUsbState {
     transport: Transport::new(),
     waiting: false,
-    packet: [0; 16],
+    packet: [0; EP0_PACKET_BYTES],
     packet_length: 0,
     cleanup: false,
     clear_input: false,
@@ -189,12 +189,12 @@ pub unsafe fn setup(s: Setup, interface: u8, usb_ready: bool) -> Option<Action> 
         })
     }
 }
-// 0: more data, 1: complete, 2: held FIFO awaiting main-loop admission.
-pub unsafe fn receive(bytes: *const u8, length: usize) -> i8 {
+pub unsafe fn queue_packet(bytes: *const u8, length: usize) -> bool {
     // SAFETY: The masked IRQ owns the live packet; the size check bounds the mailbox copy.
     unsafe {
-        if length == 0 || length > 16 || WEBUSB.packet_length != 0 {
-            return -1;
+        if bytes.is_null() || length == 0 || length > EP0_PACKET_BYTES || WEBUSB.packet_length != 0
+        {
+            return false;
         }
         core::ptr::copy_nonoverlapping(
             bytes,
@@ -203,8 +203,7 @@ pub unsafe fn receive(bytes: *const u8, length: usize) -> i8 {
         );
         // The mailbox guard bounds length to 16 bytes.
         WEBUSB.packet_length = u8::try_from(length).unwrap();
-        // Backpressure every packet until the main loop has consumed it.
-        2
+        true
     }
 }
 pub unsafe fn pointer(offset: usize) -> *const u8 {
@@ -315,43 +314,33 @@ pub unsafe fn poll<P: Provider>() {
             if prepare {
                 ck_core_reset::<P>();
             }
-            let buffer = crate::transport::ccid::ck_ccid_response_buffer();
-            let input = core::slice::from_raw_parts(buffer, length);
-            let n = if canokey_protocol::apdu::parse(input).is_err() {
-                // C validates the complete WebUSB envelope before routing.
+            // Execution owns the shared allocation until publication. An IRQ
+            // can cancel the command but only the main loop may clear its input.
+            let buffer = core::slice::from_raw_parts_mut(
+                crate::transport::ccid::ck_ccid_response_buffer(),
+                crate::transport::ccid::SHARED_IO_BYTES,
+            );
+            let n = if canokey_protocol::apdu::parse(&buffer[..length]).is_err() {
                 // Malformed input must not cancel an earlier FIDO chain.
-                core::ptr::copy_nonoverlapping(
-                    canokey_protocol::response::StatusWord::WRONG_LENGTH
-                        .bytes()
-                        .as_ptr(),
-                    buffer,
-                    2,
-                );
+                buffer[..2]
+                    .copy_from_slice(&canokey_protocol::response::StatusWord::WRONG_LENGTH.bytes());
                 2
             } else {
                 P::with_usb_activity(|| {
                     let error = begin_frame::<P>(length)
-                        .and_then(|()| feed_frame::<P>(input))
+                        .and_then(|()| feed_frame::<P>(&buffer[..length]))
                         .err();
-                    finish_frame::<P>(error, buffer, RESPONSE_LIMIT)
+                    // The input borrow ends before the in-place response begins.
+                    finish_frame::<P>(error, &mut buffer[..RESPONSE_LIMIT])
+                })
+                .unwrap_or_else(|| {
+                    // Preserve a pollable APDU failure on a response-source error.
+                    buffer[..2].copy_from_slice(&[0x6f, 0]);
+                    2
                 })
             };
-            let n = if n < 0 {
-                // Preserve a pollable APDU failure on a response-source error.
-                *buffer = 0x6f;
-                *buffer.add(1) = 0;
-                2
-            } else {
-                n as usize
-            };
-            // A short reply (including a status word alone) leaves the request
-            // tail in the same allocation. No endpoint owns it until publication.
-            canokey_platform_api::MemoryBackend.wipe(
-                &mut core::slice::from_raw_parts_mut(
-                    buffer,
-                    crate::transport::ccid::SHARED_IO_BYTES,
-                )[n..],
-            );
+            // A short reply leaves the request tail in the same allocation.
+            canokey_platform_api::MemoryBackend.wipe(&mut buffer[n..]);
             usb_locked(|| {
                 if !(&mut *core::ptr::addr_of_mut!(WEBUSB.transport)).finish(n, ck_platform_now()) {
                     WEBUSB.cleanup = true;
@@ -395,9 +384,8 @@ unsafe fn feed_frame<P: Provider>(
 #[cfg(not(test))]
 unsafe fn finish_frame<P: Provider>(
     error: Option<canokey_protocol::response::StatusWord>,
-    out: *mut u8,
-    capacity: usize,
-) -> i32 {
+    out: &mut [u8],
+) -> Option<usize> {
     // SAFETY: The serialized main loop owns the WebUSB session; each mailbox access keeps its USB mask.
     unsafe {
         crate::entry::engine::with_core::<P, _>(|core, p| {
@@ -407,8 +395,7 @@ unsafe fn finish_frame<P: Provider>(
             } else {
                 core.end_frame(p)
             };
-            core.transmit(reply, core::slice::from_raw_parts_mut(out, capacity), p)
-                .map_or(-1, |n| i32::try_from(n).unwrap())
+            core.transmit(reply, out, p).ok()
         })
     }
 }
@@ -429,10 +416,9 @@ unsafe fn feed_frame<P: Provider>(
 #[cfg(test)]
 unsafe fn finish_frame<P: Provider>(
     error: Option<canokey_protocol::response::StatusWord>,
-    out: *mut u8,
-    capacity: usize,
-) -> i32 {
+    out: &mut [u8],
+) -> Option<usize> {
     assert!(error.is_none());
     // SAFETY: The serialized main loop owns the WebUSB session; each mailbox access keeps its USB mask.
-    unsafe { crate::transport::usb::tests::web_finish(OWNER_WEBUSB, out, capacity) }
+    unsafe { crate::transport::usb::tests::web_finish(OWNER_WEBUSB, out) }
 }

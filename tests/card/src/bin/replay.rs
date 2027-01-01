@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 use std::{
     fs::File,
     io::{self, BufRead, Write},
-    os::fd::FromRawFd,
+    os::fd::AsFd,
 };
 const MAX_APDU_BYTES: usize = 4096;
 const MAX_LINE_BYTES: usize = MAX_APDU_BYTES * 2 + 5;
@@ -114,11 +114,9 @@ fn read_line(input: &mut impl BufRead, line: &mut Vec<u8>) -> io::Result<Option<
 fn run() -> io::Result<()> {
     // Preserve a protocol descriptor before native crypto diagnostics redirect
     // stdout to stderr. File owns only the duplicated descriptor.
-    let fd = unsafe { libc::dup(libc::STDOUT_FILENO) };
-    if fd < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let protocol = unsafe { File::from_raw_fd(fd) };
+    let protocol = File::from(io::stdout().as_fd().try_clone_to_owned()?);
+    // SAFETY: Redirect the process standard stream before creating the card.
+    // The owned protocol descriptor remains separate.
     if unsafe { libc::dup2(libc::STDERR_FILENO, libc::STDOUT_FILENO) } < 0 {
         return Err(io::Error::last_os_error());
     }

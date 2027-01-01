@@ -10,7 +10,7 @@ use canokey_platform_api::{Record, Storage};
 use canokey_protocol::ctaphid as wire;
 use canokey_test_card::transport::{self, Fake};
 use std::cell::RefCell;
-const REPORT_BYTES: usize = 64;
+const REPORT_BYTES: usize = canokey_protocol::usb::DATA_PACKET_BYTES;
 const INITIAL_BYTES: usize = 57;
 const CONTINUATION_BYTES: usize = 59;
 const INLINE_BYTES: usize = 192;
@@ -98,7 +98,7 @@ fn progress() -> bool {
         (report, disconnect)
     });
     if let Some(report) = report {
-        assert_ne!(unsafe { out_event(report.as_ptr()) }, 0);
+        assert!(enqueue(&report));
     }
     if disconnect {
         unsafe { ck_hid_packet_reset() };
@@ -115,8 +115,13 @@ fn packet(cid: u32, command: u8, length: usize) -> [u8; REPORT_BYTES] {
 fn poll() {
     unsafe { hid::poll::<Fake>() };
 }
+fn enqueue(report: &[u8; REPORT_BYTES]) -> bool {
+    // SAFETY: This single-threaded fixture is the only IRQ producer. The
+    // mailbox copies one complete report before returning.
+    unsafe { out_event(report.as_ptr()) != 0 }
+}
 fn feed(report: &[u8; REPORT_BYTES]) {
-    assert_ne!(unsafe { out_event(report.as_ptr()) }, 0);
+    assert!(enqueue(report));
     poll();
 }
 fn drain() {
@@ -189,10 +194,10 @@ fn mailbox(cid: u32) {
     reset();
     let report = packet(cid, wire::PING, 0);
     let before = hw(|h| h.rearms);
-    assert_ne!(unsafe { out_event(report.as_ptr()) }, 0);
+    assert!(enqueue(&report));
     assert_eq!(hw(|h| h.output.len()), 0);
     assert_eq!(unsafe { rx_can_accept() }, 0);
-    assert_eq!(unsafe { out_event(report.as_ptr()) }, 0);
+    assert!(!enqueue(&report));
     assert_eq!(hw(|h| h.rearms), before);
     poll();
     drain();
@@ -203,7 +208,7 @@ fn mailbox(cid: u32) {
     for value in 0..50 {
         let mut report = packet(cid, wire::PING, 1);
         report[7] = value;
-        assert_ne!(unsafe { out_event(report.as_ptr()) }, 0);
+        assert!(enqueue(&report));
         assert_eq!(hw(|h| h.output.len()), value as usize);
         poll();
         drain();
@@ -220,7 +225,7 @@ fn mailbox(cid: u32) {
         hw(|h| h.ticks = if late { 1000 } else { 700 });
         let mut report = packet(cid, 0, 0);
         report[5] = 0xa5;
-        assert_ne!(unsafe { out_event(report.as_ptr()) }, 0);
+        assert!(enqueue(&report));
         hw(|h| h.ticks = 1100);
         poll();
         drain();

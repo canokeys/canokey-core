@@ -55,12 +55,9 @@ unsafe fn execution() -> &'static mut Execution {
     unsafe { &mut *core::ptr::addr_of_mut!(LINK.execution) }
 }
 unsafe fn peek_header(epoch: u32) -> Option<(u32, u8, u16)> {
-    let mut header = [0; 7];
-    // Peek only at the seven-byte initial frame header.
-    let capacity = u8::try_from(header.len()).unwrap();
-    let mut received = 0;
-    // SAFETY: The serialized main loop owns the HID link; only the IRQ mailbox can change asynchronously.
-    if unsafe { ck_hid_io_peek(header.as_mut_ptr(), capacity, &mut received, epoch) } == 0 {
+    let mut header = [0; wire::INITIAL_HEADER_BYTES];
+    // SAFETY: Only the serialized main loop peeks at the IRQ mailbox.
+    if !unsafe { ck_hid_io_peek(&mut header, epoch) } {
         return None;
     }
     Some((

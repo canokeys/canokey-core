@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::*;
-use crate::transport::webusb::{block_competitor, try_preempt};
+use crate::callback_provider::CallbackProvider;
+use crate::transport::webusb::{block_competitor, poll, try_preempt};
 use canokey_core::runtime::webusb::{
     RESPONSE_LIMIT, STATUS_HOLD, STATUS_IDLE, STATUS_PROCESSING, STATUS_RESPONSE,
 };
@@ -48,11 +49,11 @@ pub(crate) fn web_begin(_length: usize) {
 pub(crate) fn web_feed(bytes: &[u8]) {
     policy().input.extend_from_slice(bytes);
 }
-pub(crate) unsafe fn web_finish(owner: u8, out: *mut u8, capacity: usize) -> i32 {
+pub(crate) unsafe fn web_finish(owner: u8, out: &mut [u8]) -> Option<usize> {
     let input = policy().input.clone();
     let length = input.len();
     assert_eq!(owner, canokey_core::runtime::owners::OWNER_WEBUSB);
-    assert_eq!(capacity, RESPONSE_LIMIT);
+    assert_eq!(out.len(), RESPONSE_LIMIT);
     assert!(matches!(length, 5 | 261 | 288));
     let input = input.as_slice();
     if length == SELECT.len() {
@@ -94,36 +95,60 @@ pub(crate) unsafe fn web_finish(owner: u8, out: *mut u8, capacity: usize) -> i32
         assert_eq!(unsafe { ck_transport_progress() }, 0);
     }
     if policy().exchange_error {
-        return -1;
+        return None;
     }
-    // SAFETY: The fixture caller supplies a live buffer for the ABI byte count.
-    let out = unsafe { core::slice::from_raw_parts_mut(out, capacity) };
     for (i, byte) in out[..256].iter_mut().enumerate() {
         // This slice contains exactly one cycle of the byte pattern.
         *byte = u8::try_from(i).unwrap();
     }
     out[256..258].copy_from_slice(&[0x90, 0]);
-    i32::try_from(RESPONSE_LIMIT).unwrap()
+    Some(RESPONSE_LIMIT)
+}
+
+fn queue_packet(bytes: &[u8]) {
+    assert!((1..=EP0_PACKET_BYTES).contains(&bytes.len()));
+    // SAFETY: EP0 copies this bounded packet synchronously under the fixture's mask.
+    let held = unsafe { ck_usb_out(0, bytes.as_ptr(), u16::try_from(bytes.len()).unwrap()) };
+    assert_eq!(held, 0);
+}
+
+fn begin_command(interface: u16, bytes: &[u8]) {
+    setup(
+        VENDOR_INTERFACE_OUT,
+        0,
+        0,
+        interface,
+        u16::try_from(bytes.len()).unwrap(),
+    );
+}
+
+fn send_command(interface: u16, bytes: &[u8]) {
+    begin_command(interface, bytes);
+    for packet in bytes.chunks(EP0_PACKET_BYTES) {
+        queue_packet(packet);
+        // SAFETY: The IRQ has returned and the serialized foreground owns the mailbox.
+        unsafe { poll::<CallbackProvider>() };
+    }
 }
 
 pub(super) fn scenario() {
-    // SAFETY: The transport fixture serializes this call and owns the fake controller state.
-    unsafe {
-        let mut bytes = [0; 256];
-        let interface = u16::from(INTERFACES.hid);
-        for reset in [false, true] {
-            if reset {
-                bus_reset();
-                setup(DEVICE_OUT, SET_ADDRESS, u16::from(ADDRESS), 0, 0);
-                status();
-            } else {
-                setup(DEVICE_OUT, SET_CONFIGURATION, 0, 0, 0);
-                status();
-            }
-            setup(DEVICE_OUT, SET_CONFIGURATION, 1, 0, 0);
+    let mut bytes = [0; 256];
+    let interface = u16::from(INTERFACES.hid);
+    for reset in [false, true] {
+        if reset {
+            bus_reset();
+            setup(DEVICE_OUT, SET_ADDRESS, u16::from(ADDRESS), 0, 0);
             status();
-            assert!(!controller().ready);
-            let exchanges = policy().exchanges;
+        } else {
+            setup(DEVICE_OUT, SET_CONFIGURATION, 0, 0, 0);
+            status();
+        }
+        setup(DEVICE_OUT, SET_CONFIGURATION, 1, 0, 0);
+        status();
+        assert!(!controller().ready);
+        let exchanges = policy().exchanges;
+        // SAFETY: Only the serialized fixture can inspect or service the pending reset.
+        unsafe {
             let blocked = block_competitor();
             setup(
                 VENDOR_INTERFACE_OUT,
@@ -140,71 +165,68 @@ pub(super) fn scenario() {
             setup(DEVICE_IN, GET_CONFIGURATION, 0, 0, 1);
             assert_eq!(read_control(&mut bytes), 1);
             assert_eq!(bytes[0], 1);
-            crate::transport::webusb::poll::<crate::callback_provider::CallbackProvider>();
+            poll::<CallbackProvider>();
             assert_eq!(policy().exchanges, exchanges);
             assert!(!block_competitor());
-            assert!(service_complete(service_generation()));
-            assert!(controller().ready);
         }
-        // BOS, WebUSB URL index 1 and Microsoft OS 2.0 descriptor set.
-        setup(DEVICE_IN, GET_DESCRIPTOR, 0x0f00, 0, 255);
-        assert_eq!(read_control(&mut bytes), 57);
-        assert_eq!(bytes[1], 15);
-        setup(0xc0, 1, 1, 2, 255);
-        assert_eq!(read_control(&mut bytes), 23);
-        assert_eq!(&bytes[3..23], b"console.canokeys.org");
-        setup(0xc0, 2, 0, 7, 255);
-        assert_eq!(read_control(&mut bytes), 178);
-        assert_eq!(u16::from(bytes[22]), interface);
+        assert!(service_complete(service_generation()));
+        assert!(controller().ready);
+    }
+    // BOS, WebUSB URL index 1 and Microsoft OS 2.0 descriptor set.
+    setup(DEVICE_IN, GET_DESCRIPTOR, 0x0f00, 0, 255);
+    assert_eq!(read_control(&mut bytes), 57);
+    assert_eq!(bytes[1], 15);
+    setup(0xc0, 1, 1, 2, 255);
+    assert_eq!(read_control(&mut bytes), 23);
+    assert_eq!(&bytes[3..23], b"console.canokeys.org");
+    setup(0xc0, 2, 0, 7, 255);
+    assert_eq!(read_control(&mut bytes), 178);
+    assert_eq!(u16::from(bytes[22]), interface);
+    // SAFETY: The fixture owns both interfaces across this reset.
+    unsafe {
         let epoch = ck_ccid_io_generation();
         setup(INTERFACE_OUT, SET_INTERFACE, 0, interface, 0);
         status();
         assert_eq!(ck_ccid_io_generation(), epoch);
-        crate::transport::webusb::poll::<crate::callback_provider::CallbackProvider>();
-        for hid_busy in [false, true] {
-            policy().ccid_idle = hid_busy;
-            policy().hid_busy = hid_busy;
-            if hid_busy && !INTERFACES.hid {
-                continue;
-            }
-            let before = policy().resets;
-            setup(
-                VENDOR_INTERFACE_OUT,
-                0,
-                0,
-                interface,
-                u16::try_from(SELECT.len()).unwrap(),
-            );
-            assert_eq!(
-                ck_usb_out(0, SELECT.as_ptr(), u16::try_from(SELECT.len()).unwrap()),
-                0
-            );
+        poll::<CallbackProvider>();
+    }
+    for hid_busy in [false, true] {
+        policy().ccid_idle = hid_busy;
+        policy().hid_busy = hid_busy;
+        if hid_busy && !INTERFACES.hid {
+            continue;
+        }
+        let before = policy().resets;
+        begin_command(interface, &SELECT);
+        queue_packet(&SELECT);
+        // SAFETY: The serialized poll consumes the submitted packet before inspection.
+        unsafe {
             assert!(block_competitor());
-            crate::transport::webusb::poll::<crate::callback_provider::CallbackProvider>();
+            poll::<CallbackProvider>();
             assert!(!block_competitor());
             assert!(controller().halted[1]);
             crate::transport::webusb::assert_packet_erased();
-            assert_eq!(policy().resets, before);
-            assert_eq!(policy().exchanges, 0);
         }
-        policy().ccid_idle = true;
-        policy().hid_busy = false;
-        // A superseding SETUP cancels an admitted, partially copied command.
-        let fragment = [0xA5; EP0_PACKET_BYTES];
-        let shared = crate::transport::ccid::ck_ccid_response_buffer();
-        setup(VENDOR_INTERFACE_OUT, 0, 0, interface, 32);
-        assert_eq!(
-            ck_usb_out(0, fragment.as_ptr(), u16::try_from(fragment.len()).unwrap()),
-            0
-        );
-        crate::transport::webusb::poll::<crate::callback_provider::CallbackProvider>();
+        assert_eq!(policy().resets, before);
+        assert_eq!(policy().exchanges, 0);
+    }
+    policy().ccid_idle = true;
+    policy().hid_busy = false;
+    // A superseding SETUP cancels an admitted, partially copied command.
+    let fragment = [0xA5; EP0_PACKET_BYTES];
+    let shared = crate::transport::ccid::ck_ccid_response_buffer();
+    setup(VENDOR_INTERFACE_OUT, 0, 0, interface, 32);
+    queue_packet(&fragment);
+    // SAFETY: The fixture owns the shared bytes between polls and holds no slice across a new SETUP.
+    unsafe {
+        poll::<CallbackProvider>();
         assert_eq!(
             core::slice::from_raw_parts(shared, fragment.len()),
             &fragment
         );
         setup(VENDOR_INTERFACE_IN, 2, 0, interface, 1);
         assert_eq!(read_control(&mut bytes), 1);
-        crate::transport::webusb::poll::<crate::callback_provider::CallbackProvider>();
+        poll::<CallbackProvider>();
         assert_eq!(
             core::slice::from_raw_parts(shared, fragment.len()),
             &[0; EP0_PACKET_BYTES]
@@ -214,91 +236,60 @@ pub(super) fn scenario() {
         let select_bytes = u16::try_from(SELECT.len()).unwrap();
         let resets = policy().resets;
         setup(VENDOR_INTERFACE_OUT, 0, 0, interface, select_bytes + 1);
-        assert_eq!(ck_usb_out(0, SELECT.as_ptr(), select_bytes), 0);
-        crate::transport::webusb::poll::<crate::callback_provider::CallbackProvider>();
+        queue_packet(&SELECT);
+        poll::<CallbackProvider>();
         assert!(controller().halted[0] && controller().halted[1]);
         assert_eq!(policy().exchanges, 0);
-        crate::transport::webusb::poll::<crate::callback_provider::CallbackProvider>();
+        poll::<CallbackProvider>();
         assert_eq!(policy().resets, resets);
         assert!(!block_competitor());
-        setup(
-            VENDOR_INTERFACE_OUT,
-            0,
-            0,
-            interface,
-            u16::try_from(SELECT.len()).unwrap(),
-        );
-        assert_eq!(
-            ck_usb_out(0, SELECT.as_ptr(), u16::try_from(SELECT.len()).unwrap()),
-            0
-        );
-        crate::transport::webusb::poll::<crate::callback_provider::CallbackProvider>();
-        assert_eq!(policy().exchanges, 1);
-        setup(VENDOR_INTERFACE_IN, 2, 0, interface, 1);
-        assert_eq!(read_control(&mut bytes), 1);
-        assert_eq!(bytes[0], 0);
-        setup(VENDOR_INTERFACE_IN, 1, 0, interface, 256);
-        assert_eq!(read_control(&mut bytes), 256);
-        for (i, byte) in bytes.iter().enumerate() {
-            // This reply holds exactly one cycle of the byte pattern.
-            assert_eq!(*byte, u8::try_from(i).unwrap());
-        }
-        setup(VENDOR_INTERFACE_IN, 2, 0, interface, 1);
-        assert_eq!(read_control(&mut bytes), 1);
-        assert_eq!(bytes[0], STATUS_HOLD);
-        let before = policy().resets;
-        assert!(!try_preempt::<crate::callback_provider::CallbackProvider>(
-            true, false
-        ));
+    }
+    send_command(interface, &SELECT);
+    assert_eq!(policy().exchanges, 1);
+    setup(VENDOR_INTERFACE_IN, 2, 0, interface, 1);
+    assert_eq!(read_control(&mut bytes), 1);
+    assert_eq!(bytes[0], 0);
+    setup(VENDOR_INTERFACE_IN, 1, 0, interface, 256);
+    assert_eq!(read_control(&mut bytes), 256);
+    for (i, byte) in bytes.iter().enumerate() {
+        // This reply holds exactly one cycle of the byte pattern.
+        assert_eq!(*byte, u8::try_from(i).unwrap());
+    }
+    setup(VENDOR_INTERFACE_IN, 2, 0, interface, 1);
+    assert_eq!(read_control(&mut bytes), 1);
+    assert_eq!(bytes[0], STATUS_HOLD);
+    let before = policy().resets;
+    // SAFETY: The fixture serializes preemption and the subsequent timeout poll.
+    unsafe {
+        assert!(!try_preempt::<CallbackProvider>(true, false));
         policy().preemptable = true;
-        assert!(!try_preempt::<crate::callback_provider::CallbackProvider>(
-            false, false
-        ));
+        assert!(!try_preempt::<CallbackProvider>(false, false));
         assert_eq!(policy().resets, before);
-        assert!(try_preempt::<crate::callback_provider::CallbackProvider>(
-            true, false
-        ));
+        assert!(try_preempt::<CallbackProvider>(true, false));
         assert_eq!(policy().resets, before + 1);
         assert!(!block_competitor());
         controller().now += 2000;
-        crate::transport::webusb::poll::<crate::callback_provider::CallbackProvider>();
-        assert_eq!(policy().resets, before + 1);
-        policy().preemptable = false;
-        setup(VENDOR_INTERFACE_IN, 2, 0, interface, 1);
-        assert_eq!(read_control(&mut bytes), 1);
-        assert_eq!(bytes[0], STATUS_IDLE);
-        setup(VENDOR_INTERFACE_OUT, 0, 0, interface, 261);
-        // The first fragment is one EP0 packet (16 bytes).
-        let mut fragment: [u8; EP0_PACKET_BYTES] =
-            core::array::from_fn(|i| u8::try_from(i).unwrap());
-        fragment[..5].copy_from_slice(&[0x80, 0x10, 0, 0, 255]);
-        assert_eq!(
-            ck_usb_out(0, fragment.as_ptr(), u16::try_from(fragment.len()).unwrap()),
-            0
-        );
-        crate::transport::webusb::poll::<crate::callback_provider::CallbackProvider>();
-        for offset in (EP0_PACKET_BYTES..261).step_by(EP0_PACKET_BYTES) {
-            let count = (261 - offset).min(EP0_PACKET_BYTES);
-            for (i, byte) in fragment.iter_mut().enumerate() {
-                // Continue the repeating byte pattern across the 256-byte boundary.
-                #[allow(clippy::cast_possible_truncation)]
-                let pattern = (offset + i) as u8;
-                *byte = pattern;
-            }
-            assert_eq!(
-                ck_usb_out(0, fragment.as_ptr(), u16::try_from(count).unwrap()),
-                0
-            );
-            crate::transport::webusb::poll::<crate::callback_provider::CallbackProvider>();
-        }
-        // The mock execution issues a new SETUP after the final packet.
-        crate::transport::webusb::poll::<crate::callback_provider::CallbackProvider>();
+        poll::<CallbackProvider>();
+    }
+    assert_eq!(policy().resets, before + 1);
+    policy().preemptable = false;
+    setup(VENDOR_INTERFACE_IN, 2, 0, interface, 1);
+    assert_eq!(read_control(&mut bytes), 1);
+    assert_eq!(bytes[0], STATUS_IDLE);
+    // Continue the repeating byte pattern across the 256-byte boundary.
+    let mut long: [u8; 261] = core::array::from_fn(|i| i.to_le_bytes()[0]);
+    long[..5].copy_from_slice(&[0x80, 0x10, 0, 0, 255]);
+    send_command(interface, &long);
+    // The mock execution issues a new SETUP after the final packet.
+    // SAFETY: No controller or Core borrow is live during these foreground polls.
+    unsafe {
+        poll::<CallbackProvider>();
         assert_eq!(policy().exchanges, 2);
         setup(VENDOR_INTERFACE_IN, 1, 0, interface, 2);
         assert_eq!(read_control(&mut bytes), 2);
         assert_eq!(&bytes[..2], &[0, 1]);
         controller().now += 2000;
-        crate::transport::webusb::poll::<crate::callback_provider::CallbackProvider>();
+        poll::<CallbackProvider>();
         let resets = policy().resets;
         assert!(block_competitor());
         assert_eq!(policy().resets, resets);
@@ -306,123 +297,75 @@ pub(super) fn scenario() {
         setup(VENDOR_INTERFACE_IN, 2, 0, interface, 1);
         assert_eq!(read_control(&mut bytes), 1);
         assert_eq!(bytes[0], STATUS_IDLE);
-        crate::transport::webusb::poll::<crate::callback_provider::CallbackProvider>();
-        assert_eq!(policy().exchanges, 2);
-        policy().exchange_error = true;
-        setup(
-            VENDOR_INTERFACE_OUT,
-            0,
-            0,
-            interface,
-            u16::try_from(SELECT.len()).unwrap(),
-        );
-        assert_eq!(
-            ck_usb_out(0, SELECT.as_ptr(), u16::try_from(SELECT.len()).unwrap()),
-            0
-        );
-        crate::transport::webusb::poll::<crate::callback_provider::CallbackProvider>();
-        assert_eq!(policy().exchanges, 3);
-        setup(
-            VENDOR_INTERFACE_IN,
-            1,
-            0,
-            interface,
-            u16::try_from(RESPONSE_LIMIT).unwrap(),
-        );
-        assert_eq!(read_control(&mut bytes), 2);
-        assert_eq!(&bytes[..2], &[0x6f, 0]);
-        controller().now += 2000;
-        crate::transport::webusb::poll::<crate::callback_provider::CallbackProvider>();
+        poll::<CallbackProvider>();
+    }
+    assert_eq!(policy().exchanges, 2);
+    policy().exchange_error = true;
+    send_command(interface, &SELECT);
+    assert_eq!(policy().exchanges, 3);
+    setup(
+        VENDOR_INTERFACE_IN,
+        1,
+        0,
+        interface,
+        u16::try_from(RESPONSE_LIMIT).unwrap(),
+    );
+    assert_eq!(read_control(&mut bytes), 2);
+    assert_eq!(&bytes[..2], &[0x6f, 0]);
+    controller().now += 2000;
+    // SAFETY: The foreground owns both the timeout poll and the bytes released after reset.
+    unsafe {
+        poll::<CallbackProvider>();
         policy().exchange_error = false;
         policy().reset_during_exchange = true;
-        setup(
-            VENDOR_INTERFACE_OUT,
-            0,
-            0,
-            interface,
-            u16::try_from(SELECT.len()).unwrap(),
-        );
-        assert_eq!(
-            ck_usb_out(0, SELECT.as_ptr(), u16::try_from(SELECT.len()).unwrap()),
-            0
-        );
-        crate::transport::webusb::poll::<crate::callback_provider::CallbackProvider>();
+        send_command(interface, &SELECT);
         assert_eq!(policy().exchanges, 4);
         assert!(!controller().ready);
-        crate::transport::webusb::poll::<crate::callback_provider::CallbackProvider>();
+        poll::<CallbackProvider>();
         assert!(
             core::slice::from_raw_parts(shared, RESPONSE_LIMIT)
                 .iter()
                 .all(|&byte| byte == 0)
         );
-        policy().reset_during_exchange = false;
-        configure();
-        crate::transport::webusb::poll::<crate::callback_provider::CallbackProvider>();
-        setup(
-            VENDOR_INTERFACE_OUT,
-            0,
-            0,
-            interface,
-            u16::try_from(SELECT.len()).unwrap(),
-        );
-        assert_eq!(
-            ck_usb_out(0, SELECT.as_ptr(), u16::try_from(SELECT.len()).unwrap()),
-            0
-        );
+    }
+    policy().reset_during_exchange = false;
+    configure();
+    // SAFETY: The masked fixture serializes each reset with its foreground cleanup.
+    unsafe {
+        poll::<CallbackProvider>();
+        begin_command(interface, &SELECT);
+        queue_packet(&SELECT);
         bus_reset();
         assert!(!controller().ready);
         assert_eq!(ck_usb_configured(), 0);
-        crate::transport::webusb::poll::<crate::callback_provider::CallbackProvider>();
+        poll::<CallbackProvider>();
         assert_eq!(policy().exchanges, 4);
         assert!(!block_competitor());
         setup(DEVICE_OUT, SET_ADDRESS, u16::from(ADDRESS), 0, 0);
         status();
         setup(DEVICE_OUT, SET_CONFIGURATION, 1, 0, 0);
         status();
-        crate::transport::webusb::service_reset::<crate::callback_provider::CallbackProvider>();
-        assert!(service_complete(service_generation()));
-        setup(VENDOR_INTERFACE_IN, 2, 0, interface, 1);
-        assert_eq!(read_control(&mut bytes), 1);
-        assert_eq!(bytes[0], STATUS_IDLE);
-        retained_lifecycle();
-        // Whole-envelope rejection must produce a pollable APDU status
-        // without beginning a Core frame or cancelling its selected context.
-        setup(
-            VENDOR_INTERFACE_OUT,
-            0,
-            0,
-            interface,
-            u16::try_from(SELECT.len()).unwrap(),
-        );
-        assert_eq!(
-            ck_usb_out(0, SELECT.as_ptr(), u16::try_from(SELECT.len()).unwrap()),
-            0
-        );
-        crate::transport::webusb::poll::<crate::callback_provider::CallbackProvider>();
-        setup(VENDOR_INTERFACE_IN, 1, 0, interface, 2);
-        assert_eq!(read_control(&mut bytes), 2);
-        let exchanges = policy().exchanges;
-        let resets = policy().resets;
-        let malformed = [0, 0x20, 0, 0, 9, 1, 2, 3, 4, 5, 6, 7, 8];
-        setup(
-            VENDOR_INTERFACE_OUT,
-            0,
-            0,
-            interface,
-            u16::try_from(malformed.len()).unwrap(),
-        );
-        assert_eq!(
-            ck_usb_out(
-                0,
-                malformed.as_ptr(),
-                u16::try_from(malformed.len()).unwrap()
-            ),
-            0
-        );
-        crate::transport::webusb::poll::<crate::callback_provider::CallbackProvider>();
-        assert_eq!(policy().exchanges, exchanges);
-        assert_eq!(policy().resets, resets);
-        // A status-only reply must discard all command bytes before IN.
+        crate::transport::webusb::service_reset::<CallbackProvider>();
+    }
+    assert!(service_complete(service_generation()));
+    setup(VENDOR_INTERFACE_IN, 2, 0, interface, 1);
+    assert_eq!(read_control(&mut bytes), 1);
+    assert_eq!(bytes[0], STATUS_IDLE);
+    retained_lifecycle();
+    // Whole-envelope rejection must produce a pollable APDU status
+    // without beginning a Core frame or cancelling its selected context.
+    send_command(interface, &SELECT);
+    setup(VENDOR_INTERFACE_IN, 1, 0, interface, 2);
+    assert_eq!(read_control(&mut bytes), 2);
+    let exchanges = policy().exchanges;
+    let resets = policy().resets;
+    let malformed = [0, 0x20, 0, 0, 9, 1, 2, 3, 4, 5, 6, 7, 8];
+    send_command(interface, &malformed);
+    assert_eq!(policy().exchanges, exchanges);
+    assert_eq!(policy().resets, resets);
+    // A status-only reply must discard all command bytes before IN.
+    // SAFETY: The serialized fixture owns the mailbox and the response has not entered IN.
+    unsafe {
         crate::transport::webusb::assert_packet_erased();
         assert!(
             core::slice::from_raw_parts(shared.add(2), malformed.len() - 2)
@@ -437,66 +380,55 @@ pub(super) fn scenario() {
 }
 
 fn retained_lifecycle() {
-    // SAFETY: The transport fixture serializes this call and owns the fake controller state.
-    unsafe {
-        let interface = u16::from(INTERFACES.hid);
-        let mut bytes = [0; 2];
-        for reset in [false, true] {
-            for hold in [false, true] {
+    let interface = u16::from(INTERFACES.hid);
+    let mut bytes = [0; 2];
+    for reset in [false, true] {
+        for hold in [false, true] {
+            send_command(interface, &SELECT);
+            if hold {
+                setup(VENDOR_INTERFACE_IN, 1, 0, interface, 2);
+                assert_eq!(read_control(&mut bytes), 2);
+            }
+            let exchanges = policy().exchanges;
+            if reset {
+                bus_reset();
+                setup(DEVICE_OUT, SET_ADDRESS, u16::from(ADDRESS), 0, 0);
+                status();
+            } else {
+                setup(DEVICE_OUT, SET_CONFIGURATION, 0, 0, 0);
+                status();
+            }
+            setup(DEVICE_OUT, SET_CONFIGURATION, 1, 0, 0);
+            status();
+            assert!(!controller().ready);
+            for request in [1, 0] {
+                setup(VENDOR_INTERFACE_IN, 2, 0, interface, 1);
+                assert_eq!(read_control(&mut bytes), 1);
+                assert_eq!(bytes[0], if hold { STATUS_HOLD } else { STATUS_RESPONSE });
                 setup(
-                    VENDOR_INTERFACE_OUT,
-                    0,
+                    if request == 0 {
+                        VENDOR_INTERFACE_OUT
+                    } else {
+                        VENDOR_INTERFACE_IN
+                    },
+                    request,
                     0,
                     interface,
                     u16::try_from(SELECT.len()).unwrap(),
                 );
-                assert_eq!(
-                    ck_usb_out(0, SELECT.as_ptr(), u16::try_from(SELECT.len()).unwrap()),
-                    0
-                );
-                crate::transport::webusb::poll::<crate::callback_provider::CallbackProvider>();
-                if hold {
-                    setup(VENDOR_INTERFACE_IN, 1, 0, interface, 2);
-                    assert_eq!(read_control(&mut bytes), 2);
-                }
-                let exchanges = policy().exchanges;
-                if reset {
-                    bus_reset();
-                    setup(DEVICE_OUT, SET_ADDRESS, u16::from(ADDRESS), 0, 0);
-                    status();
-                } else {
-                    setup(DEVICE_OUT, SET_CONFIGURATION, 0, 0, 0);
-                    status();
-                }
-                setup(DEVICE_OUT, SET_CONFIGURATION, 1, 0, 0);
-                status();
-                assert!(!controller().ready);
-                for request in [1, 0] {
-                    setup(VENDOR_INTERFACE_IN, 2, 0, interface, 1);
-                    assert_eq!(read_control(&mut bytes), 1);
-                    assert_eq!(bytes[0], if hold { STATUS_HOLD } else { STATUS_RESPONSE });
-                    setup(
-                        if request == 0 {
-                            VENDOR_INTERFACE_OUT
-                        } else {
-                            VENDOR_INTERFACE_IN
-                        },
-                        request,
-                        0,
-                        interface,
-                        u16::try_from(SELECT.len()).unwrap(),
-                    );
-                    assert!(controller().halted[0] && controller().halted[1]);
-                }
-                crate::transport::webusb::poll::<crate::callback_provider::CallbackProvider>();
-                assert_eq!(policy().exchanges, exchanges);
-                assert!(service_complete(service_generation()));
-                setup(VENDOR_INTERFACE_IN, 2, 0, interface, 1);
-                assert_eq!(read_control(&mut bytes), 1);
-                assert_eq!(bytes[0], STATUS_IDLE);
-                setup(VENDOR_INTERFACE_IN, 1, 0, interface, 2);
                 assert!(controller().halted[0] && controller().halted[1]);
             }
+            // SAFETY: The serialized foreground consumes the pending reset.
+            unsafe {
+                poll::<CallbackProvider>();
+            }
+            assert_eq!(policy().exchanges, exchanges);
+            assert!(service_complete(service_generation()));
+            setup(VENDOR_INTERFACE_IN, 2, 0, interface, 1);
+            assert_eq!(read_control(&mut bytes), 1);
+            assert_eq!(bytes[0], STATUS_IDLE);
+            setup(VENDOR_INTERFACE_IN, 1, 0, interface, 2);
+            assert!(controller().halted[0] && controller().halted[1]);
         }
     }
 }

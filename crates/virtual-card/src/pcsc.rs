@@ -31,14 +31,8 @@ fn contactless() -> bool {
         .and_then(|s| s.trim().parse::<u32>().ok())
         .is_some_and(|n| n != 0)
 }
-unsafe fn copy(bytes: &[u8], out: *mut u8, cap: usize, length: *mut usize) -> i32 {
-    if length.is_null() {
-        return COMM;
-    }
-    // SAFETY: The C caller supplies the live writable out-parameters for the duration of the call.
-    unsafe {
-        length.write(bytes.len());
-    }
+unsafe fn copy(bytes: &[u8], out: *mut u8, cap: usize, length: &mut usize) -> i32 {
+    *length = bytes.len();
     if cap < bytes.len() {
         return SMALL;
     }
@@ -46,8 +40,9 @@ unsafe fn copy(bytes: &[u8], out: *mut u8, cap: usize, length: *mut usize) -> i3
         if out.is_null() {
             return COMM;
         }
-        // SAFETY: The C caller guarantees the buffer extents and writable out-parameters required by the ABI.
-        unsafe { output(out, bytes.len()) }.copy_from_slice(bytes);
+        // SAFETY: The checked C buffer may be uninitialized. The source is a
+        // static capability or an owned reply, disjoint from the destination.
+        unsafe { out.copy_from_nonoverlapping(bytes.as_ptr(), bytes.len()) };
     }
     OK
 }
@@ -94,7 +89,7 @@ pub(super) unsafe fn ck_pcsc_capability(
     kind: u8,
     out: *mut u8,
     cap: usize,
-    length: *mut usize,
+    length: &mut usize,
 ) -> i32 {
     let _entry = ENTRY.lock().unwrap();
     if !valid(lun) {
@@ -132,16 +127,10 @@ pub(super) unsafe fn ck_pcsc_power(
     action: u8,
     out: *mut u8,
     cap: usize,
-    length: *mut usize,
+    length: &mut usize,
 ) -> i32 {
     let _entry = ENTRY.lock().unwrap();
-    if length.is_null() {
-        return COMM;
-    }
-    // SAFETY: The C caller supplies the live writable out-parameters for the duration of the call.
-    unsafe {
-        length.write(0);
-    }
+    *length = 0;
     if !valid(lun) {
         return MISSING;
     }
@@ -149,10 +138,7 @@ pub(super) unsafe fn ck_pcsc_power(
         return UNSUPPORTED;
     }
     if action != POWER_DOWN && (cap < ATR.len() || out.is_null()) {
-        // SAFETY: The C caller supplies the live writable out-parameters for the duration of the call.
-        unsafe {
-            length.write(ATR.len());
-        }
+        *length = ATR.len();
         return SMALL;
     }
     // As on USB CCID, slot power clears applet selection, authorization and
@@ -235,16 +221,10 @@ pub(super) unsafe fn ck_pcsc_transmit(
     n: usize,
     rx: *mut u8,
     cap: usize,
-    length: *mut usize,
+    length: &mut usize,
 ) -> i32 {
     let _entry = ENTRY.lock().unwrap();
-    if length.is_null() {
-        return COMM;
-    }
-    // SAFETY: The C caller supplies the live writable out-parameters for the duration of the call.
-    unsafe {
-        length.write(0);
-    }
+    *length = 0;
     if !valid(lun) {
         return MISSING;
     }
@@ -259,8 +239,9 @@ pub(super) unsafe fn ck_pcsc_transmit(
     {
         return SMALL;
     }
-    // SAFETY: The C caller guarantees the buffer extents and writable out-parameters required by the ABI.
-    let request = unsafe { input(tx, n) };
+    // SAFETY: The C caller supplies n readable bytes, bounded above. The
+    // request is consumed before writing to the possibly overlapping rx.
+    let request = unsafe { std::slice::from_raw_parts(tx, n) };
     let nfc = contactless();
     if host(|h| h.nfc) != nfc {
         // Switching the simulated reader transport is a new activation.
@@ -303,14 +284,15 @@ pub(super) unsafe fn ck_pcsc_transmit(
             }
             return SMALL;
         }
-        // SAFETY: The C caller guarantees the buffer extents and writable out-parameters required by the ABI.
-        unsafe { output(rx.add(written), count) }.copy_from_slice(&response[..count]);
+        // SAFETY: The owned reply is disjoint from rx. The capacity check
+        // covers this chunk, and the C destination may be uninitialized.
+        unsafe {
+            rx.add(written)
+                .copy_from_nonoverlapping(response.as_ptr(), count)
+        };
         written += count;
         if !more {
-            // SAFETY: The C caller supplies the live writable out-parameters for the duration of the call.
-            unsafe {
-                length.write(written);
-            }
+            *length = written;
             return OK;
         }
         pending = &apdu_wire::GET_RESPONSE;

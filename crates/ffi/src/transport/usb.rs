@@ -34,7 +34,7 @@ use crate::sys::ck_usb_dcd_stop;
 use crate::sys::ck_usb_dcd_write;
 use crate::transport::ccid::io::{ck_ccid_packet_out, ck_ccid_packet_reset};
 #[cfg(feature = "usb-hid")]
-use crate::transport::hid::io::{ck_hid_packet_out, ck_hid_packet_reset};
+use crate::transport::hid::io::{ck_hid_packet_reset, out_event as hid_out};
 #[cfg(feature = "usb-keyboard")]
 use crate::transport::keyboard::io::ck_keyboard_packet_reset;
 #[derive(Clone, Copy)]
@@ -681,15 +681,11 @@ pub unsafe fn ck_usb_out(ep: u8, bytes: *const u8, length: u16) -> u8 {
                 }
                 #[cfg(feature = "usb-webusb")]
                 Phase::WebReceive => {
-                    match crate::transport::webusb::receive(bytes, length as usize) {
-                        1 => status(Phase::StatusIn),
-                        0 => ck_usb_dcd_receive(0),
-                        2 => return 0,
-                        _ => {
-                            crate::transport::webusb::reset();
-                            stall();
-                        }
+                    if crate::transport::webusb::queue_packet(bytes, usize::from(length)) {
+                        return 0; // Main-loop admission releases the FIFO.
                     }
+                    crate::transport::webusb::reset();
+                    stall();
                 }
                 Phase::Led if length == KEYBOARD_LED_BYTES => {
                     USB.device.policy.leds = *bytes & KEYBOARD_LED_MASK;
@@ -707,7 +703,10 @@ pub unsafe fn ck_usb_out(ep: u8, bytes: *const u8, length: u16) -> u8 {
                 ck_ccid_packet_out(bytes, length)
             }
             #[cfg(feature = "usb-hid")]
-            EP_HID if usize::from(length) == DATA_PACKET_BYTES => ck_hid_packet_out(bytes),
+            EP_HID if usize::from(length) == DATA_PACKET_BYTES => {
+                hid_out(bytes);
+                0 // Only main-loop consumption releases the FIFO.
+            }
             #[cfg(feature = "usb-keyboard")]
             EP_KEYBOARD if length == KEYBOARD_LED_BYTES => {
                 USB.device.policy.leds = *bytes & KEYBOARD_LED_MASK;
@@ -752,7 +751,7 @@ pub unsafe extern "C" fn ck_transport_progress() -> u8 {
 /// # Safety
 /// Call on the serialized main loop with the installed Provider. Core may already be executing.
 pub unsafe fn progress<P: crate::entry::Provider>() -> u8 {
-    use crate::transport::ccid::io::ck_ccid_progress;
+    use crate::transport::ccid::io::ck_ccid_io_live;
     #[cfg(all(feature = "usb-hid", not(test)))]
     use crate::transport::ccid::presence_progress;
     #[cfg(feature = "usb-hid")]
@@ -781,7 +780,7 @@ pub unsafe fn progress<P: crate::entry::Provider>() -> u8 {
         if let Some(live) = crate::transport::webusb::progress() {
             return live as u8;
         }
-        ck_ccid_progress()
+        ck_ccid_io_live()
     }
 }
 

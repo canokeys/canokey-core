@@ -7,7 +7,7 @@ use crate::sys::ck_platform_now;
 use crate::transport::usb_io::{ck_usb_configured, ck_usb_receive, ck_usb_submit, ck_usb_tx_idle};
 use crate::transport::usb_locked;
 use canokey_protocol::usb::*;
-static mut INCOMING: [u8; 64] = [0; 64];
+static mut INCOMING: [u8; DATA_PACKET_BYTES] = [0; DATA_PACKET_BYTES];
 static mut QUEUED: bool = false;
 static mut RESET: bool = false;
 static mut EPOCH: u32 = 0;
@@ -28,7 +28,11 @@ pub unsafe fn out_event(data: *const u8) -> u8 {
         if QUEUED || data.is_null() {
             return 0;
         }
-        core::ptr::copy_nonoverlapping(data, core::ptr::addr_of_mut!(INCOMING).cast(), 64);
+        core::ptr::copy_nonoverlapping(
+            data,
+            core::ptr::addr_of_mut!(INCOMING).cast(),
+            DATA_PACKET_BYTES,
+        );
         RECEIVED = ck_platform_now();
         QUEUED = true;
         1
@@ -51,14 +55,6 @@ pub unsafe fn ck_hid_packet_reset() {
         RESET = true;
         discard_input();
     });
-}
-#[cfg(feature = "usb-device")]
-pub unsafe fn ck_hid_packet_out(data: *const u8) -> u8 {
-    // SAFETY: The caller serializes access to the controller mailbox and keeps any transfer buffer live.
-    unsafe {
-        out_event(data);
-    }
-    0 // Only main-loop consumption releases the FIFO.
 }
 pub unsafe fn ck_hid_io_epoch() -> u32 {
     // SAFETY: This reads the controller's IRQ-published scalar without borrowing the mailbox.
@@ -84,20 +80,14 @@ pub unsafe fn ck_hid_io_idle() -> u8 {
     // SAFETY: The USB interrupt mask serializes the mailbox access inside this closure.
     usb_locked(|| unsafe { ck_usb_tx_idle(EP_HID_IN) })
 }
-pub unsafe fn ck_hid_io_peek(report: *mut u8, length: u8, tick: *mut u32, generation: u32) -> u8 {
-    // SAFETY: The USB interrupt mask serializes the mailbox access inside this closure.
+pub unsafe fn ck_hid_io_peek(report: &mut [u8], generation: u32) -> bool {
+    // SAFETY: The USB mask prevents replacement while copying the requested prefix.
     usb_locked(|| unsafe {
-        let ok =
-            generation == EPOCH && QUEUED && length <= 64 && !report.is_null() && !tick.is_null();
-        if ok {
-            core::ptr::copy_nonoverlapping(
-                core::ptr::addr_of!(INCOMING).cast(),
-                report,
-                usize::from(length),
-            );
-            tick.write(RECEIVED);
+        if generation != EPOCH || !QUEUED || report.len() > DATA_PACKET_BYTES {
+            return false;
         }
-        u8::from(ok)
+        report.copy_from_slice(&INCOMING[..report.len()]);
+        true
     })
 }
 pub unsafe fn take(report: &mut [u8; DATA_PACKET_BYTES], tick: &mut u32, generation: u32) -> bool {

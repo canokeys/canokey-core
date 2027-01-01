@@ -48,10 +48,7 @@ pub(super) fn run(include_hid: bool) {
                     assert!(include_hid && bytes.len() == PACKET_BYTES);
                     assert_eq!(out(usb_wire::EP_HID, &bytes), 0);
                 }
-                "SETUP" => {
-                    assert_eq!(bytes.len(), 8);
-                    unsafe { usb::setup(bytes.as_ptr(), bytes.len() as u16) };
-                }
+                "SETUP" => setup_packet(bytes.as_slice().try_into().expect("eight-byte SETUP")),
                 "OUT" => {
                     out(0, &bytes);
                 }
@@ -73,7 +70,7 @@ pub(super) fn run(include_hid: bool) {
         }
         if service {
             transport::presence_sample();
-            unsafe { usb::service::<Fake>() };
+            service_usb();
             ccid_poll();
             if include_hid {
                 hid_poll();

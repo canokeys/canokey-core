@@ -295,12 +295,7 @@ fn ccid_controller_leases_timer_reset_and_fragmentation() {
         crate::transport::ccid::poll::<crate::callback_provider::CallbackProvider>();
         assert_ne!(ck_ccid_io_idle(), 0);
         let epoch = ck_ccid_io_generation();
-        ck_ccid_io_arm(
-            epoch,
-            EXTENSION.as_ptr(),
-            u8::try_from(EXTENSION.len()).unwrap(),
-            EXTENSION_INTERVAL,
-        );
+        ck_ccid_io_arm(epoch, &EXTENSION, EXTENSION_INTERVAL);
         assert!(controller().timer.is_some());
         assert_ne!(ck_ccid_io_live(), 0);
         fire();
@@ -310,12 +305,7 @@ fn ccid_controller_leases_timer_reset_and_fragmentation() {
         fire();
         assert_eq!(controller().submissions, sent);
         let wrong = [0xff; 10];
-        ck_ccid_io_arm(
-            epoch,
-            wrong.as_ptr(),
-            u8::try_from(wrong.len()).unwrap(),
-            EXTENSION_INTERVAL,
-        );
+        ck_ccid_io_arm(epoch, &wrong, EXTENSION_INTERVAL);
         assert_eq!(
             core::slice::from_raw_parts(controller().tx, EXTENSION.len()),
             &EXTENSION
@@ -370,7 +360,7 @@ fn ccid_controller_leases_timer_reset_and_fragmentation() {
         packet(&POWER);
         let mut out = [0; 64];
         let mut tick = 0;
-        assert_eq!(ck_ccid_io_take(epoch, out.as_mut_ptr(), &mut tick), -1);
+        assert_eq!(ck_ccid_io_take(epoch, &mut out, &mut tick), None);
         assert_ne!(ck_ccid_io_pending(), 0);
         crate::transport::ccid::poll::<crate::callback_provider::CallbackProvider>();
         complete();

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Platform imports shared by the serialized runtime and transport adapters.
+#[cfg(all(test, feature = "device-runtime", feature = "storage"))]
+pub(crate) use crate::runtime::device::tests::hal::{ck_storage_format, ck_storage_init};
 #[cfg(all(test, feature = "nfc"))]
 pub(crate) use crate::transport::nfc::tests::{
     ck_nfc_io_delay, ck_nfc_io_lock, ck_nfc_io_now, ck_nfc_io_read, ck_nfc_io_schedule,

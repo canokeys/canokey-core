@@ -4,6 +4,7 @@
 use crate::transport::hid::link::ck_hid_busy;
 use canokey_core::runtime::ccid::{Backend, Transport};
 use canokey_protocol::ccid::HEADER;
+use canokey_protocol::usb::DATA_PACKET_BYTES;
 
 use crate::entry::{Provider, engine};
 use canokey_core::runtime::owners::OWNER_CCID;
@@ -161,11 +162,9 @@ impl<P: Provider> Backend for Platform<P> {
         });
         if n < 0 { Err(()) } else { Ok(n as usize) }
     }
-    fn arm(&mut self, bytes: &[u8; 10], interval: u16) {
-        // The extension frame is exactly 10 bytes.
-        let length = u8::try_from(bytes.len()).unwrap();
+    fn arm(&mut self, bytes: &[u8; HEADER], interval: u16) {
         // SAFETY: The serialized CCID loop owns the engine and uses the installed Provider for applet calls.
-        unsafe { ck_ccid_io_arm(self.generation, bytes.as_ptr(), length, interval) }
+        unsafe { ck_ccid_io_arm(self.generation, bytes, interval) }
     }
     fn disarm(&mut self) {
         // SAFETY: The serialized CCID loop owns the engine and uses the installed Provider for applet calls.
@@ -208,22 +207,20 @@ unsafe fn receive_packet<P: Provider>(
     platform: &mut Platform<P>,
     pending: bool,
 ) -> bool {
-    let mut packet = [0; 64];
-    let mut tick = 0;
     // Only consume the packet whose command was admitted by the caller's pending check.
     // An IRQ can enqueue a TRANSFER after an empty check; taking that new packet
     // would bypass HID ownership.
-    let n = if pending {
-        // SAFETY: The serialized CCID loop owns the engine and uses the installed Provider for applet calls.
-        unsafe { ck_ccid_io_take(platform.generation, packet.as_mut_ptr(), &mut tick) }
-    } else {
-        0
-    };
-    if n < 0 {
-        return false;
+    if !pending {
+        return true;
     }
-    if n > 0 {
-        transport.receive_at(&packet[..n as usize], tick, platform);
+    let mut packet = [0; DATA_PACKET_BYTES];
+    let mut tick = 0;
+    // SAFETY: Only the serialized CCID loop consumes the IRQ mailbox.
+    let Some(n) = (unsafe { ck_ccid_io_take(platform.generation, &mut packet, &mut tick) }) else {
+        return false;
+    };
+    if n != 0 {
+        transport.receive_at(&packet[..n], tick, platform);
         canokey_platform_api::MemoryBackend.wipe(&mut packet);
     }
     true
@@ -315,28 +312,20 @@ pub unsafe fn poll<P: Provider>() {
         if transport.can_receive() || generation != ck_ccid_io_generation() {
             return;
         }
-        let (output, capacity) = if transport.needs_apdu_buffer() {
-            (
-                core::ptr::addr_of_mut!(RESPONSE).cast::<u8>(),
-                RESPONSE_BYTES,
-            )
+        // Retain the array length in the raw slice pointer. Only a queued
+        // command owns the write lease; a submitted reply may still be on IN.
+        let output: *mut [u8] = if transport.needs_apdu_buffer() {
+            core::ptr::addr_of_mut!(RESPONSE.response)
         } else {
-            (
-                core::ptr::addr_of_mut!(CONTROL_RESPONSE).cast::<u8>(),
-                canokey_core::runtime::ccid::CONTROL_REPLY,
-            )
+            core::ptr::addr_of_mut!(CONTROL_RESPONSE)
         };
         if transport.queued() {
-            transport.execute(
-                busy,
-                &mut platform,
-                core::slice::from_raw_parts_mut(output, capacity),
-            );
+            transport.execute(busy, &mut platform, &mut *output);
         }
         if generation != ck_ccid_io_generation() {
             return;
         }
-        if let Some(reply) = transport.reply(core::slice::from_raw_parts(output, capacity)) {
+        if let Some(reply) = transport.reply(&*output) {
             if ck_ccid_io_submit(
                 generation,
                 reply.as_ptr(),

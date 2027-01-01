@@ -11,6 +11,7 @@ use crate::transport::usb_io::{ck_usb_configured, ck_usb_receive, ck_usb_submit,
 #[cfg(all(test, not(feature = "usb-device")))]
 pub(crate) mod tests;
 use crate::transport::usb_locked;
+use canokey_protocol::ccid::HEADER;
 use canokey_protocol::usb::*;
 #[cfg(all(test, not(feature = "usb-device")))]
 use tests::{
@@ -21,14 +22,13 @@ use tests::{
 unsafe extern "C" {
     fn ck_timer_set_timeout(callback: Option<unsafe extern "C" fn()>, milliseconds: u16);
 }
-static mut RX: [u8; 64] = [0; 64];
-static mut REPEAT: [u8; 16] = [0; 16];
+static mut RX: [u8; DATA_PACKET_BYTES] = [0; DATA_PACKET_BYTES];
+static mut REPEAT: [u8; HEADER] = [0; HEADER];
 static mut GENERATION: u32 = 0;
 static mut RX_TICK: u32 = 0;
 static mut REPEAT_GENERATION: u32 = 0;
 static mut QUEUED: u8 = 0;
 static mut REPEATING: bool = false;
-static mut REPEAT_LENGTH: u8 = 0;
 static mut REPEAT_INTERVAL: u16 = 0;
 
 // The USB mask excludes the producer until the complete previous packet is gone.
@@ -80,29 +80,19 @@ unsafe extern "C" fn repeat_tick() {
             ck_ccid_io_submit(
                 REPEAT_GENERATION,
                 core::ptr::addr_of!(REPEAT).cast(),
-                u16::from(REPEAT_LENGTH),
+                u16::try_from(HEADER).unwrap(),
                 0,
             );
             ck_timer_set_timeout(Some(repeat_tick), REPEAT_INTERVAL);
         }
     });
 }
-pub unsafe fn ck_ccid_io_arm(epoch: u32, bytes: *const u8, length: u8, interval: u16) {
+pub unsafe fn ck_ccid_io_arm(epoch: u32, bytes: &[u8; HEADER], interval: u16) {
     // SAFETY: The USB interrupt mask serializes the mailbox access inside this closure.
     usb_locked(|| unsafe {
         // Never replace bytes retained by an in-flight extension transfer.
-        if epoch == GENERATION
-            && ck_usb_tx_idle(EP_CCID_IN) != 0
-            && length <= 16
-            && interval != 0
-            && !bytes.is_null()
-        {
-            core::ptr::copy_nonoverlapping(
-                bytes,
-                core::ptr::addr_of_mut!(REPEAT).cast(),
-                usize::from(length),
-            );
-            REPEAT_LENGTH = length;
+        if epoch == GENERATION && ck_usb_tx_idle(EP_CCID_IN) != 0 && interval != 0 {
+            REPEAT = *bytes;
             REPEAT_INTERVAL = interval;
             REPEAT_GENERATION = epoch;
             REPEATING = true;
@@ -139,7 +129,7 @@ pub unsafe fn ck_ccid_packet_out(bytes: *const u8, length: u16) -> u8 {
     }
     // SAFETY: The USB mask protects the RX mailbox; the controller supplies the live packet bytes.
     usb_locked(|| unsafe {
-        if QUEUED != 0 || length > 64 || bytes.is_null() {
+        if QUEUED != 0 || usize::from(length) > DATA_PACKET_BYTES || bytes.is_null() {
             return 0;
         }
         core::ptr::copy_nonoverlapping(
@@ -153,47 +143,43 @@ pub unsafe fn ck_ccid_packet_out(bytes: *const u8, length: u16) -> u8 {
         0
     })
 }
-pub unsafe fn ck_ccid_io_take(epoch: u32, output: *mut u8, tick: *mut u32) -> i32 {
-    // SAFETY: The USB interrupt mask serializes the mailbox access inside this closure.
+/// None means the caller's epoch expired. A live, empty mailbox yields Some(0).
+pub unsafe fn ck_ccid_io_take(
+    epoch: u32,
+    output: &mut [u8; DATA_PACKET_BYTES],
+    tick: &mut u32,
+) -> Option<usize> {
+    // SAFETY: The mask keeps the packet and its arrival time stable until release.
     usb_locked(|| unsafe {
-        if epoch != GENERATION || output.is_null() || tick.is_null() {
-            return -1;
+        if epoch != GENERATION {
+            return None;
         }
-        let n = QUEUED;
+        let n = usize::from(QUEUED);
         if n != 0 {
-            core::ptr::copy_nonoverlapping(core::ptr::addr_of!(RX).cast(), output, usize::from(n));
-            tick.write(RX_TICK);
+            output[..n].copy_from_slice(&RX[..n]);
+            *tick = RX_TICK;
             discard_rx();
             ck_usb_receive(EP_CCID);
         }
-        i32::from(n)
+        Some(n)
     })
-}
-#[cfg(feature = "usb-device")]
-pub unsafe fn ck_ccid_progress() -> u8 {
-    // SAFETY: The caller serializes access to the controller mailbox and keeps any transfer buffer live.
-    unsafe { ck_ccid_io_live() }
 }
 
 /// Take only a complete, bodyless slot poll. Other commands stay queued for
 /// the main loop; a progress callback must never trigger Core dispatch/reset.
 #[cfg(all(feature = "usb-device", feature = "usb-hid"))]
 #[cfg_attr(test, allow(dead_code))]
-pub unsafe fn take_presence(epoch: u32, output: &mut [u8; canokey_protocol::ccid::HEADER]) -> bool {
+pub unsafe fn take_presence(epoch: u32, output: &mut [u8; HEADER]) -> bool {
     // SAFETY: The USB interrupt mask serializes the mailbox access inside this closure.
     usb_locked(|| unsafe {
         if epoch != GENERATION
-            || usize::from(QUEUED) != canokey_protocol::ccid::HEADER
+            || usize::from(QUEUED) != HEADER
             || RX[0] != canokey_protocol::ccid::SLOT_STATUS
             || RX[1..5] != [0; 4]
         {
             return false;
         }
-        core::ptr::copy_nonoverlapping(
-            core::ptr::addr_of!(RX).cast(),
-            output.as_mut_ptr(),
-            canokey_protocol::ccid::HEADER,
-        );
+        output.copy_from_slice(&RX[..HEADER]);
         discard_rx();
         ck_usb_receive(EP_CCID);
         true

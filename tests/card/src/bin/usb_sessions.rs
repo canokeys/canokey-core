@@ -242,6 +242,11 @@ fn setup(kind: u8, request: u8, value: u16, index: u16, length: u16) {
     bytes[2..4].copy_from_slice(&value.to_le_bytes());
     bytes[4..6].copy_from_slice(&index.to_le_bytes());
     bytes[6..8].copy_from_slice(&length.to_le_bytes());
+    setup_packet(&bytes);
+}
+fn setup_packet(bytes: &[u8; 8]) {
+    // SAFETY: The simulated IRQ has exclusive control of EP0 and supplies
+    // all eight bytes of the SETUP packet for this synchronous call.
     unsafe { usb::setup(bytes.as_ptr(), bytes.len() as u16) };
 }
 fn status() {
@@ -267,8 +272,14 @@ fn configure() {
     setup(0, usb_wire::SET_CONFIGURATION, 1, 0, 0);
     assert!(!hw(|h| h.ready) && unsafe { usb::configured() } != 0);
     status();
-    unsafe { usb::service::<Fake>() };
+    service_usb();
     assert!(hw(|h| h.ready));
+}
+fn service_usb() {
+    assert!(!lifecycle_irq::active());
+    // SAFETY: Only the single-threaded foreground services lifecycle events
+    // for this Fake. Injected interrupts publish flags and never service them.
+    unsafe { usb::service::<Fake>() };
 }
 fn ccid_poll() {
     unsafe { ccid::poll::<Fake>() };
@@ -280,7 +291,7 @@ fn web_poll() {
     unsafe { webusb::poll::<Fake>() };
 }
 fn loops() {
-    unsafe { usb::service::<Fake>() };
+    service_usb();
     ccid_poll();
     hid_poll();
     web_poll();
@@ -566,18 +577,18 @@ fn startup_lifecycle(cid: u32) {
         unsafe { usb::bus_reset() };
         assert_eq!(unsafe { usb::configured() }, 0);
         assert!(!hw(|h| h.ready));
-        unsafe { usb::service::<Fake>() };
+        service_usb();
         clean_scratch();
         assert_eq!(unsafe { hid::busy() }, 0);
         let leases = transport::scratch(|s| s.leases);
-        unsafe { usb::service::<Fake>() };
+        service_usb();
         assert_eq!(transport::scratch(|s| s.leases), leases);
         assert!(!pending(usb_wire::EP_CCID) && !pending(usb_wire::EP_HID));
         setup(0, usb_wire::SET_ADDRESS, 17, 0, 0);
         status();
         setup(0, usb_wire::SET_CONFIGURATION, 1, 0, 0);
         status();
-        unsafe { usb::service::<Fake>() };
+        service_usb();
     }
 
     reset_and_service();
@@ -604,7 +615,7 @@ fn startup_lifecycle(cid: u32) {
     // service call. Queued application work must still await the normal poll.
     let command = ccid_request(ccid_wire::POWER_ON, &[], next_sequence());
     assert_eq!(out(usb_wire::EP_CCID, &command), 0);
-    unsafe { usb::service::<Fake>() };
+    service_usb();
     assert!(!pending(usb_wire::EP_CCID));
     assert!(!ccid_read().is_empty());
     clean_scratch();

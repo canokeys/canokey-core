@@ -78,26 +78,6 @@ static HOST: Mutex<Option<Host>> = Mutex::new(None);
 fn host<T>(f: impl FnOnce(&mut Host) -> T) -> T {
     f(HOST.lock().unwrap().as_mut().expect("host not initialized"))
 }
-#[cfg(any(feature = "pcsc-plugin", not(feature = "usbip")))]
-unsafe fn input<'a>(p: *const u8, n: usize) -> &'a [u8] {
-    if n == 0 {
-        &[]
-    } else {
-        assert!(!p.is_null() && n <= isize::MAX as usize);
-        // SAFETY: The C caller guarantees the buffer extents and writable out-parameters required by the ABI.
-        unsafe { std::slice::from_raw_parts(p, n) }
-    }
-}
-#[cfg(feature = "pcsc-plugin")]
-unsafe fn output<'a>(p: *mut u8, n: usize) -> &'a mut [u8] {
-    if n == 0 {
-        &mut []
-    } else {
-        assert!(!p.is_null() && n <= isize::MAX as usize);
-        // SAFETY: The C caller guarantees the buffer extents and writable out-parameters required by the ABI.
-        unsafe { std::slice::from_raw_parts_mut(p, n) }
-    }
-}
 #[unsafe(no_mangle)]
 extern "C" fn ck_platform_now() -> u32 {
     host(|h| {
@@ -231,8 +211,9 @@ unsafe extern "C" fn ck_usb_submit(ep: u8, p: *const u8, n: u16, zlp: u8) -> i32
         (ep, n, zlp),
         (usb::EP_HID_IN, usb::DATA_PACKET_BYTES as u16, 0)
     );
-    // SAFETY: The endpoint owner retains the IN buffer for the submitted byte count.
-    let bytes = unsafe { input(p, n as usize) };
+    assert!(!p.is_null());
+    // SAFETY: The endpoint owner retains the IN buffer for the checked report length.
+    let bytes = unsafe { std::slice::from_raw_parts(p, usize::from(n)) };
     host(|h| {
         h.socket
             .as_ref()

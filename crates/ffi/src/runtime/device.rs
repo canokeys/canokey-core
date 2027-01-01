@@ -339,16 +339,9 @@ unsafe fn serve_usb<P: FirmwareProvider>(mode_at_boot: bool) -> Stop {
 #[cfg(feature = "platform-serial")]
 ///
 /// # Safety
-/// `out` must point to four writable bytes. Use the installed Provider on the serialized device loop.
-pub unsafe fn serial<P: Provider>(out: *mut u8) {
-    if out.is_null() {
-        return;
-    }
+/// Use the installed Provider on the serialized device loop.
+pub unsafe fn serial<P: Provider>() -> [u8; 4] {
     // Device callbacks may only read this independent raw config page. No
     // reentry into Core, LittleFS cache, crypto or the caller's workspace.
-    let serial = P::with_platform(|p| config::serial(p.storage));
-    // SAFETY: The caller provides the four writable serial bytes required by the board ABI.
-    unsafe {
-        core::ptr::copy_nonoverlapping(serial.as_ptr(), out, 4);
-    }
+    P::with_platform(|p| config::serial(p.storage))
 }

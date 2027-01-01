@@ -103,7 +103,7 @@ unsafe extern "C" fn get_capability(
             }
             return NO_SUCH_DEVICE;
         }
-        // SAFETY: The C caller guarantees the buffer extents and writable out-parameters required by the ABI.
+        // SAFETY: The validation function uses the expected ABI and lives for the plugin lifetime.
         let callback = unsafe { ck_host_pcsc_poll_setup(ck_host_pcsc_poll_valid) };
         let size = mem::size_of_val(&callback);
         // SAFETY: The C caller guarantees the buffer extents and writable out-parameters required by the ABI.
@@ -116,10 +116,8 @@ unsafe extern "C" fn get_capability(
         if value.is_null() {
             return COMMUNICATION_ERROR;
         }
-        // SAFETY: The C caller guarantees the buffer extents and writable out-parameters required by the ABI.
-        unsafe {
-            ptr::copy_nonoverlapping(ptr::from_ref(&callback).cast::<u8>(), value, size);
-        }
+        // SAFETY: The checked buffer fits the callback, but has only byte alignment.
+        unsafe { ptr::write_unaligned(value.cast(), callback) };
         return SUCCESS;
     }
     let kind = match tag {

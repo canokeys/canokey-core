@@ -137,7 +137,7 @@ enum Retained {
 }
 fn prepare(retained: Retained) {
     reconfigure(false);
-    unsafe { usb::service::<Fake>() };
+    service_usb();
     match retained {
         Retained::Pin => {
             web_apdu(SELECT_ADMIN, 0x9000);
@@ -168,7 +168,7 @@ pub(super) fn run() {
         prepare(retained);
         WIPES.set(0);
         hw(|h| h.masked = 0);
-        unsafe { usb::service::<Fake>() };
+        service_usb();
         let wipe_count = WIPES.get();
         assert!(wipe_count > 0);
         for reset in [false, true] {
@@ -182,18 +182,18 @@ pub(super) fn run() {
                 FIRED.set(false);
                 INTERRUPT_AT.set(Some(at));
                 hw(|h| h.masked = 0);
-                unsafe { usb::service::<Fake>() };
+                service_usb();
                 assert!(FIRED.get(), "{retained:?} wipe {at}/{wipe_count}");
                 assert!(!hw(|h| h.ready));
                 assert_eq!(hw(|h| h.receives)[1..], receives[1..]);
                 // A second serialized service clears the newer lifecycle.
-                unsafe { usb::service::<Fake>() };
+                service_usb();
                 assert!(hw(|h| h.ready));
                 for ep in usb_wire::EP_KEYBOARD..=usb_wire::EP_CCID {
                     assert_eq!(hw(|h| h.receives[endpoint(ep)]), receives[endpoint(ep)] + 1);
                 }
                 let armed = hw(|h| h.receives);
-                unsafe { usb::service::<Fake>() };
+                service_usb();
                 assert_eq!(hw(|h| h.receives), armed);
                 loops();
                 assert!(!pending(usb_wire::EP_CCID) && !pending(usb_wire::EP_HID));

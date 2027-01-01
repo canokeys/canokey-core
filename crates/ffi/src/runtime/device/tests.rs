@@ -241,7 +241,7 @@ pub(crate) mod abi {
     }
 }
 #[cfg(feature = "ctap")]
-pub(crate) unsafe fn ck_core_presence_sample() {
+pub(crate) fn ck_core_presence_sample() {
     board().presence += 1;
 }
 pub(crate) mod transport {
