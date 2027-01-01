@@ -26,31 +26,38 @@ macro_rules! lazy_state {
 
         #[cold]
         #[inline(never)]
-        unsafe fn $initializer(state: *mut $ty) {
-            let initial = $init;
-            // SAFETY: The caller supplies the exclusive, aligned MaybeUninit storage for this state.
-            unsafe { state.write(initial) }
+        fn $initializer(state: &mut core::mem::MaybeUninit<$ty>) {
+            state.write($init);
         }
 
+        /// # Safety
+        /// Serialize access to this state, including its initializer and all
+        /// callbacks. Neither interrupts nor nested calls may borrow it.
         #[inline]
         unsafe fn $getter<R>(run: impl FnOnce(&mut $ty) -> R) -> R {
-            // Share the readiness check across callbacks without returning
-            // a long-lived mutable reference. Keep construction off hot stacks.
+            // Share the check across callbacks. Keep construction off hot stacks.
             #[inline(never)]
-            unsafe fn initialized() -> *mut $ty {
-                let state = core::ptr::addr_of_mut!($state).cast::<$ty>();
-                // SAFETY: The caller serializes initialization and all later accesses.
-                unsafe {
-                    if !$ready {
-                        $initializer(state);
-                        $ready = true;
-                    }
+            fn initialize<'a>(
+                state: &'a mut core::mem::MaybeUninit<$ty>,
+                ready: &mut bool,
+            ) -> &'a mut core::mem::MaybeUninit<$ty> {
+                if !*ready {
+                    $initializer(state);
+                    *ready = true;
                 }
                 state
             }
-            // SAFETY: The caller exclusively owns this state for run. Its
-            // borrow is scoped to the callback and cannot escape through R.
-            unsafe { run(&mut *initialized()) }
+            // SAFETY: The caller exclusively owns both globals through run.
+            let (state, ready) = unsafe {
+                (
+                    &mut *core::ptr::addr_of_mut!($state),
+                    &mut *core::ptr::addr_of_mut!($ready),
+                )
+            };
+            let state = initialize(state, ready);
+            // SAFETY: Only initialize sets this state's flag, after writing
+            // the value. The callback cannot return its borrow through R.
+            run(unsafe { state.assume_init_mut() })
         }
     };
 }

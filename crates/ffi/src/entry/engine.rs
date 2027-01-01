@@ -54,7 +54,9 @@ pub fn applet_count() -> u8 {
 ///
 /// # Safety
 /// Use the installed Provider on the serialized main loop, outside any existing Core borrow.
-/// The input must be readable for `len` bytes and output writable for `capacity` bytes. Their regions may overlap.
+/// Input must be readable for `len` bytes. Output must be initialized and
+/// exclusively writable for `capacity` bytes. Each region lies in one allocation
+/// outside Core and provider state. Input and output may overlap.
 pub unsafe fn exchange<P: Provider>(
     owner: u8,
     input: *const u8,
@@ -85,7 +87,8 @@ pub unsafe fn exchange<P: Provider>(
 ///
 /// # Safety
 /// Use the installed Provider on the serialized main loop, outside any existing Core borrow.
-/// The output must be writable for `capacity` bytes for this call.
+/// Output must be initialized and exclusively writable for `capacity` bytes
+/// in one allocation outside Core and provider state.
 pub unsafe fn touch<P: Provider>(index: u8, out: *mut u8, capacity: usize) -> i32 {
     if out.is_null() || capacity > isize::MAX as usize {
         return -1;

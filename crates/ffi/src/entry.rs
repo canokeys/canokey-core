@@ -64,21 +64,21 @@ pub mod usb {
     /// here. Enumeration must not dispatch application commands before boot
     /// self-checks; service reset/cleanup independently of normal transport poll.
     pub unsafe fn service<P: super::Provider>() {
+        #[cfg(feature = "nfc")]
+        if crate::transport::nfc::is_nfc() != 0 {
+            return;
+        }
+        let generation = crate::transport::usb::service_generation();
         // SAFETY: The caller serializes lifecycle cleanup with Core and uses the Provider that owns the leases.
         unsafe {
-            #[cfg(feature = "nfc")]
-            if crate::transport::nfc::is_nfc() != 0 {
-                return;
-            }
-            let generation = crate::transport::usb::service_generation();
             #[cfg(feature = "usb-webusb")]
             crate::transport::webusb::service_reset::<P>();
             #[cfg(feature = "usb-hid")]
             crate::transport::hid::link::service_reset::<P>();
             #[cfg(feature = "usb-ccid")]
             crate::transport::ccid::service_reset::<P>();
-            crate::transport::usb::service_complete(generation);
         }
+        crate::transport::usb::service_complete(generation);
     }
 }
 
