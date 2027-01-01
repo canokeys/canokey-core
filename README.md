@@ -30,11 +30,21 @@ CTAP applet policy, storage and response backing live in
 
 Initialize pinned dependencies with `git submodule update --init --recursive`.
 The root `rust-toolchain.toml` selects the supported Rust toolchain.
+The native crypto build and integration tests need Python packages; install them
+in a virtual environment:
+
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install -r tests/integration/requirements.txt
+```
+
+Then build and test, passing that interpreter to CMake:
 
 ```sh
 cargo test -p canokey-protocol
 cargo test -p canokey-core --features admin,pass,oath,openpgp,piv,ctap,ndef
-cmake -S . -B build/host -DENABLE_TESTS=ON -DCMAKE_BUILD_TYPE=Debug
+cmake -S . -B build/host -DENABLE_TESTS=ON -DCMAKE_BUILD_TYPE=Debug \
+  -DPython3_EXECUTABLE="$PWD/.venv/bin/python"
 cmake --build build/host --parallel 2
 ctest --test-dir build/host --output-on-failure
 ```
