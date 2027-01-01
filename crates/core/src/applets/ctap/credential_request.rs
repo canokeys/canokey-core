@@ -32,6 +32,19 @@ impl Parser {
 #[cfg(test)]
 mod option_tests {
     use super::*;
+    fn assert_every_split(make: bool, bytes: &[u8], expected: Option<u8>) {
+        for split in 0..=bytes.len() {
+            let mut parser = Parser::new(make);
+            parser.consume(&bytes[..split]);
+            parser.consume(&bytes[split..]);
+            assert_eq!(
+                parser.finish().err().map(|status| status as u8),
+                expected,
+                "make={make} split={split} bytes={bytes:02x?}"
+            );
+        }
+    }
+
     mod cases {
         include!(concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -41,16 +54,7 @@ mod option_tests {
     #[test]
     fn command_options_match_shared_cases_at_every_fragment_boundary() {
         for (make, bytes, expected) in cases::cases() {
-            for split in 0..=bytes.len() {
-                let mut parser = Parser::new(make);
-                parser.consume(&bytes[..split]);
-                parser.consume(&bytes[split..]);
-                assert_eq!(
-                    parser.finish().err().map(|status| status as u8),
-                    expected,
-                    "make={make} split={split} bytes={bytes:?}"
-                );
-            }
+            assert_every_split(make, &bytes, expected);
         }
     }
 
@@ -63,16 +67,7 @@ mod option_tests {
     #[test]
     fn integer_labels_and_entity_fields_match_shared_cases_at_every_split() {
         for (make, bytes, expected) in label_cases::cases() {
-            for split in 0..=bytes.len() {
-                let mut parser = Parser::new(make);
-                parser.consume(&bytes[..split]);
-                parser.consume(&bytes[split..]);
-                assert_eq!(
-                    parser.finish().err().map(|status| status as u8),
-                    expected,
-                    "make={make} split={split} bytes={bytes:02x?}"
-                );
-            }
+            assert_every_split(make, &bytes, expected);
         }
     }
     mod cbor_cases {
@@ -84,16 +79,7 @@ mod option_tests {
     #[test]
     fn cbor_order_and_unknown_values_match_shared_cases_at_every_split() {
         for (make, bytes, expected) in cbor_cases::cases() {
-            for split in 0..=bytes.len() {
-                let mut parser = Parser::new(make);
-                parser.consume(&bytes[..split]);
-                parser.consume(&bytes[split..]);
-                assert_eq!(
-                    parser.finish().err().map(|status| status as u8),
-                    expected,
-                    "make={make} split={split} bytes={bytes:02x?}"
-                );
-            }
+            assert_every_split(make, &bytes, expected);
         }
     }
 }

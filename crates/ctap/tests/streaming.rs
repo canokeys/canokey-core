@@ -253,17 +253,36 @@ fn plan(algorithm: u8, mode: Mode) -> Pending {
         hash_suffix: (8, 4),
     }
 }
-fn stage(framing: &mut Framing, plan: Pending, memory: &Fixture) {
-    framing.bytes.fill(0xa7);
-    for (index, byte) in framing.bytes[..plan.output].iter_mut().enumerate() {
-        *byte = index as u8;
-    }
-    let mut input = vec![0xa6; plan.auth];
-    input.extend_from_slice(&[0x33; 32]);
-    input.extend_from_slice(&[0x5a; mldsa::SEED_BYTES]);
-    let params = framing.stage(plan, &input, memory).unwrap();
-    framing.activate(plan, params);
+struct StreamBuffers {
+    framing: Framing,
+    crypto: CryptoScratch,
 }
+impl StreamBuffers {
+    fn new(plan: Pending, memory: &Fixture) -> Self {
+        let mut framing = Framing::new();
+        framing.bytes.fill(0xa7);
+        for (index, byte) in framing.bytes[..plan.output].iter_mut().enumerate() {
+            *byte = index as u8;
+        }
+        let mut input = vec![0xa6; plan.auth];
+        input.extend_from_slice(&[0x33; 32]);
+        input.extend_from_slice(&[0x5a; mldsa::SEED_BYTES]);
+        let params = framing.stage(plan, &input, memory).unwrap();
+        framing.activate(plan, params);
+        Self {
+            framing,
+            crypto: CryptoScratch::new(),
+        }
+    }
+
+    fn stream(&mut self) -> Stream<'_> {
+        Stream {
+            crypto: &mut self.crypto,
+            framing: &mut self.framing,
+        }
+    }
+}
+
 fn erased(stream: &Stream<'_>) {
     assert!(stream.crypto.bytes().iter().all(|&byte| byte == 0x00));
     assert!(stream.framing.bytes.iter().all(|&byte| byte == 0x00));
@@ -277,13 +296,8 @@ fn public_stream_and_certificate_use_all_five_segments_without_product_code() {
         for chunk in [1, 7, 128, 4096] {
             let request = plan(params.algorithm, Mode::Public);
             let mut harness = Harness::new(None);
-            let mut framing = Framing::new();
-            stage(&mut framing, request, &harness.memory);
-            let mut scratch = CryptoScratch::new();
-            let mut stream = Stream {
-                crypto: &mut scratch,
-                framing: &mut framing,
-            };
+            let mut buffers = StreamBuffers::new(request, &harness.memory);
+            let mut stream = buffers.stream();
             let length = stream
                 .prepare::<Material, _>(request, &mut harness.platform())
                 .unwrap();
@@ -312,13 +326,8 @@ fn make_closes_public_generation_before_attestation_then_reopens_the_same_seed()
     for params in mldsa::PARAMETER_SETS {
         let request = plan(params.algorithm, Mode::Make);
         let mut harness = Harness::new(None);
-        let mut framing = Framing::new();
-        stage(&mut framing, request, &harness.memory);
-        let mut scratch = CryptoScratch::new();
-        let mut stream = Stream {
-            crypto: &mut scratch,
-            framing: &mut framing,
-        };
+        let mut buffers = StreamBuffers::new(request, &harness.memory);
+        let mut stream = buffers.stream();
         stream
             .prepare::<Material, _>(request, &mut harness.platform())
             .unwrap();
@@ -369,13 +378,8 @@ fn retained_make_rewinds_once_and_closes_on_attestation_failure() {
             let request = plan(params.algorithm, Mode::Make);
             let mut harness = Harness::new(fault);
             harness.crypto.retained = true;
-            let mut framing = Framing::new();
-            stage(&mut framing, request, &harness.memory);
-            let mut scratch = CryptoScratch::new();
-            let mut stream = Stream {
-                crypto: &mut scratch,
-                framing: &mut framing,
-            };
+            let mut buffers = StreamBuffers::new(request, &harness.memory);
+            let mut stream = buffers.stream();
             let result = stream.prepare::<Material, _>(request, &mut harness.platform());
             assert_eq!(harness.crypto.opens, 1);
             assert_eq!(harness.crypto.offset, 0);
@@ -414,13 +418,8 @@ fn every_hash_failure_aborts_both_primitives_before_erasing_the_session() {
         for op in [Hash::Sha384Init, Hash::Sha384Update, Hash::Sha384Final] {
             let request = plan(params.algorithm, Mode::Make);
             let mut harness = Harness::new(Some(Fault::Hash(op as u8)));
-            let mut framing = Framing::new();
-            stage(&mut framing, request, &harness.memory);
-            let mut scratch = CryptoScratch::new();
-            let mut stream = Stream {
-                crypto: &mut scratch,
-                framing: &mut framing,
-            };
+            let mut buffers = StreamBuffers::new(request, &harness.memory);
+            let mut stream = buffers.stream();
             assert_eq!(
                 stream.prepare::<Material, _>(request, &mut harness.platform()),
                 Err(Error::Invalid)
@@ -454,13 +453,8 @@ fn material_sign_cancel_reopen_and_primitive_length_failures_erase_all_backing()
         ] {
             let request = plan(params.algorithm, mode);
             let mut harness = Harness::new(Some(fault));
-            let mut framing = Framing::new();
-            stage(&mut framing, request, &harness.memory);
-            let mut scratch = CryptoScratch::new();
-            let mut stream = Stream {
-                crypto: &mut scratch,
-                framing: &mut framing,
-            };
+            let mut buffers = StreamBuffers::new(request, &harness.memory);
+            let mut stream = buffers.stream();
             assert_eq!(
                 stream.prepare::<Material, _>(request, &mut harness.platform()),
                 Err(expected)
@@ -481,13 +475,8 @@ fn certificate_failure_does_not_publish_a_partial_response_cursor() {
     for params in mldsa::PARAMETER_SETS {
         let request = plan(params.algorithm, Mode::Public);
         let mut harness = Harness::new(Some(Fault::Certificate));
-        let mut framing = Framing::new();
-        stage(&mut framing, request, &harness.memory);
-        let mut scratch = CryptoScratch::new();
-        let mut stream = Stream {
-            crypto: &mut scratch,
-            framing: &mut framing,
-        };
+        let mut buffers = StreamBuffers::new(request, &harness.memory);
+        let mut stream = buffers.stream();
         let length = stream
             .prepare::<Material, _>(request, &mut harness.platform())
             .unwrap();
@@ -513,13 +502,8 @@ fn attestation_insertion_at_capacity_fails_after_wiping_the_temporary_key() {
     let mut request = plan(mldsa::DSA65.algorithm, Mode::Make);
     request.output = FRAMING_BYTES;
     let mut harness = Harness::new(None);
-    let mut framing = Framing::new();
-    stage(&mut framing, request, &harness.memory);
-    let mut scratch = CryptoScratch::new();
-    let mut stream = Stream {
-        crypto: &mut scratch,
-        framing: &mut framing,
-    };
+    let mut buffers = StreamBuffers::new(request, &harness.memory);
+    let mut stream = buffers.stream();
     assert_eq!(
         stream.prepare::<Material, _>(request, &mut harness.platform()),
         Err(Error::Invalid)

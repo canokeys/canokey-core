@@ -38,11 +38,7 @@ pub(super) fn run(include_hid: bool) {
         if operation == "TICK" {
             advance(value.parse().unwrap());
         } else {
-            assert!(value.len() % 2 == 0 && value.len() <= 2 * PACKET_BYTES);
-            let bytes: Vec<u8> = (0..value.len())
-                .step_by(2)
-                .map(|i| u8::from_str_radix(&value[i..i + 2], 16).unwrap())
-                .collect();
+            let bytes = canokey_test_card::decode_hex(value, PACKET_BYTES);
             match operation {
                 "CCID" | "CLASS_CCID" => {
                     assert!(!bytes.is_empty());

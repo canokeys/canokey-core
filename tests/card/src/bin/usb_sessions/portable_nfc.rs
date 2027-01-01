@@ -140,11 +140,10 @@ pub(super) fn run() {
         });
         match operation {
             "NFC" | "IRQ" => {
-                assert!(value.len() % 2 == 0);
-                let mut frame: Vec<u8> = (0..value.len())
-                    .step_by(2)
-                    .map(|i| u8::from_str_radix(&value[i..i + 2], 16).unwrap())
-                    .collect();
+                let mut frame = canokey_test_card::decode_hex(
+                    value,
+                    wire::FRAME_LIMIT + wire::FM_IRQ_BYTES + 1,
+                );
                 registers(|r| {
                     if operation == "IRQ" {
                         // Three latched IRQ bytes and live RF_STATUS precede FIFO bytes.

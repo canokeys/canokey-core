@@ -6,6 +6,25 @@ pub mod storage;
 #[cfg(feature = "transport-hid")]
 pub mod transport;
 pub const CCID_OWNER: u8 = 1;
+pub const APDU_BYTES: usize = 512;
+
+pub fn decode_hex(text: &str, limit: usize) -> Vec<u8> {
+    assert!(text.len().is_multiple_of(2) && text.len() / 2 <= limit);
+    text.as_bytes()
+        .chunks_exact(2)
+        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+        .collect()
+}
+
+pub fn encode_hex(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    let mut text = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        write!(text, "{byte:02x}").unwrap();
+    }
+    text
+}
+
 pub struct Clock {
     ticks: u64,
     #[cfg(feature = "ctap")]

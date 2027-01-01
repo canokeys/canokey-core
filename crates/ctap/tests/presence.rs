@@ -100,3 +100,20 @@ fn debounce_is_a_minimum_and_timeout_takes_priority() {
         assert_eq!(request.sample(press + 31, false), expected);
     }
 }
+
+#[test]
+fn ordinary_prompt_restores_idle_after_timeout() {
+    // Start beyond the fixture's touch interval and cross the timer wrap.
+    let mut device = Prompt {
+        now: u32::MAX - 1_000,
+        step: 5_001,
+        cancel_on_release: false,
+        idle: false,
+        transitions: Vec::new(),
+    };
+    let mut request = Request::new();
+    assert_eq!(request.wait_result(&mut device), Err(Error::Timeout));
+    assert_eq!(device.step - 5_001, canokey_ctap::presence::TIMEOUT_MS);
+    assert!(device.idle);
+    assert!(request.take_attempt());
+}

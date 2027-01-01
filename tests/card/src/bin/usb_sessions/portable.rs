@@ -10,12 +10,8 @@ pub(super) fn run() {
         match operation {
             "TICK" => advance(value.parse().unwrap()),
             "CCID" => {
-                assert!(value.len() % 2 == 0 && !value.is_empty());
-                let packet: Vec<u8> = (0..value.len())
-                    .step_by(2)
-                    .map(|i| u8::from_str_radix(&value[i..i + 2], 16).unwrap())
-                    .collect();
-                assert!(packet.len() <= PACKET_BYTES);
+                assert!(!value.is_empty());
+                let packet = canokey_test_card::decode_hex(value, PACKET_BYTES);
                 assert_eq!(out(usb_wire::EP_CCID, &packet), 0);
             }
             _ => panic!("unknown portable wire operation"),

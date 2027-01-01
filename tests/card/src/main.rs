@@ -3,18 +3,11 @@
 #[cfg(feature = "ctap")]
 use canokey_platform_api::Device;
 use canokey_platform_api::{Record, Storage};
-use canokey_test_card::Card;
+use canokey_test_card::{APDU_BYTES, Card, decode_hex, encode_hex};
 use std::io::{self, BufRead, Write};
-const APDU_BYTES: usize = 512;
+
 fn record(text: &str) -> Record {
     Record::from_id(text.parse().unwrap()).unwrap()
-}
-fn decode(text: &str) -> Vec<u8> {
-    assert!(text.len().is_multiple_of(2) && text.len() / 2 <= APDU_BYTES);
-    text.as_bytes()
-        .chunks_exact(2)
-        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
-        .collect()
 }
 fn main() {
     // Native crypto is serialized in this single-threaded fixture.
@@ -34,11 +27,13 @@ fn main() {
                     .map_or((arguments, None), |(id, hex)| (id, Some(hex)));
                 let id = record(id);
                 if let Some(hex) = hex {
-                    card.records.replace(id, &decode(hex.trim())).unwrap();
+                    card.records
+                        .replace(id, &decode_hex(hex.trim(), APDU_BYTES))
+                        .unwrap();
                     b"9000".to_vec()
                 } else {
                     let n = card.records.load(id, &mut buffer).unwrap();
-                    format!("{}9000", encode(&buffer[..n])).into_bytes()
+                    format!("{}9000", encode_hex(&buffer[..n])).into_bytes()
                 }
             }
             "FAIL_READ" => {
@@ -93,24 +88,16 @@ fn main() {
                     .unwrap();
                 #[cfg(not(feature = "pass"))]
                 let n = 0;
-                encode(&buffer[..n]).into_bytes()
+                encode_hex(&buffer[..n]).into_bytes()
             }
             _ => {
-                let input = decode(line.trim());
+                let input = decode_hex(line.trim(), APDU_BYTES);
                 let n = card.exchange(&input, &mut buffer).unwrap();
-                encode(&buffer[..n]).into_bytes()
+                encode_hex(&buffer[..n]).into_bytes()
             }
         };
         output.write_all(&response).unwrap();
         writeln!(output).unwrap();
         output.flush().unwrap();
     }
-}
-fn encode(bytes: &[u8]) -> String {
-    use std::fmt::Write;
-    let mut text = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        write!(text, "{byte:02x}").unwrap();
-    }
-    text
 }

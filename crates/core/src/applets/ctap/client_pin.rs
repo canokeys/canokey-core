@@ -189,19 +189,23 @@ pub(super) mod admission_cases {
 mod schema_tests {
     use super::*;
 
+    fn assert_every_split(bytes: &[u8], expected: Option<u8>) {
+        for split in 0..=bytes.len() {
+            let mut parser = Parser::new();
+            parser.consume(&bytes[..split]);
+            parser.consume(&bytes[split..]);
+            assert_eq!(
+                parser.finish().err().map(|error| error as u8),
+                expected,
+                "split={split} bytes={bytes:?}"
+            );
+        }
+    }
+
     #[test]
     fn required_scope_matrix_matches_wire_status_at_every_fragment_boundary() {
         for (bytes, expected) in admission_cases::legacy_token_cases() {
-            for split in 0..=bytes.len() {
-                let mut parser = Parser::new();
-                parser.consume(&bytes[..split]);
-                parser.consume(&bytes[split..]);
-                assert_eq!(
-                    parser.finish().err().map(|error| error as u8),
-                    expected,
-                    "split={split} bytes={bytes:?}"
-                );
-            }
+            assert_every_split(&bytes, expected);
         }
     }
 
@@ -209,16 +213,7 @@ mod schema_tests {
     fn invalid_points_are_structural_fields_until_complete_request_admission() {
         for point in admission_cases::invalid_points() {
             for (bytes, expected) in admission_cases::legacy_token_cases_for_point(&point) {
-                for split in 0..=bytes.len() {
-                    let mut parser = Parser::new();
-                    parser.consume(&bytes[..split]);
-                    parser.consume(&bytes[split..]);
-                    assert_eq!(
-                        parser.finish().err().map(|error| error as u8),
-                        expected,
-                        "split={split} bytes={bytes:?}"
-                    );
-                }
+                assert_every_split(&bytes, expected);
             }
         }
     }

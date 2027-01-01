@@ -2,10 +2,10 @@
 //! Real applets with the native LittleFS fault-injection fixture.
 use canokey_ffi::{CallbackProvider, entry::engine};
 use canokey_platform_api::Record;
+use canokey_test_card::{APDU_BYTES, decode_hex, encode_hex};
 use std::ffi::{CString, c_char};
 use std::io::{self, BufRead, Write};
 
-const APDU_BYTES: usize = 512;
 // Match the native flash model's CCID transport ownership.
 const OWNER_CCID: u8 = 1;
 type Exchange = unsafe extern "C" fn(u8, *const u8, usize, *mut u8, usize) -> i32;
@@ -46,21 +46,6 @@ unsafe extern "C" fn exchange(
 fn record(text: &str) -> u8 {
     Record::from_id(text.parse().unwrap()).unwrap().id()
 }
-fn decode(text: &str) -> Vec<u8> {
-    assert!(text.len().is_multiple_of(2) && text.len() / 2 <= APDU_BYTES);
-    text.as_bytes()
-        .chunks_exact(2)
-        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
-        .collect()
-}
-fn encode(bytes: &[u8]) -> String {
-    use std::fmt::Write;
-    let mut text = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        write!(text, "{byte:02x}").unwrap();
-    }
-    text
-}
 fn main() {
     unsafe { ck_test_flash_init(reset, exchange) };
     assert_eq!(unsafe { engine::install::<CallbackProvider>() }, 0);
@@ -93,7 +78,7 @@ fn main() {
                     .map_or((arguments, None), |(id, hex)| (id, Some(hex)));
                 let id = record(id);
                 if let Some(hex) = hex {
-                    let bytes = decode(hex.trim());
+                    let bytes = decode_hex(hex.trim(), APDU_BYTES);
                     assert_eq!(
                         unsafe { ck_platform_write(id, bytes.as_ptr(), bytes.len()) },
                         bytes.len() as i32
@@ -102,7 +87,7 @@ fn main() {
                 } else {
                     let n = unsafe { ck_platform_read(id, buffer.as_mut_ptr(), buffer.len()) };
                     assert!(n >= 0);
-                    format!("{}9000", encode(&buffer[..n as usize]))
+                    format!("{}9000", encode_hex(&buffer[..n as usize]))
                 }
             }
             "FAIL_READ" | "FAIL_WRITE" | "REMOVE" => {
@@ -150,10 +135,10 @@ fn main() {
                     )
                 };
                 assert!(n >= 0);
-                encode(&buffer[..n as usize])
+                encode_hex(&buffer[..n as usize])
             }
             _ => {
-                let input = decode(line.trim());
+                let input = decode_hex(line.trim(), APDU_BYTES);
                 buffer[..input.len()].copy_from_slice(&input);
                 let n = unsafe {
                     ck_test_flash_exchange(
@@ -165,7 +150,7 @@ fn main() {
                     )
                 };
                 assert!(n >= 0);
-                encode(&buffer[..n as usize])
+                encode_hex(&buffer[..n as usize])
             }
         };
         writeln!(output, "{response}").unwrap();
