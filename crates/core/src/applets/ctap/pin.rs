@@ -518,6 +518,9 @@ impl Session {
                 token::Error::Mac(status) => status,
             })?;
         if !matches!(scope, AuthorizationScope::DeferredRp) {
+            if matches!(scope, AuthorizationScope::SuppliedRp) && rp.is_some() {
+                self.pin.bind_token_rp(rp.copied());
+            }
             self.pin.mark_token_used(p.device.now());
         }
         Ok(verified)

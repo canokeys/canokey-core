@@ -310,8 +310,10 @@ the initial and rolling use limits at 19.8 seconds for NFC and 30 seconds for US
 Each command checks `Token::remaining_ms` using wrapping tick differences.
 The token expires at the idle deadline or 600 seconds from issuance, whichever
 comes first. Authorization requires a nonzero permission mask with every
-requested bit, checks RP scope and verifies the MAC once. Only successful
-token use refreshes the idle timer. Primitive MAC errors retain their native status.
+requested bit, checks RP scope and verifies the MAC once. A successful MC/GA
+use binds an unbound legacy token to the request's RP; later RP mismatches fail
+with PIN_AUTH_INVALID. Only successful token use refreshes the idle timer.
+Primitive MAC errors retain their native status.
 
 At command admission, Core discards any RP or credential enumeration,
 assertion sequence or largeBlob upload authenticated by an expired token
