@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Bounded boot/loop runner; substitutions never unwind through a C boundary.
 use super::*;
+
 use Scenario::*;
+#[cfg(feature = "nfc")]
+type TestBoot = Boot<crate::callback_provider::CallbackProvider>;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[allow(dead_code)] // Each transport profile exercises a subset of boot paths.
 enum Scenario {
@@ -445,7 +448,7 @@ fn device_boot_modes_failures_settings_and_loop() {
             ..Board::default()
         };
         // SAFETY: The transport fixture serializes this call and owns the fake controller state.
-        let result = unsafe { run_with::<crate::callback_provider::CallbackProvider>(false) };
+        let result = unsafe { TestBoot::prepare() }.run(false);
         let b = board();
         match scenario {
             Normal | NfcDisabled | NoIndicators | ShortPulse | DisableNfc => {
@@ -546,10 +549,7 @@ fn nfc_only_starts_on_loader_provisioned_chip_even_with_stale_disabled_setting()
             ..Board::default()
         };
         // SAFETY: The fixture exclusively owns the runtime and hardware.
-        assert_eq!(
-            unsafe { run_with::<crate::callback_provider::CallbackProvider>(false) },
-            Stop::Iteration
-        );
+        assert_eq!(unsafe { TestBoot::prepare() }.run(false), Stop::Iteration);
         let b = board();
         assert_eq!(b.clock, CLOCK_CONTACTLESS);
         assert!(b.active);
@@ -572,7 +572,7 @@ fn nfc_only_stops_on_storage_or_configuration_failure() {
         };
         // SAFETY: The fixture exclusively owns the runtime and hardware.
         assert_eq!(
-            unsafe { run_with::<crate::callback_provider::CallbackProvider>(false) },
+            unsafe { TestBoot::prepare() }.run(false),
             Stop::Blink(10, 1000)
         );
         let b = board();
@@ -617,7 +617,8 @@ fn mode_pin_requires_full_high_window_and_handles_wrap() {
             ..Board::default()
         };
         // SAFETY: The transport fixture serializes this call and owns the fake controller state.
-        assert_eq!(unsafe { detect_nfc(false) }, low_at.is_none());
+        let boot = unsafe { TestBoot::prepare() };
+        assert_eq!(boot.detect_nfc(false), low_at.is_none());
     }
     *board() = Board {
         scenario: NfcDisabled,
@@ -625,7 +626,8 @@ fn mode_pin_requires_full_high_window_and_handles_wrap() {
         ..Board::default()
     };
     // SAFETY: The transport fixture serializes this call and owns the fake controller state.
-    assert!(unsafe { detect_nfc(false) });
+    let boot = unsafe { TestBoot::prepare() };
+    assert!(boot.detect_nfc(false));
     assert!(board().pin_reads >= 10);
 }
 
@@ -650,7 +652,7 @@ fn device_samples_mode_once_and_keeps_it_until_reset() {
             ..Board::default()
         };
         // SAFETY: The transport fixture serializes this call and owns the fake controller state.
-        let result = unsafe { run_with::<crate::callback_provider::CallbackProvider>(true) };
+        let result = unsafe { TestBoot::prepare() }.run(true);
         assert_eq!(result, Stop::Iteration);
         let b = board();
         let nfc = scenario == Nfc;
