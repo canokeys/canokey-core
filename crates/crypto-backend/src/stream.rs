@@ -17,8 +17,14 @@ const CLASSIC_SEED_BYTES: usize = 32;
 const CLASSIC_SIGNATURE_BYTES: usize = 64;
 const SM2_ID_MAX_BYTES: usize = 32;
 
-#[repr(C)]
-struct State {
+// C receives a thin pointer to the fixed-size prefix, never the cursor.
+type NativeData = [u8; STREAM_DATA_BYTES];
+
+// Borrow the native union and its Rust cursor together. No second
+// workspace is allocated, and the cursor cannot outlive its backing bytes.
+#[repr(C, align(8))]
+struct Stream {
+    data: NativeData,
     kind: u8,
     alg: u8,
     remaining: u16,
@@ -28,52 +34,59 @@ struct State {
 
 const _: () = {
     assert!(core::mem::align_of::<CryptoScratch>() == STREAM_DATA_ALIGN);
-    assert!(STREAM_DATA_BYTES % core::mem::align_of::<State>() == 0);
-    assert!(STREAM_DATA_BYTES + core::mem::size_of::<State>() <= CRYPTO_SCRATCH_BYTES);
+    assert!(core::mem::align_of::<Stream>() == STREAM_DATA_ALIGN);
+    assert!(core::mem::offset_of!(Stream, kind) == STREAM_DATA_BYTES);
+    assert!(core::mem::size_of::<Stream>() <= CRYPTO_SCRATCH_BYTES);
 };
 
 unsafe extern "C" {
-    fn ck_stream_abort(data: *mut u8, alg: u8, kind: u8);
-    fn ck_stream_output(data: *const u8, alg: u8, kind: u8) -> *const u8;
-    fn ck_stream_refill(data: *mut u8, alg: u8, kind: u8, remaining: usize) -> i32;
-    fn ck_stream_public_init(alg: u8, data: *mut u8, seed: *const u8) -> i32;
-    fn ck_stream_sign_init(alg: u8, data: *mut u8, seed: *const u8, defer_context: bool) -> i32;
-    fn ck_stream_sm2_identity(data: *mut u8, input: *const u8, n: usize) -> i32;
-    fn ck_stream_sign_update(data: *mut u8, alg: u8, input: *const u8, n: usize) -> i32;
+    fn ck_stream_abort(data: *mut NativeData, alg: u8, kind: u8);
+    fn ck_stream_output(data: *const NativeData, alg: u8, kind: u8) -> *const u8;
+    fn ck_stream_refill(data: *mut NativeData, alg: u8, kind: u8, remaining: usize) -> i32;
+    fn ck_stream_public_init(alg: u8, data: *mut NativeData, seed: *const u8) -> i32;
+    fn ck_stream_sign_init(
+        alg: u8,
+        data: *mut NativeData,
+        seed: *const u8,
+        defer_context: bool,
+    ) -> i32;
+    fn ck_stream_sm2_identity(data: *mut NativeData, input: *const u8, n: usize) -> i32;
+    fn ck_stream_sign_update(data: *mut NativeData, alg: u8, input: *const u8, n: usize) -> i32;
     #[cfg(feature = "piv")]
-    fn ck_stream_mldsa_mu_update(data: *mut u8, offset: usize, input: *const u8, n: usize);
-    fn ck_stream_sign_final(data: *mut u8, alg: u8, total: usize, external_mu: bool) -> i32;
+    fn ck_stream_mldsa_mu_update(data: *mut NativeData, offset: usize, input: *const u8, n: usize);
+    fn ck_stream_sign_final(data: *mut NativeData, alg: u8, total: usize, external_mu: bool)
+    -> i32;
     #[cfg(feature = "piv")]
-    fn ck_stream_decapsulate_init(data: *mut u8, seed: *const u8);
+    fn ck_stream_decapsulate_init(data: *mut NativeData, seed: *const u8);
     #[cfg(feature = "piv")]
-    fn ck_stream_decapsulate_update(data: *mut u8, offset: usize, input: *const u8, n: usize);
+    fn ck_stream_decapsulate_update(
+        data: *mut NativeData,
+        offset: usize,
+        input: *const u8,
+        n: usize,
+    );
     #[cfg(feature = "piv")]
-    fn ck_stream_decapsulate_final(data: *mut u8, alg: u8, out: *mut u8) -> i32;
+    fn ck_stream_decapsulate_final(data: *mut NativeData, alg: u8, out: *mut u8) -> i32;
 }
 
-fn parts(scratch: &mut CryptoScratch) -> (*mut u8, &mut State) {
-    let data = scratch.as_mut_ptr();
-    // SAFETY: the assertions above bound and align State, and all fields accept
-    // every bit pattern. The native union is confined to the disjoint prefix.
-    (data, unsafe {
-        &mut *data.add(STREAM_DATA_BYTES).cast::<State>()
-    })
-}
-
-impl State {
-    fn begin(&mut self, kind: u8, alg: u8, total: usize) {
-        *self = Self {
-            kind,
-            alg,
-            remaining: total as u16,
-            position: 0,
-            length: 0,
-        };
+impl Stream {
+    fn borrow(scratch: &mut CryptoScratch) -> &mut Self {
+        // SAFETY: The assertions above check the size, alignment and native
+        // prefix boundary. All fields accept any initialized bit pattern.
+        unsafe { &mut *scratch.as_mut_ptr().cast::<Self>() }
     }
 
-    fn abort(&mut self, data: *mut u8) {
-        // SAFETY: The state identifies the active member of the paired scratch buffer.
-        unsafe { ck_stream_abort(data, self.alg, self.kind) };
+    fn begin(&mut self, kind: u8, alg: u8, total: usize) {
+        self.kind = kind;
+        self.alg = alg;
+        self.remaining = total as u16;
+        self.position = 0;
+        self.length = 0;
+    }
+
+    fn abort(&mut self) {
+        // SAFETY: The cursor identifies the active member of this native union.
+        unsafe { ck_stream_abort(&mut self.data, self.alg, self.kind) };
         self.begin(0, 0, 0);
     }
 
@@ -93,38 +106,39 @@ impl State {
         Ok(())
     }
 
-    fn read(&mut self, data: *mut u8, out: &mut [u8]) -> Result<usize, CryptoError> {
-        if (self.kind != PUBLIC && self.kind != SIGNATURE)
-            || out.len() > usize::from(self.remaining)
-        {
+    fn read(&mut self, out: &mut [u8]) -> Result<usize, CryptoError> {
+        if !matches!(self.kind, PUBLIC | SIGNATURE) || out.len() > usize::from(self.remaining) {
             return Err(CryptoError::Failure);
         }
 
-        // SAFETY: Only output-producing stream states reach this point.
-        let source = unsafe { ck_stream_output(data, self.alg, self.kind) };
-        let mut written = 0;
-        while written < out.len() {
+        let total = out.len();
+        let mut rest = out;
+        while !rest.is_empty() {
             if self.position == self.length {
                 // SAFETY: The previous chunk is exhausted and the stream still owns data.
-                let length =
-                    unsafe { ck_stream_refill(data, self.alg, self.kind, self.remaining.into()) };
+                let length = unsafe {
+                    ck_stream_refill(&mut self.data, self.alg, self.kind, self.remaining.into())
+                };
                 self.accept_chunk(length)?;
             }
-            let count = usize::from(self.length - self.position).min(out.len() - written);
-            // SAFETY: accept_chunk bounds the available source and count also
-            // fits the disjoint output slice. No refill occurs during the copy.
-            unsafe {
-                core::ptr::copy_nonoverlapping(
-                    source.add(self.position.into()),
-                    out.as_mut_ptr().add(written),
-                    count,
-                );
-            }
+            // SAFETY: The provider exposes the initialized bytes counted by
+            // accept_chunk. The slice expires before any further refill.
+            let chunk = unsafe {
+                let source = ck_stream_output(&self.data, self.alg, self.kind);
+                if source.is_null() {
+                    return Err(CryptoError::Failure);
+                }
+                core::slice::from_raw_parts(source, self.length.into())
+            };
+            let chunk = &chunk[usize::from(self.position)..];
+            let count = chunk.len().min(rest.len());
+            let (dst, tail) = rest.split_at_mut(count);
+            dst.copy_from_slice(&chunk[..count]);
+            rest = tail;
             self.position += count as u16;
             self.remaining -= count as u16;
-            written += count;
         }
-        Ok(written)
+        Ok(total)
     }
 }
 
@@ -136,10 +150,10 @@ pub(super) fn operate(
     out: &mut [u8],
 ) -> Result<usize, CryptoError> {
     use StreamOperation::*;
-    let (data, state) = parts(scratch);
+    let state = Stream::borrow(scratch);
     match op {
-        Abort => state.abort(data),
-        Read => return state.read(data, out),
+        Abort => state.abort(),
+        Read => return state.read(out),
         PublicInit => {
             let total = if let Some(params) =
                 mldsa::parameters(alg).filter(|_| input.len() == mldsa::SEED_BYTES)
@@ -156,14 +170,14 @@ pub(super) fn operate(
                 #[cfg(not(feature = "piv"))]
                 return Err(CryptoError::Failure);
             };
-            state.abort(data);
+            state.abort();
             // The provider may buffer only the first chunk; `read` refills
             // the rest. ML-DSA-87 public keys exceed the workspace.
             state.begin(PUBLIC, alg, total);
             // SAFETY: The selected variant fixes the seed size and scratch layout.
-            let length = unsafe { ck_stream_public_init(alg, data, input.as_ptr()) };
+            let length = unsafe { ck_stream_public_init(alg, &mut state.data, input.as_ptr()) };
             if state.accept_chunk(length).is_err() {
-                state.abort(data);
+                state.abort();
                 return Err(CryptoError::Failure);
             }
             return Ok(total);
@@ -191,7 +205,7 @@ pub(super) fn operate(
             if defer_context && (!cfg!(feature = "piv") || mldsa::parameters(alg).is_none()) {
                 return Err(CryptoError::Failure);
             }
-            state.abort(data);
+            state.abort();
             state.begin(
                 if defer_context {
                     MLDSA_PENDING
@@ -202,8 +216,10 @@ pub(super) fn operate(
                 total,
             );
             // SAFETY: The validated algorithm fixes the seed length for this provider.
-            if unsafe { ck_stream_sign_init(alg, data, input.as_ptr(), defer_context) } != 0 {
-                state.abort(data);
+            if unsafe { ck_stream_sign_init(alg, &mut state.data, input.as_ptr(), defer_context) }
+                != 0
+            {
+                state.abort();
                 return Err(CryptoError::Failure);
             }
         }
@@ -213,7 +229,9 @@ pub(super) fn operate(
                 && input.len() <= SM2_ID_MAX_BYTES =>
         {
             // SAFETY: The active SM2 stream accepts this bounded identity.
-            super::rc_unit(unsafe { ck_stream_sm2_identity(data, input.as_ptr(), input.len()) })?;
+            super::rc_unit(unsafe {
+                ck_stream_sm2_identity(&mut state.data, input.as_ptr(), input.len())
+            })?;
         }
         SignUpdate
             if state.kind == SIGNING || (state.kind == MLDSA_PENDING && input.len() == 1) =>
@@ -221,7 +239,7 @@ pub(super) fn operate(
             state.kind = SIGNING;
             // SAFETY: The active stream consumes the borrowed input synchronously.
             super::rc_unit(unsafe {
-                ck_stream_sign_update(data, state.alg, input.as_ptr(), input.len())
+                ck_stream_sign_update(&mut state.data, state.alg, input.as_ptr(), input.len())
             })?;
         }
         #[cfg(feature = "piv")]
@@ -231,7 +249,9 @@ pub(super) fn operate(
                 return Err(CryptoError::Failure);
             }
             // SAFETY: The checked range fits in the pending message representative.
-            unsafe { ck_stream_mldsa_mu_update(data, offset, input.as_ptr(), input.len()) };
+            unsafe {
+                ck_stream_mldsa_mu_update(&mut state.data, offset, input.as_ptr(), input.len())
+            };
             state.kind = MLDSA_MU;
             state.position += input.len() as u16;
         }
@@ -244,9 +264,9 @@ pub(super) fn operate(
             state.position = 0;
             let total = usize::from(state.remaining);
             // SAFETY: The active stream has a complete message or a full external mu.
-            let n = unsafe { ck_stream_sign_final(data, state.alg, total, external_mu) };
+            let n = unsafe { ck_stream_sign_final(&mut state.data, state.alg, total, external_mu) };
             if state.accept_chunk(n).is_err() {
-                state.abort(data);
+                state.abort();
                 return Err(CryptoError::Failure);
             }
             return Ok(total);
@@ -256,9 +276,9 @@ pub(super) fn operate(
             let total = mlkem::parameters(alg)
                 .ok_or(CryptoError::Failure)?
                 .ciphertext_bytes;
-            state.abort(data);
+            state.abort();
             // SAFETY: The guard requires a full seed in the borrowed input.
-            unsafe { ck_stream_decapsulate_init(data, input.as_ptr()) };
+            unsafe { ck_stream_decapsulate_init(&mut state.data, input.as_ptr()) };
             state.begin(DECAPSULATING, alg, total);
         }
         #[cfg(feature = "piv")]
@@ -268,7 +288,7 @@ pub(super) fn operate(
             // SAFETY: The received prefix and this chunk fit the ciphertext.
             unsafe {
                 ck_stream_decapsulate_update(
-                    data,
+                    &mut state.data,
                     state.position.into(),
                     input.as_ptr(),
                     input.len(),
@@ -285,7 +305,7 @@ pub(super) fn operate(
         {
             // SAFETY: The ciphertext is complete and the output holds a shared key.
             super::rc_unit(unsafe {
-                ck_stream_decapsulate_final(data, state.alg, out.as_mut_ptr())
+                ck_stream_decapsulate_final(&mut state.data, state.alg, out.as_mut_ptr())
             })?;
             return Ok(mlkem::SHARED_KEY_BYTES);
         }
@@ -296,7 +316,7 @@ pub(super) fn operate(
 
 #[cfg(feature = "ctap")]
 pub(super) fn rewind_public(scratch: &mut CryptoScratch) -> bool {
-    let (_, state) = parts(scratch);
+    let state = Stream::borrow(scratch);
     // Only a public key buffered in one chunk can be replayed. ML-DSA-87 keys
     // exceed the workspace and stream in two chunks.
     if state.kind != PUBLIC
@@ -315,9 +335,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn cursor_updates_preserve_native_data_and_scratch_reuse_resets_the_cursor() {
+        let mut scratch = CryptoScratch::new();
+        scratch.bytes_mut().fill(0x5a);
+        let state = Stream::borrow(&mut scratch);
+        state.begin(PUBLIC, alg::MLDSA44, 2);
+        state.accept_chunk(2).unwrap();
+        state.position = 1;
+        state.remaining = 1;
+
+        assert!(scratch.bytes_mut().iter().all(|&byte| byte == 0x5a));
+        let state = Stream::borrow(&mut scratch);
+        assert_eq!((state.kind, state.alg), (0, 0));
+        assert_eq!((state.position, state.length, state.remaining), (0, 0, 0));
+    }
+
+    #[test]
     fn native_chunks_require_progress_within_the_active_window() {
         let mut scratch = CryptoScratch::default();
-        let (_, state) = parts(&mut scratch);
+        let state = Stream::borrow(&mut scratch);
         state.begin(SIGNATURE, alg::MLDSA87, mldsa::DSA87.signature_bytes);
         for n in [-1, 0, mldsa::STAGE_BYTES as i32 + 1, 65537] {
             assert!(state.accept_chunk(n).is_err());

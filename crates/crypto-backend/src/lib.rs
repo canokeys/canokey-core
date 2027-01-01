@@ -121,27 +121,20 @@ impl Crypto for CryptoBackend {
         input: &[u8],
         out: &mut [u8],
     ) -> Result<(), CryptoError> {
+        use canokey_platform_api::DigestOperation::*;
         use digest::*;
         let state = state.bytes.as_mut_ptr().cast();
         // SAFETY: HashState provides the checked size and alignment. Rust
         // borrows keep the state, message and output disjoint for this call.
         rc_unit(unsafe {
             match op {
-                canokey_platform_api::DigestOperation::Init => ck_digest_init(state),
-                canokey_platform_api::DigestOperation::Update => {
-                    ck_digest_update(state, input.as_ptr(), input.len())
-                }
-                canokey_platform_api::DigestOperation::Final => {
-                    ck_digest_final(state, out.as_mut_ptr(), out.len())
-                }
-                canokey_platform_api::DigestOperation::Abort => ck_digest_abort(state),
-                canokey_platform_api::DigestOperation::Sha384Init => ck_sha384_init(state),
-                canokey_platform_api::DigestOperation::Sha384Update => {
-                    ck_sha384_update(state, input.as_ptr(), input.len())
-                }
-                canokey_platform_api::DigestOperation::Sha384Final => {
-                    ck_sha384_final(state, out.as_mut_ptr(), out.len())
-                }
+                Init => ck_digest_init(state),
+                Update => ck_digest_update(state, input.as_ptr(), input.len()),
+                Final => ck_digest_final(state, out.as_mut_ptr(), out.len()),
+                Abort => ck_digest_abort(state),
+                Sha384Init => ck_sha384_init(state),
+                Sha384Update => ck_sha384_update(state, input.as_ptr(), input.len()),
+                Sha384Final => ck_sha384_final(state, out.as_mut_ptr(), out.len()),
             }
         })
     }

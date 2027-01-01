@@ -43,6 +43,8 @@ enum ck_stream_kind {
   CK_STREAM_KIND_DECAPSULATING = 0x04,
 };
 void ck_stream_abort(void *scratch, uint8_t alg, uint8_t kind);
+/* Expose the entire initialized output window until the next refill or
+ * abort. Its address may change on refill. Return NULL on failure. */
 const uint8_t *ck_stream_output(const void *scratch, uint8_t alg, uint8_t kind);
 /* Return -1 on failure, otherwise a positive initialized length bounded by
  * remaining and the selected output window. Zero never signals completion. */
