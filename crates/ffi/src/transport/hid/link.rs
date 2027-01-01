@@ -261,14 +261,12 @@ impl<P: Provider> Turn<P> {
     }
 
     #[cfg(feature = "usb-webusb")]
-    fn admitted(&mut self) -> bool {
+    fn should_poll(&mut self, epoch: u32) -> bool {
+        // Always service continuations and completions. Scratch::begin checks
+        // ownership again for any new command that needs the workspace.
         if self.link().active || !crate::transport::webusb::block_competitor() {
             return true;
         }
-        if !self.ready() || !self.idle() {
-            return true;
-        }
-        let epoch = self.epoch();
         let Some((cid, command, length)) = super::io::peek_header(epoch) else {
             return true;
         };
@@ -280,7 +278,7 @@ impl<P: Provider> Turn<P> {
         }
         let requested = !matches!(cid, 0 | wire::BROADCAST)
             && matches!(command, wire::PING | wire::CBOR | wire::WINK);
-        requested && crate::transport::webusb::can_borrow()
+        requested && crate::transport::webusb::allows_hid()
     }
 }
 
@@ -318,10 +316,8 @@ fn poll_link<P: Provider>(turn: &mut Turn<P>) -> u8 {
         return 0;
     }
     reset(turn);
-    #[cfg(feature = "usb-webusb")]
-    if !turn.admitted() {
-        return 0;
-    }
+    // Keep header inspection and mailbox consumption in the same reset epoch.
+    let generation = turn.epoch();
     if !turn.ready() {
         return 0;
     }
@@ -334,13 +330,16 @@ fn poll_link<P: Provider>(turn: &mut Turn<P>) -> u8 {
         }
         return 0;
     }
+    #[cfg(feature = "usb-webusb")]
+    if !turn.should_poll(generation) {
+        return 0;
+    }
     turn.link().transmitting = false;
     // SAFETY: IN has released OUTGOING. Nested progress uses only CONTROL.
     let output = unsafe { &mut *core::ptr::addr_of_mut!(OUTGOING) };
     if turn.link().output_dirty {
         turn.link().discard_output(output);
     }
-    let generation = turn.epoch();
     let mut report = [0; wire::REPORT_SIZE];
     let mut received = 0;
     let has_input = turn.take_input(&mut report, &mut received, generation);

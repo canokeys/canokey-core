@@ -338,11 +338,10 @@ input. An interrupt during an empty poll leaves the report for the next poll.
 Short requests use a 192-byte inline buffer. Larger ones use a single PKE
 lease up to the 1296-byte request limit.
 
-Before borrowing the workspace, HID checks that CCID is idle. Active APDU
-input chains and unread continuations retain their owner until completion,
-replacement or reset. Native HID can borrow an idle card context while
-preserving its selection and PIN grant. Rejected admission, INIT/CANCEL
-traffic and passive polling leave other interfaces' grants intact.
+HID follows the [USB ownership rules](../platform/device.md#usb-ownership-and-resets)
+for each new workspace request. Active APDU chains, unread continuations
+and pending CCID or WebUSB replies retain their owner. Rejected requests,
+INIT/CANCEL and passive polling preserve card selection and PIN grants.
 
 CCID slot discovery and power requests remain responsive as permitted by
 execution/ownership state; slot power revokes APDU context. Active HID execution

@@ -412,40 +412,60 @@ fn hid_send(cid: u32, command: u8, body: &[u8]) {
         hid_poll();
     }
 }
-fn hid_read(cid: u32, command: u8) -> Vec<u8> {
+// Stop at the final IN completion so the caller can queue the next report
+// before the foreground retires this response.
+fn hid_receive(cid: u32, command: u8) -> Vec<u8> {
     let mut bytes = Vec::new();
     let mut total = 0;
     let mut sequence = 0;
-    for _ in 0..30 {
+    loop {
         hid_poll();
-        if !pending(usb_wire::EP_HID) {
-            assert_eq!(unsafe { hid::active() }, 0);
-            break;
-        }
+        assert!(pending(usb_wire::EP_HID));
         let report = packet(usb_wire::EP_HID);
         assert_eq!(report.len(), PACKET_BYTES);
         assert_eq!(u32::from_be_bytes(report[..4].try_into().unwrap()), cid);
         let offset = if bytes.is_empty() {
             assert_eq!(report[4], command);
             total = usize::from(u16::from_be_bytes(report[5..7].try_into().unwrap()));
-            7
+            hid_wire::INITIAL_HEADER_BYTES
         } else {
             assert_eq!(report[4], sequence);
             sequence += 1;
-            5
+            hid_wire::CONTINUATION_HEADER_BYTES
         };
         assert!(total > 0 && total <= 1100);
         let n = (total - bytes.len()).min(PACKET_BYTES - offset);
         bytes.extend_from_slice(&report[offset..offset + n]);
         complete(usb_wire::EP_HID_IN);
+        if bytes.len() == total {
+            return bytes;
+        }
     }
-    assert_eq!(bytes.len(), total);
+}
+fn hid_read(cid: u32, command: u8) -> Vec<u8> {
+    let bytes = hid_receive(cid, command);
+    hid_poll();
+    assert!(!pending(usb_wire::EP_HID));
     assert_eq!(unsafe { hid::active() }, 0);
     bytes
 }
 fn echo(cid: u32) {
     hid_send(cid, hid_wire::PING, NONCE);
     assert_eq!(hid_read(cid, hid_wire::PING), NONCE);
+}
+fn getinfo_after_ping(cid: u32) {
+    hid_send(cid, hid_wire::PING, NONCE);
+    assert_eq!(hid_receive(cid, hid_wire::PING), NONCE);
+    // The next poll retires PING and starts GetInfo in the same turn.
+    hid_send(cid, hid_wire::CBOR, &[0x04]);
+}
+#[track_caller]
+fn expect_busy_after_ping(cid: u32) {
+    getinfo_after_ping(cid);
+    assert_eq!(
+        hid_read(cid, hid_wire::ERROR),
+        [hid_wire::Error::Busy as u8]
+    );
 }
 fn progress() -> bool {
     advance(1);
@@ -562,7 +582,7 @@ fn main() {
     preemption(cid);
     interface_resets(cid);
     reply_deadlines();
-    applet_streams();
+    applet_streams(cid);
     power_and_irq(cid);
     staging_and_presence(cid);
     envelopes::run();
@@ -690,13 +710,11 @@ fn ownership_and_pending() -> u32 {
     assert!(!matches!(cid, 0 | hid_wire::BROADCAST));
     ccid_apdu(PARTIAL_CONFIG, 0x6101);
     advance(IDLE_GAP_MS - 1);
-    hid_send(cid, hid_wire::PING, NONCE);
-    assert_eq!(hid_read(cid, hid_wire::PING), NONCE);
+    echo(cid);
     ccid_apdu(GET_RESPONSE, 0x9000);
     ccid_apdu(QUERY, 0x9000);
     advance(IDLE_GAP_MS);
-    echo(cid);
-    hid_send(cid, hid_wire::CBOR, &[4]);
+    getinfo_after_ping(cid);
     assert!(pending(usb_wire::EP_HID));
     let saved = packet(usb_wire::EP_HID);
     web_send(SELECT_ADMIN);
@@ -786,8 +804,11 @@ fn preemption(cid: u32) {
     loops();
     ccid_apdu(SELECT_ADMIN, 0x9000);
     ccid_apdu(VERIFY, 0x9000);
+    // No APDU chain remains, but CCID IN still owns the reply until completion.
     let before = now();
-    echo(cid);
+    ccid_send(ccid_wire::TRANSFER, QUERY);
+    expect_busy_after_ping(cid);
+    sw(&ccid_read()[ccid_wire::HEADER..], 0x9000);
     assert_eq!(now(), before);
     advance(IDLE_GAP_MS);
     ccid_apdu(SELECT_ADMIN, 0x9000);
@@ -806,6 +827,11 @@ fn preemption(cid: u32) {
     ccid_apdu(QUERY, 0x9000);
     web_apdu(SELECT_ADMIN, 0x9000);
     web_apdu(VERIFY, 0x9000);
+    // The APDU is complete in Core, but WebUSB still owns the pending reply.
+    web_send(QUERY);
+    expect_busy_after_ping(cid);
+    setup(0xc1, 1, 0, 1, 256);
+    sw(&read_control(), 0x9000);
     // Native execution borrows the WebUSB card context. Its pending HID IN
     // still excludes a new WebUSB command, even though that context survives.
     hid_send(cid, hid_wire::CBOR, &[4]);
@@ -994,9 +1020,10 @@ fn reply_deadlines() {
     ccid_apdu(QUERY, 0x63c3);
 }
 
-fn applet_streams() {
+fn applet_streams(cid: u32) {
     ccid_apdu(SELECT_FIDO, 0x9000);
     ccid_apdu(INFO_SHORT, 0x61ff);
+    expect_busy_after_ping(cid);
     let before = now();
     web_send(GET_RESPONSE);
     assert!(hw(|h| h.halted[1]));
@@ -1083,6 +1110,9 @@ fn applet_streams() {
         ccid_apdu(AUTH_PREFIX, SUCCESS);
         ccid_apdu(INVALID_VERSION, WRONG_P1P2);
         ccid_apdu(AUTH_WITNESS, SUCCESS);
+        ccid_apdu(AUTH_PREFIX, SUCCESS);
+        expect_busy_after_ping(cid);
+        ccid_apdu(AUTH_SUFFIX, SUCCESS);
         ccid_apdu(SELECT, 0x9000);
         ccid_apdu(VERIFY_PIN, 0x9000);
         ccid_apdu(SELECT, 0x9000);
@@ -1162,14 +1192,12 @@ fn power_and_irq(cid: u32) {
     ccid_send(ccid_wire::TRANSFER, INFO_SHORT);
     assert!(pending(usb_wire::EP_CCID));
     let saved = packet(usb_wire::EP_CCID);
-    hid_send(cid, hid_wire::PING, NONCE);
-    assert_eq!(hid_read(cid, hid_wire::PING), NONCE);
+    echo(cid);
     assert!(pending(usb_wire::EP_CCID));
     assert_eq!(packet(usb_wire::EP_CCID), saved);
     sw(&ccid_read()[ccid_wire::HEADER..], 0x61ff);
     let before = now();
-    hid_send(cid, hid_wire::PING, NONCE);
-    assert_eq!(hid_read(cid, hid_wire::PING), NONCE);
+    echo(cid);
     assert_eq!(now(), before);
     advance(IDLE_GAP_MS);
     ccid_drain();

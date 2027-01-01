@@ -158,13 +158,12 @@ fn hid_busy() -> bool {
         false
     }
 }
+/// Check CCID and Core independently of the requesting transport. A previous
+/// HID response can still be marked active when the next command starts.
 ///
 /// # Safety
-/// Call on the serialized main loop without holding a mutable borrow of the CCID engine.
+/// Call on the serialized main loop outside any CCID or Core borrow.
 pub unsafe extern "C" fn ck_ccid_idle() -> u8 {
-    if hid_busy() {
-        return 1;
-    }
     if SERVICED.load(Relaxed) != ck_ccid_io_generation() || ck_ccid_io_pending() != 0 {
         return 0;
     }

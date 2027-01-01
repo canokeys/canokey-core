@@ -2,7 +2,7 @@
 use super::*;
 use crate::callback_provider::CallbackProvider;
 use crate::entry::engine::Foreground;
-use crate::transport::webusb::{admit_ccid, block_competitor, can_borrow, poll};
+use crate::transport::webusb::{admit_ccid, allows_hid, block_competitor, poll};
 use canokey_core::runtime::webusb::{
     RESPONSE_LIMIT, STATUS_HOLD, STATUS_IDLE, STATUS_PROCESSING, STATUS_RESPONSE,
 };
@@ -273,11 +273,10 @@ pub(super) fn scenario() {
         Foreground::<CallbackProvider>::enter(|mut turn| {
             assert!(!admit_ccid(&mut turn));
             policy(|p| p.preemptable = true);
-            assert!(can_borrow());
+            assert!(allows_hid());
             assert!(block_competitor());
             policy(|p| assert_eq!(p.resets, before));
             assert!(admit_ccid(&mut turn));
-            assert!(!can_borrow());
             // The previously released session must not be reset twice.
             assert!(admit_ccid(&mut turn));
             policy(|p| assert_eq!(p.resets, before + 1));

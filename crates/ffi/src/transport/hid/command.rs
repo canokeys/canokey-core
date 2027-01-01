@@ -69,8 +69,21 @@ impl<P: Provider> Scratch for RequestScratch<'_, P> {
         if preserve_context {
             return Ok(());
         }
-        // SAFETY: Admission runs before borrowing Core or the CCID receiver.
-        if unsafe { ck_ccid_idle() } == 0 {
+        // One poll can retire a reply and start a new command. Recheck all
+        // owners under one USB mask before borrowing Core or staging.
+        // SAFETY: This foreground turn holds no CCID or Core borrow.
+        let ccid_idle = || unsafe { ck_ccid_idle() != 0 };
+        #[cfg(feature = "usb-ccid")]
+        let available = crate::transport::usb_locked(|| {
+            #[cfg(feature = "usb-webusb")]
+            if !crate::transport::webusb::allows_hid() {
+                return false;
+            }
+            ccid_idle()
+        });
+        #[cfg(not(feature = "usb-ccid"))]
+        let available = ccid_idle();
+        if !available {
             return Err(Error::Busy);
         }
         self.turn.with_core(|core, p| core.begin_ctap(p));

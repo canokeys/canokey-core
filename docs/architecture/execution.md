@@ -64,11 +64,11 @@ the same serialization.
 boolean with the interrupt mask restored. An idle observation cannot reserve
 a buffer. Submission checks the mailbox generation under the mask again.
 
-The reset and WebUSB snapshots copy flags while masked. The controller borrow
-ends before the query selects a value. HID checks the WebUSB reservation
-before looking at its own header and samples the yield flag again afterwards.
-A SETUP between those checks can change the decision. CCID checks and releases
-a completed session in one masked operation.
+Reset and WebUSB queries copy flags under the USB mask and release the
+controller borrow before reading the snapshot. The HID poller can finish a
+reply and start a new command in one turn. Before the new command borrows
+the workspace, `Scratch::begin` checks WebUSB, CCID and Core under one mask.
+CCID checks and releases a completed WebUSB session in one masked operation.
 
 A relaxed atomic load answers a single question such as "is a packet queued?"
 It grants no access to the bytes. Check the generation, copy the packet and

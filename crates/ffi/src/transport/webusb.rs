@@ -248,9 +248,9 @@ impl Bus {
     fn web_flags(&mut self) -> Flags {
         let s = self.web();
         Flags {
-            #[cfg(any(feature = "usb-hid", feature = "usb-keyboard", test))]
+            #[cfg(any(feature = "ctap", feature = "usb-keyboard", test))]
             reserved: s.reserved(),
-            #[cfg(any(feature = "usb-hid", test))]
+            #[cfg(any(feature = "ctap", test))]
             can_yield: s.can_yield(),
             execution: s.transport.execution_live().map(|live| live && !s.cleanup),
         }
@@ -269,9 +269,9 @@ impl Bus {
 }
 
 struct Flags {
-    #[cfg(any(feature = "usb-hid", feature = "usb-keyboard", test))]
+    #[cfg(any(feature = "ctap", feature = "usb-keyboard", test))]
     reserved: bool,
-    #[cfg(any(feature = "usb-hid", test))]
+    #[cfg(any(feature = "ctap", test))]
     can_yield: bool,
     execution: Option<bool>,
 }
@@ -293,10 +293,10 @@ pub(super) fn block_competitor() -> bool {
     snapshot(|s| s.reserved)
 }
 
-/// HID may borrow a completed session without changing its selection or grants.
-#[cfg(any(feature = "usb-hid", test))]
-pub(super) fn can_borrow() -> bool {
-    snapshot(|s| s.can_yield)
+/// HID can use a free bus or borrow a completed session without revoking grants.
+#[cfg(any(feature = "ctap", test))]
+pub(super) fn allows_hid() -> bool {
+    snapshot(|s| !s.reserved || s.can_yield)
 }
 
 /// Admit a CCID command or power request. Only a completed WebUSB session
