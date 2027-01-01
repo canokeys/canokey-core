@@ -61,7 +61,28 @@ It grants no access to the bytes. Check the generation, copy the packet and
 arrival tick, wipe the mailbox and rearm OUT under the same mask. A packet
 arriving after an empty snapshot waits for the next poll.
 
+## USB endpoint ownership
+
+A [`Pipe`](../../crates/ffi/src/transport/usb.rs) identifies one endpoint number.
+The controller has separate IN and OUT banks for that number. Only data pipes
+can be rearmed by the class receive entry point. EP0 belongs to control traffic.
+
+| Event | Who changes EP0 | Class traffic |
+| --- | --- | --- |
+| Startup | The driver starts, then Core opens both banks before enabling IRQs. | Wait for configuration and cleanup. |
+| Hardware bus reset | The controller restores EP0. Core leaves the banks and address alone. | Invalidate mailbox generations and defer cleanup. |
+| Software reset | Close both banks, set address zero, reopen both and rearm OUT. | Stop data pipes before releasing their buffers. |
+| New SETUP | Replace both banks to start a new control transfer. | Preserve unrelated transfers unless the request resets them. |
+| Early OUT status during a control read | Retire only the outstanding IN transfer. | Keep the data pipes running. |
+
 ## CCID command and reset
+
+[WebUSB admission](../../crates/ffi/src/transport/webusb.rs) distinguishes borrowing
+a completed session from replacing it. HID can borrow without revoking selection.
+For a CCID transfer or power request, the foreground checks the reservation under
+the USB mask. A free bus needs no reset. A completed session can yield only if
+Core has no retained workspace. Release that reservation under the same mask,
+then drop the mask and reset Core. Otherwise reject the request as busy.
 
 An **epoch** is a counter incremented when a class resets. It identifies the
 controller state that admitted a command. The CCID poll keeps the epoch it
@@ -132,6 +153,11 @@ sequenceDiagram
     F->>F: Resume normal cleanup and admission
 ```
 
+The HID command turn carries the installed Provider. The link lends a captured
+input report and a separate writable output report directly to the command.
+The raw pointer entry point is reserved for external callers. No link borrow
+survives entry into Core, which may call progress before the command returns.
+
 [HID progress](../../crates/ffi/src/transport/hid/link.rs) has a `Turn<()>`
 without the command Provider. It cannot start a second applet operation.
 A queued CCID power request must survive the wait. During a WebUSB call,
@@ -188,7 +214,12 @@ Run `python3 tests/test_rust_transports.py` from the Core root. The
 | --- | --- |
 | Boot, mode, settings | [Device fixtures](../../crates/ffi/src/runtime/device/tests.rs) exercise mode resampling, recovery and LED updates. |
 | Epoch or response lifetime | [CCID arrivals and slot status](../../crates/ffi/src/transport/ccid/io/tests.rs) inject a reset, a new packet and a failed submission. |
-| Controller reentry | [USB lifecycle](../../crates/ffi/src/transport/usb/tests.rs), [WebUSB timeout](../../crates/ffi/src/transport/usb/tests/web.rs) and [HID progress](../../crates/ffi/src/transport/hid/link/tests.rs) check nested operations. |
+| Controller reentry | [USB lifecycle](../../crates/ffi/src/transport/usb/tests.rs), [WebUSB timeout](../../crates/ffi/src/transport/usb/tests/web.rs) and The HID command turn carries the installed Provider. The link lends a captured
+input report and a separate writable output report directly to the command.
+The raw pointer entry point is reserved for external callers. No link borrow
+survives entry into Core, which may call progress before the command returns.
+
+[HID progress](../../crates/ffi/src/transport/hid/link/tests.rs) check nested operations. |
 | RF or timer callbacks | [NFC fixtures](../../crates/ffi/src/transport/nfc/tests.rs) cover frame loans, WTX, reset and presence during execution. |
 
 Host injection checks ordering. Measure interrupt latency and peak stack use

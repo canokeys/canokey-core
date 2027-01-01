@@ -17,6 +17,12 @@ const SHORT_FRAME_LIMIT: u32 = {
     limit
 };
 
+// Drop the parser frame before entering the deeper applet call chain.
+#[inline(never)]
+fn is_short_apdu(input: &[u8]) -> bool {
+    apdu::parse(input).is_ok_and(|command| !command.info.extended)
+}
+
 /// Pure product validation and card identity; no application or IO references.
 pub trait Policy {
     const ATR: &'static [u8];
@@ -234,8 +240,7 @@ impl<P: Policy> Transport<P> {
                         length = MIN_REPLY_BYTES;
                     } else {
                         let input = &self.input[..self.frame.length() as usize];
-                        let short = apdu::parse(input).is_ok_and(|command| !command.info.extended);
-                        let result = if !short {
+                        let result = if !is_short_apdu(input) {
                             output[HEADER..HEADER + MIN_REPLY_BYTES].copy_from_slice(&[0x67, 0x00]);
                             Ok(MIN_REPLY_BYTES)
                         } else {

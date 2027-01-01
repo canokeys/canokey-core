@@ -126,6 +126,10 @@ impl WebUsbState {
         })
     }
 
+    fn reserved(&self) -> bool {
+        self.cleanup || self.clear_input || self.session || self.transport.busy()
+    }
+
     fn can_yield(&self) -> bool {
         !self.cleanup
             && !self.clear_input
@@ -256,40 +260,50 @@ impl Bus {
 
 /// Competitors yield to an EP0 reservation. A command arriving during a Core
 /// call waits in the FIFO mailbox and cannot touch the shared byte buffer.
+#[cfg(any(feature = "usb-hid", feature = "usb-keyboard", test))]
 pub unsafe fn block_competitor() -> bool {
     // SAFETY: No controller borrow is active during this masked snapshot.
-    usb_locked(|| unsafe {
-        enter(|bus| {
-            let s = bus.web();
-            s.cleanup || s.clear_input || s.session || s.transport.busy()
-        })
-    })
+    usb_locked(|| unsafe { enter(|bus| bus.web().reserved()) })
 }
-/// Main-loop only: a foreign APDU may replace a completed session. Native HID
-/// borrows it instead. Mere polling must not revoke the previous authorization.
-pub unsafe fn try_preempt<P: Provider>(requested: bool, preserve_context: bool) -> bool {
-    if !requested {
+
+/// HID may borrow a completed session without changing its selection or grants.
+#[cfg(any(feature = "usb-hid", test))]
+pub(super) unsafe fn can_borrow() -> bool {
+    // SAFETY: The serialized foreground holds no controller borrow.
+    usb_locked(|| unsafe { enter(|bus| bus.web().can_yield()) })
+}
+
+/// Admit a CCID command or power request. Only a completed WebUSB session
+/// with no retained Core workspace can be released. A free bus needs no reset.
+pub(super) fn admit_ccid<P: Provider>(turn: &mut Foreground<'_, P>) -> bool {
+    let claim = |bus: &mut Bus| {
+        if !bus.web().reserved() {
+            return Some(false);
+        }
+        // SAFETY: This foreground turn holds no Core or WebUSB borrow.
+        if !bus.web().can_yield() || !unsafe { can_preempt() } {
+            return None;
+        }
+        bus.web().release();
+        Some(true)
+    };
+    // SAFETY: One mask covers the reservation check and release. No board
+    // callback may reenter the controller during this operation.
+    let Some(reset) = usb_locked(|| unsafe { enter(claim) }) else {
         return false;
-    }
-    let eligible = usb_locked(|| {
-        // SAFETY: Release the masked WebUSB state before querying Core.
-        let completed = unsafe { enter(|bus| bus.web().can_yield()) };
-        if !completed || preserve_context {
-            return completed;
+    };
+    if reset {
+        // Both the mailbox borrow and the mask ended before reset.
+        #[cfg(not(test))]
+        turn.with_core(|core, p| core.reset(p));
+        #[cfg(test)]
+        {
+            let _ = turn;
+            // SAFETY: The fixture supplies the serialized foreground turn.
+            unsafe { ck_core_reset::<P>() };
         }
-        // SAFETY: The serialized caller holds no Core borrow; IRQs remain masked.
-        if !unsafe { can_preempt() } {
-            return false;
-        }
-        // SAFETY: The same mask still protects the completed session.
-        unsafe { enter(|bus| bus.web().release()) };
-        true
-    });
-    if eligible && !preserve_context {
-        // SAFETY: The foreground has released the mailbox and the USB lock.
-        unsafe { ck_core_reset::<P>() };
     }
-    eligible
+    true
 }
 
 #[cfg(test)]

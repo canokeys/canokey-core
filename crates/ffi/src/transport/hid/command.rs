@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Serialized main-loop boundary; USB interrupts never access HID or CORE.
-#[cfg(feature = "usb-hid")]
-use super::link::{ck_hid_execution_begin, ck_hid_execution_end};
+use super::{Report, Turn};
 use crate::entry::{Provider, engine::Foreground};
 #[cfg(feature = "usb-ccid")]
 use crate::transport::ccid::ck_ccid_idle;
@@ -34,6 +33,14 @@ struct RequestScratch<'turn, P> {
 }
 
 impl<P: Provider> RequestScratch<'_, P> {
+    #[cfg(feature = "usb-hid")]
+    fn executing<R>(&mut self, cid: u32, run: impl FnOnce(&mut Foreground<'_, P>) -> R) -> R {
+        // SAFETY: The command owns the Provider turn without a live LINK
+        // borrow. This nested turn only manages execution and cannot poll.
+        unsafe { Turn::enter(|link| link.executing(cid, || run(&mut self.turn))) }
+    }
+
+    #[cfg(not(feature = "usb-hid"))]
     fn executing<R>(&mut self, cid: u32, run: impl FnOnce(&mut Foreground<'_, P>) -> R) -> R {
         // SAFETY: The foreground owns the HID operation. Progress only
         // services the link and cannot reenter this adapter.
@@ -116,75 +123,82 @@ impl<P: Provider> Scratch for RequestScratch<'_, P> {
         self.lease.close::<P>();
     }
 }
-#[inline(never)]
-///
-/// # Safety
-/// Use the installed Provider on the serialized main loop, outside any existing Core borrow.
-/// Return any active staging lease to the same Provider that acquired it.
-pub unsafe fn reset<P: Provider>() {
-    // SAFETY: The serialized main loop owns Core, and this call uses the installed Provider.
-    unsafe {
-        Foreground::<P>::enter(|turn| {
-            let mut scratch = RequestScratch {
-                turn,
-                lease: &mut *core::ptr::addr_of_mut!(PKE_LEASE),
-            };
-            with_hid(|hid| hid.reset(&mut scratch));
-            #[cfg(feature = "usb-device")]
-            scratch.turn.with_core(|core, p| core.reset_hid(p));
-            #[cfg(not(feature = "usb-device"))]
-            scratch.turn.with_core(|core, p| core.reset(p));
-        })
+
+impl<P: Provider> Turn<P> {
+    // The whole turn is borrowed until the command returns. Progress may
+    // borrow LINK, but cannot acquire HID, Core or the staging lease.
+    #[inline]
+    fn with_command<R>(
+        &mut self,
+        run: impl FnOnce(&mut Transport, &mut RequestScratch<'_, P>) -> R,
+    ) -> R {
+        // SAFETY: A Provider turn is entered only by the serialized owner,
+        // with no command or Core borrow. Neither loan escapes this scope.
+        unsafe {
+            Foreground::<P>::enter(|turn| {
+                let mut scratch = RequestScratch {
+                    turn,
+                    lease: &mut *core::ptr::addr_of_mut!(PKE_LEASE),
+                };
+                with_hid(|hid| run(hid, &mut scratch))
+            })
+        }
     }
 }
-/// input is null or one full report; output is a distinct writable report.
-/// Called only when the previous USB IN report has completed. Bit 0 indicates
-/// output and bit 1 holds the shared session through RX and final TX completion.
+
+/// # Safety
+/// Use the installed Provider on the serialized main loop, outside any existing
+/// command, link or Core borrow. Return staging leases to their original Provider.
+pub unsafe fn reset<P: Provider>() {
+    // SAFETY: The caller owns command processing for the installed Provider.
+    unsafe { Turn::<P>::enter(reset_hid) }
+}
+
 #[inline(never)]
+pub(super) fn reset_hid<P: Provider>(turn: &mut Turn<P>) {
+    turn.with_command(|hid, scratch| {
+        hid.reset(scratch);
+        #[cfg(feature = "usb-device")]
+        scratch.turn.with_core(|core, p| core.reset_hid(p));
+        #[cfg(not(feature = "usb-device"))]
+        scratch.turn.with_core(|core, p| core.reset(p));
+    });
+}
+
+/// Bit 0 indicates output and bit 1 holds the shared session through RX and
+/// final TX completion.
 ///
 /// # Safety
-/// Use the installed Provider on the serialized main loop, outside any existing Core borrow.
-/// The caller owns the HID framing session and report buffers for the duration of the call.
+/// Use the installed Provider on the serialized main loop, outside any existing
+/// command, link or Core borrow. Input must be null or a readable full report.
+/// Output must be a distinct, initialized report released by USB IN. The caller
+/// owns both buffers and has exclusive write access to output during this call.
 pub unsafe fn poll<P: Provider>(
     input: *const [u8; 64],
     received: u32,
     now: u32,
     output: *mut [u8; 64],
 ) -> u8 {
-    // SAFETY: The serialized main loop owns Core, and this call uses the installed Provider.
+    // SAFETY: The public pointer boundary requires distinct full reports and
+    // exclusive command execution. Internal link polling already has both.
     unsafe {
-        Foreground::<P>::enter(|turn| {
-            with_hid(|hid| {
-                poll_report(
-                    hid,
-                    &mut RequestScratch {
-                        turn,
-                        lease: &mut *core::ptr::addr_of_mut!(PKE_LEASE),
-                    },
-                    input.as_ref(),
-                    received,
-                    now,
-                    &mut *output,
-                )
-            })
-        })
+        Turn::<P>::enter(|turn| poll_report(turn, input.as_ref(), received, now, &mut *output))
     }
 }
 
-fn poll_report<P: Provider>(
-    hid: &mut Transport,
-    scratch: &mut RequestScratch<'_, P>,
-    input: Option<&[u8; 64]>,
+#[inline(never)]
+pub(super) fn poll_report<P: Provider>(
+    turn: &mut Turn<P>,
+    input: Option<&Report>,
     received: u32,
     now: u32,
-    out: &mut [u8; 64],
+    out: &mut Report,
 ) -> u8 {
-    hid.completed(scratch);
-    let produced = if let Some(input) = input {
-        hid.receive(input, received, out, scratch)
-    } else {
-        false
-    };
-    let produced = produced || hid.timeout(now, out, scratch) || hid.transmit(out, scratch);
-    u8::from(produced) | (u8::from(hid.active()) << 1)
+    turn.with_command(|hid, scratch| {
+        hid.completed(scratch);
+        let produced = input.is_some_and(|input| hid.receive(input, received, out, scratch))
+            || hid.timeout(now, out, scratch)
+            || hid.transmit(out, scratch);
+        u8::from(produced) | (u8::from(hid.active()) << 1)
+    })
 }

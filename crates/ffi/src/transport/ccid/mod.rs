@@ -109,10 +109,8 @@ impl<P: Provider> Backend for Platform<'_, P> {
             return false;
         }
         #[cfg(feature = "usb-webusb")]
-        // SAFETY: The serialized CCID loop owns the engine and uses the installed Provider for applet calls.
-        unsafe {
-            !crate::transport::webusb::block_competitor()
-                || crate::transport::webusb::try_preempt::<P>(true, false)
+        {
+            crate::transport::webusb::admit_ccid(&mut self.turn)
         }
         #[cfg(not(feature = "usb-webusb"))]
         {
@@ -131,13 +129,8 @@ impl<P: Provider> Backend for Platform<'_, P> {
     fn slot_power(&mut self) -> bool {
         // A refused reset preserves foreign selection and continuations.
         #[cfg(feature = "usb-webusb")]
-        // SAFETY: This foreground turn holds no Core or WebUSB borrow.
-        unsafe {
-            if crate::transport::webusb::block_competitor()
-                && !crate::transport::webusb::try_preempt::<P>(true, false)
-            {
-                return false;
-            }
+        if !crate::transport::webusb::admit_ccid(&mut self.turn) {
+            return false;
         }
         self.turn.with_core(|core, p| core.slot_power(p));
         true
@@ -352,7 +345,7 @@ pub unsafe fn poll<P: Provider>() {
 
 #[cfg(any(feature = "usb-webusb", feature = "nfc"))]
 /// CCID and WebUSB share this buffer. WebUSB admits commands when CCID is
-/// idle, and a busy WebUSB session rejects CCID through `block_competitor`.
+/// idle, and a busy WebUSB session rejects CCID through `admit_ccid`.
 pub fn ck_ccid_response_buffer() -> *mut u8 {
     core::ptr::addr_of_mut!(RESPONSE).cast()
 }

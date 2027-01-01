@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Serialized HID link policy. IRQs access only the native mailbox, never this
 //! state. Core execution may call progress, so no state borrow crosses a poll.
+use super::{Report, Turn};
 use crate::entry::Provider;
 use canokey_protocol::ctaphid::{self as wire, Error};
 use canokey_transport::ctaphid::{
@@ -13,19 +14,17 @@ impl ExecutionPolicy for CanoKey {
 type Execution = SharedExecution<CanoKey>;
 
 #[cfg(not(all(test, not(feature = "usb-device"))))]
-use super::command::{poll as ck_hid_poll, reset as ck_hid_reset};
+use super::command::{poll_report, reset_hid};
 #[cfg(all(test, not(feature = "usb-device")))]
 pub(crate) mod tests;
 use super::io::{
-    ck_hid_io_ack_reset, ck_hid_io_configured, ck_hid_io_consume, ck_hid_io_epoch, ck_hid_io_idle,
-    ck_hid_io_peek, ck_hid_io_receive, ck_hid_io_reset_pending, ck_hid_io_send,
+    ck_hid_io_ack_reset, ck_hid_io_epoch, ck_hid_io_peek, ck_hid_io_reset_pending, ck_hid_io_send,
 };
 #[cfg(not(all(test, not(feature = "usb-device"))))]
 use crate::sys::{ck_device_delay, ck_platform_now};
 #[cfg(all(test, not(feature = "usb-device")))]
-use tests::{ck_device_delay, ck_hid_poll, ck_hid_reset, ck_platform_now};
+use tests::{ck_device_delay, ck_platform_now, poll_report, reset_hid};
 // Separate endpoint-owned buffers: progress runs while poll borrows OUTGOING.
-type Report = [u8; wire::REPORT_SIZE];
 static mut OUTGOING: Report = [0; wire::REPORT_SIZE];
 static mut CONTROL: Report = [0; wire::REPORT_SIZE];
 struct Link {
@@ -55,60 +54,17 @@ impl Link {
     }
 }
 
-// A turn grants access to the foreground link, not a loan of LINK. Progress
-// can enter its own turn while the outer one is suspended inside Core.
-mod state {
-    use super::Link;
-
-    static mut LINK: Link = Link::new();
-    pub(super) struct Turn<P = ()>(core::marker::PhantomData<*mut P>);
-
-    impl<P> Turn<P> {
-        /// # Safety
-        /// Stay on the serialized foreground. Nested entry is allowed only
-        /// when every outer turn has released its link borrow. Only enter
-        /// with a Provider outside Core, using the installed Provider.
-        /// Progress uses P = () and cannot call the command adapter.
-        #[inline]
-        pub(super) unsafe fn enter<R>(run: impl FnOnce(&mut Self) -> R) -> R {
-            run(&mut Self(core::marker::PhantomData))
-        }
-
-        #[inline]
-        pub(super) fn link(&mut self) -> &mut Link {
-            // SAFETY: Only this foreground turn is running. The reborrow
-            // prevents another access through this turn until it ends.
-            unsafe { &mut *core::ptr::addr_of_mut!(LINK) }
-        }
-    }
-}
-use state::Turn;
-
 impl<P> Turn<P> {
-    #[inline(always)]
-    fn ready(&mut self) -> bool {
-        // SAFETY: The foreground reads the reset flag before querying the masked endpoint.
-        ck_hid_io_reset_pending() == 0 && unsafe { ck_hid_io_configured() != 0 }
-    }
-
-    fn idle(&mut self) -> bool {
-        // SAFETY: Only the foreground observes and acts on endpoint readiness.
-        unsafe { ck_hid_io_idle() != 0 }
+    #[inline]
+    fn link(&mut self) -> &mut Link {
+        static mut LINK: Link = Link::new();
+        // SAFETY: Only this foreground turn is running. Its exclusive
+        // reborrow ends before any command or progress callback can enter.
+        unsafe { &mut *core::ptr::addr_of_mut!(LINK) }
     }
 
     fn epoch(&mut self) -> u32 {
         ck_hid_io_epoch()
-    }
-
-    #[inline(always)]
-    fn release_input(&mut self, consume: Option<u32>) {
-        // SAFETY: Only the foreground consumes the captured epoch and rearms the empty mailbox.
-        unsafe {
-            if let Some(epoch) = consume {
-                ck_hid_io_consume(epoch);
-            }
-            ck_hid_io_receive();
-        }
     }
 
     fn now(&mut self) -> u32 {
@@ -179,19 +135,6 @@ pub unsafe extern "C" fn ck_hid_busy() -> u8 {
 pub unsafe fn ck_hid_executing() -> u8 {
     // SAFETY: The foreground caller has no outstanding link borrow.
     unsafe { Turn::<()>::enter(|turn| u8::from(turn.link().execution.executing())) }
-}
-/// Command admission supplies a nonzero CID; reserved CID zero marks inactivity.
-pub unsafe fn ck_hid_execution_begin(cid: u32) {
-    // SAFETY: Command execution starts after poll released the link.
-    unsafe {
-        Turn::<()>::enter(|turn| {
-            let execution = Execution::new(cid, turn.epoch(), turn.now());
-            let link = turn.link();
-            link.execution = execution;
-            link.active = true;
-            link.keepalive_status = wire::STATUS_PROCESSING;
-        })
-    }
 }
 pub unsafe fn ck_hid_keepalive(waiting: u8) {
     let status = if waiting != 0 {
@@ -281,30 +224,43 @@ fn progress(turn: &mut Turn) -> u8 {
     }
     u8::from(!turn.link().execution.abandoned())
 }
-pub unsafe fn ck_hid_execution_end() {
-    // SAFETY: The command has released Core and holds no link borrow.
-    unsafe { Turn::enter(end_execution) }
-}
 
-fn end_execution(turn: &mut Turn) {
-    // SAFETY: The serialized loop drains the last control transfer.
-    while ck_hid_io_reset_pending() == 0 && unsafe { ck_hid_io_idle() == 0 } {
-        if turn.expired() {
-            turn.link().execution.abandon();
-            break;
-        }
-        // SAFETY: The foreground may wait with no live borrow of the link.
-        unsafe { ck_device_delay(1) };
+impl Turn {
+    // Begin and drain the control transfer on one link-only turn. No LINK
+    // borrow is held while Core runs and can invoke nested progress.
+    pub(super) fn executing<R>(&mut self, cid: u32, run: impl FnOnce() -> R) -> R {
+        self.begin_execution(cid);
+        let result = run();
+        self.end_execution();
+        result
     }
-    turn.link().execution.end();
+
+    fn begin_execution(&mut self, cid: u32) {
+        let execution = Execution::new(cid, self.epoch(), self.now());
+        let link = self.link();
+        link.execution = execution;
+        link.active = true;
+        link.keepalive_status = wire::STATUS_PROCESSING;
+    }
+
+    fn end_execution(&mut self) {
+        while ck_hid_io_reset_pending() == 0 && !self.idle() {
+            if self.expired() {
+                self.link().execution.abandon();
+                break;
+            }
+            // SAFETY: The foreground may wait with no live borrow of the link.
+            unsafe { ck_device_delay(1) };
+        }
+        self.link().execution.end();
+    }
 }
 
 impl<P: Provider> Turn<P> {
     // Only the installed Provider's foreground turn can reset command
     // processing. Reacquire LINK after the adapter and its callbacks return.
     fn reset_command(&mut self) -> &mut Link {
-        // SAFETY: The exclusive reborrow excludes link loans across reset.
-        unsafe { ck_hid_reset::<P>() };
+        reset_hid(self);
         self.link()
     }
 
@@ -329,8 +285,8 @@ impl<P: Provider> Turn<P> {
         }
         let requested = !matches!(cid, 0 | wire::BROADCAST)
             && matches!(command, wire::PING | wire::CBOR | wire::WINK);
-        // SAFETY: The installed Provider is idle and no Core borrow is live.
-        unsafe { crate::transport::webusb::try_preempt::<P>(requested, true) }
+        // SAFETY: The foreground holds no WebUSB loan while checking eligibility.
+        requested && unsafe { crate::transport::webusb::can_borrow() }
     }
 }
 
@@ -395,17 +351,10 @@ fn poll_link<P: Provider>(turn: &mut Turn<P>) -> u8 {
     let generation = turn.epoch();
     let mut report = [0; wire::REPORT_SIZE];
     let mut received = 0;
-    // SAFETY: The serialized foreground takes a private snapshot of this epoch.
-    let has_input = unsafe { super::io::take(&mut report, &mut received, generation) };
-    let input: *const Report = if has_input {
-        &report
-    } else {
-        core::ptr::null()
-    };
+    let has_input = turn.take_input(&mut report, &mut received, generation);
     let now = turn.now();
-    // SAFETY: The installed command adapter owns the distinct reports for
-    // this call. No link borrow crosses execution or nested progress.
-    let result = unsafe { ck_hid_poll::<P>(input, received, now, output) };
+    // Reborrow the whole turn so the command cannot overlap a LINK loan.
+    let result = poll_report(turn, has_input.then_some(&report), received, now, output);
     if has_input {
         canokey_platform_api::MemoryBackend.wipe(&mut report);
     }

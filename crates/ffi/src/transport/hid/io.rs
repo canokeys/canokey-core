@@ -2,6 +2,7 @@
 //! USB IRQ report mailbox and reset epochs, disjoint from CTAPHID execution.
 #[cfg(all(test, not(feature = "usb-device")))]
 use super::link::tests::ck_platform_now;
+use super::{Report, Turn};
 #[cfg(not(all(test, not(feature = "usb-device"))))]
 use crate::sys::ck_platform_now;
 use crate::transport::lock::UsbMask;
@@ -10,7 +11,6 @@ use crate::transport::{usb_locked, with_usb_mask};
 use canokey_protocol::usb::*;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 
-type Report = [u8; DATA_PACKET_BYTES];
 static mut INCOMING: Report = [0; DATA_PACKET_BYTES];
 static QUEUED: AtomicBool = AtomicBool::new(false);
 static RESET: AtomicBool = AtomicBool::new(false);
@@ -89,33 +89,9 @@ pub unsafe fn ck_hid_io_ack_reset(generation: u32) {
     });
 }
 
-pub unsafe fn ck_hid_io_configured() -> u8 {
-    // SAFETY: The USB interrupt mask serializes the mailbox access inside this closure.
-    usb_locked(|| unsafe { ck_usb_configured() })
-}
-pub unsafe fn ck_hid_io_idle() -> u8 {
-    // SAFETY: The USB interrupt mask serializes the mailbox access inside this closure.
-    usb_locked(|| unsafe { ck_usb_tx_idle(EP_HID_IN) })
-}
-
 pub unsafe fn ck_hid_io_peek(report: &mut [u8], generation: u32) -> bool {
     // SAFETY: Only the serialized loop inspects the mailbox.
     unsafe { with_usb_mask(|mask| copy_input(mask, report, generation)) }
-}
-
-pub unsafe fn take(report: &mut Report, tick: &mut u32, generation: u32) -> bool {
-    // SAFETY: Snapshot, wipe and release the same report before another IRQ can enqueue one.
-    unsafe {
-        with_usb_mask(|mask| {
-            if !copy_input(mask, report, generation) {
-                return false;
-            }
-            *tick = RECEIVED.load(Relaxed);
-            discard_input(mask);
-            ck_usb_receive(EP_HID);
-            true
-        })
-    }
 }
 
 pub unsafe fn ck_hid_io_consume(generation: u32) {
@@ -128,13 +104,55 @@ pub unsafe fn ck_hid_io_consume(generation: u32) {
     unsafe { with_usb_mask(consume) }
 }
 
-pub unsafe fn ck_hid_io_receive() {
-    usb_locked(|| {
-        if !QUEUED.load(Relaxed) {
-            // SAFETY: The serialized loop rearms only an empty mailbox.
-            unsafe { ck_usb_receive(EP_HID) };
+// Progress may inspect, consume or rearm the mailbox. Only a command turn
+// takes a complete report into the foreground's private snapshot.
+impl<P> Turn<P> {
+    #[inline(always)]
+    pub(super) fn ready(&mut self) -> bool {
+        // SAFETY: The foreground reads the reset flag before querying the masked endpoint.
+        ck_hid_io_reset_pending() == 0 && usb_locked(|| unsafe { ck_usb_configured() != 0 })
+    }
+
+    pub(super) fn idle(&mut self) -> bool {
+        // SAFETY: The foreground observes endpoint readiness under the USB mask.
+        usb_locked(|| unsafe { ck_usb_tx_idle(EP_HID_IN) != 0 })
+    }
+
+    #[inline(always)]
+    pub(super) fn release_input(&mut self, consume: Option<u32>) {
+        if let Some(epoch) = consume {
+            // SAFETY: The foreground consumes only its observed generation.
+            unsafe { ck_hid_io_consume(epoch) };
         }
-    });
+        usb_locked(|| {
+            if !QUEUED.load(Relaxed) {
+                // SAFETY: The serialized loop rearms only an empty mailbox.
+                unsafe { ck_usb_receive(EP_HID) };
+            }
+        });
+    }
+}
+
+impl<P: crate::entry::Provider> Turn<P> {
+    pub(super) fn take_input(
+        &mut self,
+        report: &mut Report,
+        tick: &mut u32,
+        generation: u32,
+    ) -> bool {
+        // SAFETY: Snapshot, wipe and release the same report before another IRQ can enqueue one.
+        unsafe {
+            with_usb_mask(|mask| {
+                if !copy_input(mask, report, generation) {
+                    return false;
+                }
+                *tick = RECEIVED.load(Relaxed);
+                discard_input(mask);
+                ck_usb_receive(EP_HID);
+                true
+            })
+        }
+    }
 }
 
 /// The caller retains the entire report until the controller releases IN.

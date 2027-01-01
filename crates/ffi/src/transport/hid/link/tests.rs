@@ -29,6 +29,7 @@ struct Controller {
     reset_during_poll: bool,
     progress_during_poll: bool,
     respond: bool,
+    reject_submission: bool,
     idle: bool,
     in_flight: *const u8,
 }
@@ -55,32 +56,31 @@ pub(crate) unsafe fn ck_platform_now() -> u32 {
 pub(crate) unsafe fn ck_device_delay(ms: i32) {
     controller(|c| c.now += ms as u32);
 }
-pub(crate) unsafe fn ck_hid_reset<P: crate::entry::Provider>() {
+pub(super) fn reset_hid<P: Provider>(_turn: &mut Turn<P>) {
     controller(|c| c.resets += 1);
 }
-pub(crate) unsafe fn ck_hid_poll<P: crate::entry::Provider>(
-    input: *const [u8; DATA_PACKET_BYTES],
+pub(super) fn poll_report<P: Provider>(
+    _turn: &mut Turn<P>,
+    input: Option<&Report>,
     tick: u32,
     now: u32,
-    out: *mut [u8; DATA_PACKET_BYTES],
+    out: &mut Report,
 ) -> u8 {
     controller(|c| assert_eq!(now, c.now));
-    if !input.is_null() {
+    if let Some(input) = input {
         assert!(tick <= now);
-        // SAFETY: The transport fixture serializes this call and owns the fake controller state.
-        assert_eq!(unsafe { &*input }, &PACKET);
+        assert_eq!(input, &PACKET);
         if controller(|c| c.inject == 2) {
             controller(|c| c.inject = 0);
             let mut next = PACKET;
             next[7] ^= 0xff;
             packet(&next);
-            // SAFETY: The transport fixture serializes this call and owns the fake controller state.
-            assert_eq!(unsafe { &*input }, &PACKET);
+            assert_eq!(input, &PACKET);
         }
         controller(|c| c.received += 1);
     }
     if controller(|c| core::mem::take(&mut c.inject)) != 0 {
-        assert!(input.is_null());
+        assert!(input.is_none());
         packet(&PACKET);
     }
     if controller(|c| core::mem::take(&mut c.reset_during_poll)) {
@@ -88,27 +88,25 @@ pub(crate) unsafe fn ck_hid_poll<P: crate::entry::Provider>(
         unsafe { ck_hid_packet_reset() };
     }
     if controller(|c| core::mem::take(&mut c.progress_during_poll)) {
-        // SAFETY: Command execution owns OUTGOING. Progress may update the
-        // link and submit CONTROL, but must leave the command output intact.
-        let response = unsafe { &mut *out };
-        response.fill(0x5a);
-        // SAFETY: The foreground has no link loan while the command runs.
-        unsafe {
-            ck_hid_execution_begin(CHANNEL);
-            ck_hid_keepalive(1);
-            assert_ne!(ck_hid_progress(), 0);
-        }
-        assert_eq!(in_flight()[4], wire::KEEPALIVE);
-        assert_eq!(in_flight()[7], wire::STATUS_UPNEEDED);
-        controller(|c| c.idle = true);
-        // SAFETY: The simulated IN completion has released CONTROL.
-        unsafe { ck_hid_execution_end() };
-        assert_eq!(*response, [0x5a; DATA_PACKET_BYTES]);
+        // Nested progress may submit CONTROL while the command owns OUTGOING.
+        out.fill(0x5a);
+        let run = || {
+            // SAFETY: The foreground has no link loan while the command runs.
+            unsafe {
+                ck_hid_keepalive(1);
+                assert_ne!(ck_hid_progress(), 0);
+            }
+            assert_eq!(in_flight()[4], wire::KEEPALIVE);
+            assert_eq!(in_flight()[7], wire::STATUS_UPNEEDED);
+            controller(|c| c.idle = true);
+        };
+        // SAFETY: Polling has released LINK before entering the command.
+        unsafe { Turn::enter(|link| link.executing(CHANNEL, run)) };
+        assert_eq!(*out, [0x5a; DATA_PACKET_BYTES]);
         return 3;
     }
     if controller(|c| core::mem::take(&mut c.respond)) {
-        // SAFETY: The transport fixture serializes this call and owns the fake controller state.
-        unsafe { out.write([0x5a; DATA_PACKET_BYTES]) };
+        out.fill(0x5a);
         return 3;
     }
     0
@@ -143,6 +141,9 @@ pub(crate) unsafe fn ck_usb_submit(ep: u8, out: *const u8, length: u16, zlp: u8)
     controller(|c| {
         assert!(c.idle);
         assert_ne!(c.masked, 0);
+        if core::mem::take(&mut c.reject_submission) {
+            return 0;
+        }
         c.idle = false;
         c.in_flight = out;
         c.sent += 1;
@@ -214,7 +215,7 @@ fn hid_link_interrupt_leases_progress_and_cancellation() {
         assert!(!empty_mailbox());
         ck_hid_packet_reset();
         poll();
-        ck_hid_execution_begin(CHANNEL);
+        Turn::<()>::enter(|turn| turn.begin_execution(CHANNEL));
         ck_hid_keepalive(1);
         assert_ne!(ck_hid_executing(), 0);
         assert_ne!(ck_hid_busy(), 0);
@@ -233,9 +234,9 @@ fn hid_link_interrupt_leases_progress_and_cancellation() {
             (wire::KEEPALIVE, wire::STATUS_UPNEEDED)
         );
         controller(|c| c.idle = true);
-        ck_hid_execution_end();
+        Turn::enter(Turn::end_execution);
         assert_eq!(ck_hid_executing(), 0);
-        ck_hid_execution_begin(CHANNEL);
+        Turn::<()>::enter(|turn| turn.begin_execution(CHANNEL));
         command[0] = 0x87; // Foreign channel with the same low 24 bits.
         packet(&command);
         assert_ne!(ck_hid_progress(), 0);
@@ -248,12 +249,12 @@ fn hid_link_interrupt_leases_progress_and_cancellation() {
         packet(&command);
         assert_eq!(ck_hid_progress(), 0);
         assert!(!empty_mailbox());
-        ck_hid_execution_end();
+        Turn::enter(Turn::end_execution);
         ck_hid_packet_reset();
         poll();
-        ck_hid_execution_begin(CHANNEL);
+        Turn::<()>::enter(|turn| turn.begin_execution(CHANNEL));
         assert_ne!(ck_hid_progress(), 0);
-        ck_hid_execution_end();
+        Turn::enter(Turn::end_execution);
         controller(|c| assert!(!c.idle));
         assert_eq!(
             (in_flight()[4], in_flight()[7]),
@@ -336,5 +337,38 @@ fn hid_link_interrupt_leases_progress_and_cancellation() {
         assert_eq!(in_flight(), [0x5a; DATA_PACKET_BYTES]);
         assert_eq!(ck_hid_executing(), 0);
         assert_ne!(ck_hid_busy(), 0);
+    }
+}
+
+#[test]
+fn rejected_submission_wipes_the_report_and_releases_the_command() {
+    let _guard = crate::TRANSPORT_TEST_LOCK.lock().unwrap();
+    controller(|c| {
+        *c = Controller {
+            idle: true,
+            ..Controller::default()
+        };
+    });
+    // SAFETY: The fixture owns the foreground and the stopped endpoint.
+    unsafe { ck_hid_packet_reset() };
+    poll();
+    packet(&PACKET);
+    let before = controller(|c| {
+        c.respond = true;
+        c.reject_submission = true;
+        c.resets
+    });
+    poll();
+    controller(|c| {
+        assert!(c.idle);
+        assert!(c.in_flight.is_null());
+        assert!(!c.reject_submission);
+        assert_eq!(c.resets, before + 1);
+        assert_eq!(c.sent, 0);
+    });
+    // SAFETY: Submission failed without taking an IN loan. Poll has returned.
+    unsafe {
+        assert_eq!(ck_hid_busy(), 0);
+        assert_eq!(core::ptr::addr_of!(OUTGOING).read(), [0; DATA_PACKET_BYTES]);
     }
 }

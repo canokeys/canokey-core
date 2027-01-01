@@ -23,6 +23,7 @@ struct Controller {
     address: u8,
     ready: bool,
     opened: [bool; 8],
+    ep0_changes: usize,
     data_opens: usize,
     halted: [bool; 8],
     stall_writes: [usize; 8],
@@ -44,6 +45,7 @@ fn controller<T>(run: impl FnOnce(&mut Controller) -> T) -> T {
         address: 0,
         ready: false,
         opened: [false; 8],
+        ep0_changes: 0,
         data_opens: 0,
         halted: [false; 8],
         stall_writes: [0; 8],
@@ -110,6 +112,8 @@ pub(crate) unsafe fn ck_usb_dcd_open(ep: u8) {
         assert_ne!(c.masked, 0);
         if ep & ENDPOINT_NUMBER_MASK != 0 {
             c.data_opens += 1;
+        } else {
+            c.ep0_changes += 1;
         }
         c.opened[direction(ep)] = true;
         c.halted[direction(ep)] = false;
@@ -118,6 +122,9 @@ pub(crate) unsafe fn ck_usb_dcd_open(ep: u8) {
 pub(crate) unsafe fn ck_usb_dcd_close(ep: u8) {
     controller(|c| {
         assert_ne!(c.masked, 0);
+        if ep & ENDPOINT_NUMBER_MASK == 0 {
+            c.ep0_changes += 1;
+        }
         c.opened[direction(ep)] = false;
         if ep & 0x80 != 0 {
             c.pending[endpoint(ep)] = false;
@@ -134,6 +141,7 @@ pub(crate) unsafe fn ck_usb_dcd_stall(ep: u8, halt: u8) {
 pub(crate) unsafe fn ck_usb_dcd_address(address: u8) {
     controller(|c| {
         assert_ne!(c.masked, 0);
+        c.ep0_changes += 1;
         c.address = address;
     });
 }
@@ -274,6 +282,36 @@ mod web;
 pub(crate) use web::ck_hid_busy;
 #[cfg(feature = "usb-webusb")]
 pub(crate) use web::{can_preempt, ck_ccid_idle, ck_core_reset, web_begin, web_feed, web_finish};
+
+#[test]
+fn hardware_reset_leaves_ep0_to_the_controller() {
+    let _guard = crate::TRANSPORT_TEST_LOCK.lock().unwrap();
+    controller(|c| c.masked = 1);
+    configure();
+    let receives = controller(|c| c.receives);
+    for ep in [0, CONTROL_IN_EP, EP_CCID_IN, 4, 0xff] {
+        // SAFETY: The fixture masks the controller and owns all OUT mailboxes.
+        unsafe { ck_usb_receive(ep) };
+    }
+    controller(|c| assert_eq!(c.receives, receives));
+
+    let changes = controller(|c| c.ep0_changes);
+    bus_reset();
+    controller(|c| {
+        assert_eq!(c.ep0_changes, changes);
+        assert_eq!(c.receives, receives);
+        assert!(!c.ready);
+    });
+    // SAFETY: The fixture owns the masked controller through software reset.
+    unsafe { deinit() };
+    controller(|c| {
+        assert_eq!(c.ep0_changes, changes + 5); // Close both, address zero, open both.
+        assert_eq!(c.address, 0);
+        assert!(c.opened[0] && c.opened[1]);
+        assert_eq!(c.receives[0], receives[0] + 1);
+        c.masked = 0;
+    });
+}
 
 #[test]
 fn usb_controller_control_endpoints_mailboxes_and_reset() {
@@ -604,7 +642,7 @@ fn usb_controller_control_endpoints_mailboxes_and_reset() {
     controller(|c| assert!(c.ready));
     // SAFETY: The fixture owns the controller through reset and shutdown.
     unsafe {
-        ck_usb_reset();
+        enter(Bus::reset);
         controller(|c| assert_eq!(c.address, 0));
         controller(|c| assert!(!c.ready && !c.pending[0] && !c.pending[3]));
         controller(|c| assert!(!c.opened[2] && !c.opened[4] && !c.opened[6]));

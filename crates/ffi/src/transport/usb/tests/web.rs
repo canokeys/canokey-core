@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::*;
 use crate::callback_provider::CallbackProvider;
-use crate::transport::webusb::{block_competitor, poll, try_preempt};
+use crate::entry::engine::Foreground;
+use crate::transport::webusb::{admit_ccid, block_competitor, can_borrow, poll};
 use canokey_core::runtime::webusb::{
     RESPONSE_LIMIT, STATUS_HOLD, STATUS_IDLE, STATUS_PROCESSING, STATUS_RESPONSE,
 };
@@ -93,7 +94,7 @@ pub(crate) unsafe fn web_finish(owner: u8, out: &mut [u8]) -> Option<usize> {
     controller(|c| assert_eq!(c.foreign_progress, before + 1));
     if policy(|p| p.reset_during_exchange) {
         // SAFETY: The transport fixture serializes this call and owns the fake controller state.
-        usb_locked(|| unsafe { ck_usb_reset() });
+        usb_locked(|| unsafe { enter(Bus::reset) });
         // SAFETY: The transport fixture serializes this call and owns the fake controller state.
         assert_eq!(unsafe { ck_transport_progress() }, 0);
     }
@@ -269,13 +270,19 @@ pub(super) fn scenario() {
     let before = policy(|p| p.resets);
     // SAFETY: The fixture serializes preemption and the subsequent timeout poll.
     unsafe {
-        assert!(!try_preempt::<CallbackProvider>(true, false));
-        policy(|p| p.preemptable = true);
-        assert!(!try_preempt::<CallbackProvider>(false, false));
-        policy(|p| assert_eq!(p.resets, before));
-        assert!(try_preempt::<CallbackProvider>(true, false));
-        policy(|p| assert_eq!(p.resets, before + 1));
-        assert!(!block_competitor());
+        Foreground::<CallbackProvider>::enter(|mut turn| {
+            assert!(!admit_ccid(&mut turn));
+            policy(|p| p.preemptable = true);
+            assert!(can_borrow());
+            assert!(block_competitor());
+            policy(|p| assert_eq!(p.resets, before));
+            assert!(admit_ccid(&mut turn));
+            assert!(!can_borrow());
+            // The previously released session must not be reset twice.
+            assert!(admit_ccid(&mut turn));
+            policy(|p| assert_eq!(p.resets, before + 1));
+            assert!(!block_competitor());
+        });
         controller(|c| c.now += 2000);
         poll::<CallbackProvider>();
     }
