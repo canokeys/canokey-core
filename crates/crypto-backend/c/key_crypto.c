@@ -41,6 +41,74 @@ __attribute__((noinline)) int32_t ck_sm2_message_digest(ecc_key_t *key, const ui
 
 #endif
 
+#ifdef USE_MBEDCRYPTO
+_Static_assert(offsetof(sha256_ctx_t, op) == 0 && offsetof(sha512_ctx_t, op) == 0,
+               "Shared PSA digest operation offset");
+
+int32_t ck_crypto_digest_abort(void *state) {
+  (void)psa_hash_abort((psa_hash_operation_t *)state);
+  memzero(state, CK_HASH_STATE_BYTES);
+  return 0;
+}
+
+int32_t ck_crypto_sha384_init(void *state) {
+  sha512_ctx_t *ctx = state;
+  memzero(state, CK_HASH_STATE_BYTES);
+  ctx->op = psa_hash_operation_init();
+  if (psa_crypto_init() != PSA_SUCCESS || psa_hash_setup(&ctx->op, PSA_ALG_SHA_384) != PSA_SUCCESS) {
+    (void)psa_hash_abort(&ctx->op);
+    memzero(state, CK_HASH_STATE_BYTES);
+    return -1;
+  }
+  return 0;
+}
+
+int32_t ck_crypto_sha384_update(void *state, const uint8_t *input, size_t length) {
+  sha512_ctx_t *ctx = state;
+  if (psa_hash_update(&ctx->op, input, length) != PSA_SUCCESS) {
+    (void)psa_hash_abort(&ctx->op);
+    memzero(state, CK_HASH_STATE_BYTES);
+    return -1;
+  }
+  return 0;
+}
+
+int32_t ck_crypto_sha384_final(void *state, uint8_t *output, size_t capacity) {
+  sha512_ctx_t *ctx = state;
+  size_t written = 0;
+  if (capacity < SHA384_DIGEST_LENGTH) return -1;
+  psa_status_t status = psa_hash_finish(&ctx->op, output, SHA384_DIGEST_LENGTH, &written);
+  memzero(state, CK_HASH_STATE_BYTES);
+  return status == PSA_SUCCESS && written == SHA384_DIGEST_LENGTH ? 0 : -1;
+}
+#else
+void ck_platform_sha384_init(sha512_ctx_t *ctx);
+void ck_platform_sha384_final(sha512_ctx_t *ctx, uint8_t digest[SHA384_DIGEST_LENGTH]);
+
+int32_t ck_crypto_digest_abort(void *state) {
+  memzero(state, CK_HASH_STATE_BYTES);
+  return 0;
+}
+
+int32_t ck_crypto_sha384_init(void *state) {
+  memzero(state, CK_HASH_STATE_BYTES);
+  ck_platform_sha384_init(state);
+  return 0;
+}
+
+int32_t ck_crypto_sha384_update(void *state, const uint8_t *input, size_t length) {
+  sha512_update(state, input, length);
+  return 0;
+}
+
+int32_t ck_crypto_sha384_final(void *state, uint8_t *output, size_t capacity) {
+  if (capacity < SHA384_DIGEST_LENGTH) return -1;
+  ck_platform_sha384_final(state, output);
+  memzero(state, CK_HASH_STATE_BYTES);
+  return 0;
+}
+#endif
+
 // Native ECC borrows the aligned payload of the shared RSA-capacity workspace.
 static ecc_key_t *ecc_view(rsa_key_t *material) {
   return (ecc_key_t *)(void *)((uint8_t *)material + CK_KEY_METADATA_BYTES);
