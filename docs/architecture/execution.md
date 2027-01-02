@@ -162,6 +162,20 @@ can be rearmed by the class receive entry point. EP0 belongs to control traffic.
 | New SETUP | Replace both banks to start a new control transfer. | Preserve unrelated transfers unless the request resets them. |
 | Early OUT status during a control read | Retire only the outstanding IN transfer. | Keep the data pipes running. |
 
+### Keyboard press and release
+
+The foreground checks the keyboard epoch while USB is masked. The driver
+copies one press report synchronously. Before restoring interrupts the bus
+replaces the cursor with the static neutral report. The caller can then wipe
+its source. The controller keeps a separate copy for GET_REPORT until the
+press is acknowledged or the interface resets. An EP0 read fits in a single
+packet, so its temporary copy is wiped as soon as the FIFO write returns.
+
+The first EP1 completion clears the press and sends the neutral report.
+The second completion releases the endpoint. An idle deadline cannot insert
+a report between them. A refused initial write leaves the foreground report
+pending for a retry in the same epoch.
+
 ## CCID command and reset
 
 [WebUSB admission](../../crates/ffi/src/transport/webusb.rs) tracks three
@@ -271,6 +285,11 @@ A queued CCID power request must survive the wait. During a WebUSB call,
 an IRQ can invalidate execution, but only the foreground can clear the
 borrowed input. Failed publication schedules cleanup. A superseding SETUP
 can abort a byte transfer without revoking an earlier selection.
+
+The HID input records its backing only after acquisition succeeds. Closing
+inline input wipes the local bytes without releasing hardware. Closing a
+staged input also clears and releases the PKE workspace once. This decision
+uses the same storage tag that selects the read path.
 
 ## HID OUT across a reset
 

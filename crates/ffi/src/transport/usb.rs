@@ -36,7 +36,9 @@ use crate::transport::ccid::io::{ck_ccid_packet_out, ck_ccid_packet_reset};
 #[cfg(feature = "usb-hid")]
 use crate::transport::hid::io::{ck_hid_packet_reset, enqueue as hid_out};
 #[cfg(feature = "usb-keyboard")]
-use crate::transport::keyboard::io::ck_keyboard_packet_reset;
+use canokey_core::runtime::keyboard::Report;
+#[cfg(feature = "usb-keyboard")]
+use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 #[derive(Clone, Copy)]
 struct Tx {
     bytes: *const u8,
@@ -90,6 +92,8 @@ struct UsbState {
     lifecycle: canokey_transport::usb::Lifecycle,
     tx: [Tx; 4],
     control: [u8; CONTROL_BUFFER_BYTES],
+    #[cfg(feature = "usb-keyboard")]
+    press: Report,
 }
 
 static mut USB: UsbState = UsbState {
@@ -108,6 +112,8 @@ static mut USB: UsbState = UsbState {
     lifecycle: canokey_transport::usb::Lifecycle::new(),
     tx: [Tx::EMPTY; 4],
     control: [0; CONTROL_BUFFER_BYTES],
+    #[cfg(feature = "usb-keyboard")]
+    press: NEUTRAL,
 };
 
 // A masked controller entry can make many short state borrows. The token
@@ -274,6 +280,11 @@ impl Bus {
             state.device.policy.reset_hid(ep == EP_KEYBOARD);
         }
         state.halted &= !(HALT_PAIR_MASK << (ep * HALT_BITS_PER_ENDPOINT));
+        #[cfg(feature = "usb-keyboard")]
+        if ep == EP_KEYBOARD {
+            canokey_platform_api::MemoryBackend.wipe(&mut state.press);
+            KEYBOARD_EPOCH.store(keyboard_epoch().wrapping_add(1), Relaxed);
+        }
         // SAFETY: The endpoint has stopped. These callbacks only invalidate
         // their disjoint IRQ mailboxes and do not borrow controller state.
         unsafe {
@@ -281,8 +292,6 @@ impl Bus {
                 EP_CCID => ck_ccid_packet_reset(),
                 #[cfg(feature = "usb-hid")]
                 EP_HID => ck_hid_packet_reset(),
-                #[cfg(feature = "usb-keyboard")]
-                EP_KEYBOARD => ck_keyboard_packet_reset(),
                 _ => (),
             }
         }
@@ -553,14 +562,15 @@ impl Bus {
                 self.status(Phase::StatusIn);
             }
             Reply::KeyboardReport => {
-                state.control[..KEYBOARD_PACKET_BYTES].fill(0);
                 #[cfg(feature = "usb-keyboard")]
-                if usize::from(state.tx[EP_KEYBOARD as usize].remaining) == KEYBOARD_PACKET_BYTES {
-                    // SAFETY: EP1 is halfway through a pair under the IRQ mask.
-                    let press = unsafe { super::keyboard::io::current_press() };
-                    state.control[..KEYBOARD_PACKET_BYTES].copy_from_slice(&press);
-                }
+                state.control[..KEYBOARD_PACKET_BYTES].copy_from_slice(&state.press);
+                #[cfg(not(feature = "usb-keyboard"))]
+                state.control[..KEYBOARD_PACKET_BYTES].fill(0);
                 self.begin_data_in(KEYBOARD_PACKET_BYTES, s.length, None);
+                // The entire report fits in the first synchronous FIFO write.
+                const _: () = assert!(KEYBOARD_PACKET_BYTES <= EP0_PACKET_BYTES);
+                canokey_platform_api::MemoryBackend
+                    .wipe(&mut self.state().control[..KEYBOARD_PACKET_BYTES]);
             }
             Reply::KeyboardLeds => {
                 state.control[0] = state.device.policy.leds;
@@ -749,15 +759,10 @@ impl Bus {
         if ep & !ENDPOINT_ADDRESS_MASK != 0 || !self.ready() {
             return;
         }
-        let tx = &mut self.state().tx[(ep & ENDPOINT_NUMBER_MASK) as usize];
+        let state = self.state();
+        let tx = &mut state.tx[(ep & ENDPOINT_NUMBER_MASK) as usize];
         if !tx.active {
             return;
-        }
-        #[cfg(feature = "usb-keyboard")]
-        if ep == EP_KEYBOARD_IN && tx.remaining != 0 {
-            // SAFETY: The host acknowledged the press. Only the neutral
-            // second packet can still be read by the masked controller.
-            unsafe { super::keyboard::io::clear_press() };
         }
         if tx.remaining == 0 {
             if !tx.zlp {
@@ -769,6 +774,11 @@ impl Bus {
                 return;
             }
             tx.zlp = false;
+        }
+        #[cfg(feature = "usb-keyboard")]
+        if ep == EP_KEYBOARD_IN {
+            // The host acknowledged the press. The cursor owns only NEUTRAL.
+            canokey_platform_api::MemoryBackend.wipe(&mut state.press);
         }
         if !self.transmit(ep) {
             self.reset();
@@ -854,11 +864,52 @@ impl Bus {
     }
 }
 
+#[cfg(feature = "usb-keyboard")]
+static KEYBOARD_EPOCH: AtomicU32 = AtomicU32::new(0);
+
+#[cfg(feature = "usb-keyboard")]
+pub(super) fn keyboard_epoch() -> u32 {
+    KEYBOARD_EPOCH.load(Relaxed)
+}
+
+#[cfg(feature = "usb-keyboard")]
+static NEUTRAL: Report = [0; KEYBOARD_PACKET_BYTES];
+
+#[cfg(feature = "usb-keyboard")]
+#[allow(clippy::cast_possible_truncation)] // Checked by the packet size assertion above.
+const RELEASE: Tx = Tx {
+    bytes: NEUTRAL.as_ptr(),
+    remaining: KEYBOARD_PACKET_BYTES as u16,
+    active: true,
+    zlp: false,
+};
+
+#[cfg(feature = "usb-keyboard")]
+pub(super) fn send_key(report: &Report, epoch: u32) -> bool {
+    let send = |bus: &mut Bus| {
+        let press = Tx {
+            bytes: report.as_ptr(),
+            ..RELEASE
+        };
+        if epoch != keyboard_epoch() || bus.submit(EP_KEYBOARD_IN, press) != 1 {
+            return false;
+        }
+        // submit copied the single press packet into the FIFO. Only a static
+        // release packet may outlive this borrow. GET_REPORT reads a copy.
+        let state = bus.state();
+        state.tx[EP_KEYBOARD as usize] = RELEASE;
+        state.press = *report;
+        true
+    };
+    // SAFETY: The generation check, FIFO write and cursor replacement all
+    // precede the first possible completion or reset IRQ.
+    usb_locked(|| unsafe { enter(send) })
+}
+
 /// Only a neutral report can be idle. An active pair always owns EP1
 /// through release and a failed submission leaves the deadline due.
 #[cfg(feature = "usb-keyboard")]
 pub(super) fn keyboard_idle() {
-    static NEUTRAL: [u8; KEYBOARD_PACKET_BYTES] = [0; KEYBOARD_PACKET_BYTES];
     let tick = |bus: &mut Bus| {
         let state = bus.state();
         let interval = state.device.policy.keyboard_idle_ms();
@@ -866,15 +917,7 @@ pub(super) fn keyboard_idle() {
             && !state.tx[EP_KEYBOARD as usize].active
             && super::usb_io::now().wrapping_sub(state.keyboard_since) >= interval
         {
-            bus.submit(
-                EP_KEYBOARD_IN,
-                Tx {
-                    bytes: NEUTRAL.as_ptr(),
-                    remaining: u16::try_from(KEYBOARD_PACKET_BYTES).unwrap(),
-                    active: true,
-                    zlp: false,
-                },
-            );
+            bus.submit(EP_KEYBOARD_IN, RELEASE);
         }
     };
     // SAFETY: The mask serializes the deadline and the static IN lease.

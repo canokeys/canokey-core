@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Main-loop keyboard policy; hardware reset notifications remain in a mailbox.
-use self::io::{ck_keyboard_io_epoch, ck_keyboard_io_send};
+use super::usb::{keyboard_epoch, send_key};
 use crate::entry::{Provider, engine};
 use crate::sys::ck_platform_touched;
 #[cfg(feature = "usb-hid")]
@@ -52,7 +52,7 @@ impl<P: Provider> Io for Native<'_, P> {
         false
     }
     fn epoch(&mut self) -> u32 {
-        ck_keyboard_io_epoch()
+        keyboard_epoch()
     }
     fn configured(&mut self) -> bool {
         usb_io::configured()
@@ -77,7 +77,7 @@ impl<P: Provider> Io for Native<'_, P> {
         engine::keyboard_usage::<P>(ch)
     }
     fn send(&mut self, report: &Report, epoch: u32) -> bool {
-        ck_keyboard_io_send(report, epoch)
+        send_key(report, epoch)
     }
 }
 
@@ -90,7 +90,7 @@ impl<P: Provider> Io for Native<'_, P> {
 pub(crate) unsafe fn service_reset<P: Provider>() {
     // SAFETY: This is the only foreground session loan during reset.
     let session = unsafe { &mut *core::ptr::addr_of_mut!(SESSION) };
-    if session.synchronize(ck_keyboard_io_epoch()) && !super::usb::global_reset_pending() {
+    if session.synchronize(keyboard_epoch()) && !super::usb::global_reset_pending() {
         // SAFETY: No application or foreground turn is live during service.
         unsafe {
             engine::Foreground::<P>::enter(|mut turn| {
@@ -154,13 +154,11 @@ impl Session {
             self.pending = press(ch, &mut self.report, |ch| io.usage(ch));
         }
         if self.pending && io.send(&self.report, epoch) {
-            self.report.fill(0);
+            canokey_platform_api::MemoryBackend.wipe(&mut self.report);
             self.pending = false;
         }
     }
 }
-
-pub(crate) mod io;
 
 #[cfg(test)]
 mod tests;

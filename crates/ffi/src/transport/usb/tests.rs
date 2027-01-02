@@ -745,17 +745,34 @@ fn lifecycle_cleanup_gates_class_input_and_rejects_stale_completion() {
 #[cfg(feature = "usb-keyboard")]
 #[test]
 fn keyboard_release_and_idle_run_without_an_application_turn() {
-    use crate::transport::keyboard::io::{ck_keyboard_io_epoch, ck_keyboard_io_send};
     let _guard = crate::TRANSPORT_TEST_LOCK.lock().unwrap();
     controller(|c| c.masked = 1);
     configure();
     let interface = u16::from(INTERFACES.keyboard());
     let press = [0x02, 0, 0x04, 0, 0, 0, 0, 0];
     let mut bytes = [0; KEYBOARD_PACKET_BYTES];
-    assert!(ck_keyboard_io_send(&press, ck_keyboard_io_epoch()));
+    let epoch = keyboard_epoch();
+    controller(|c| c.fail = true);
+    assert!(!send_key(&press, epoch));
+    setup(CLASS_INTERFACE_IN, HID_GET_REPORT, 0x0100, interface, 8);
+    assert_eq!(read_control(&mut bytes), 8);
+    assert_eq!(bytes, NEUTRAL);
+    let mut report = press;
+    assert!(send_key(&report, epoch));
+    report.fill(0x5a);
+    assert!(!send_key(&report, epoch));
     setup(CLASS_INTERFACE_IN, HID_GET_REPORT, 0x0100, interface, 8);
     assert_eq!(read_control(&mut bytes), 8);
     assert_eq!(bytes, press);
+    // SAFETY: The fixture holds the IRQ mask after the control transfer.
+    let copy = unsafe { enter(|bus| bus.state().control) };
+    assert_eq!(&copy[..KEYBOARD_PACKET_BYTES], &NEUTRAL);
+    controller(|c| c.fail = true);
+    setup(CLASS_INTERFACE_IN, HID_GET_REPORT, 0x0100, interface, 8);
+    controller(|c| assert!(c.halted[0] && c.halted[1]));
+    // SAFETY: The rejected FIFO write returned without retaining a pointer.
+    let copy = unsafe { enter(|bus| bus.state().control) };
+    assert_eq!(&copy[..KEYBOARD_PACKET_BYTES], &NEUTRAL);
     complete(EP_KEYBOARD_IN);
     controller(|c| {
         assert!(c.pending[1]);
@@ -765,6 +782,13 @@ fn keyboard_release_and_idle_run_without_an_application_turn() {
     assert_eq!(read_control(&mut bytes), 8);
     assert_eq!(bytes, [0; 8]);
     complete(EP_KEYBOARD_IN);
+    assert!(send_key(&press, epoch));
+    setup(INTERFACE_OUT, SET_INTERFACE, 0, interface, 0);
+    status();
+    assert!(!send_key(&press, epoch));
+    setup(CLASS_INTERFACE_IN, HID_GET_REPORT, 0x0100, interface, 8);
+    assert_eq!(read_control(&mut bytes), 8);
+    assert_eq!(bytes, NEUTRAL);
     controller(|c| c.now = u32::MAX - 20);
     setup(CLASS_INTERFACE_OUT, HID_SET_IDLE, 0x0a00, interface, 0);
     status();
