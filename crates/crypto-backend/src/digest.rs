@@ -16,7 +16,7 @@ unsafe extern "C" {
     fn ck_crypto_digest_abort(state: *mut c_void) -> i32;
     fn ck_crypto_sha384_init(state: *mut c_void) -> i32;
     fn ck_crypto_sha384_update(state: *mut c_void, input: *const u8, length: usize) -> i32;
-    fn ck_crypto_sha384_final(state: *mut c_void, output: *mut u8, capacity: usize) -> i32;
+    fn ck_crypto_sha384_final(state: *mut c_void, output: *mut u8) -> i32;
 }
 
 #[unsafe(no_mangle)]
@@ -82,5 +82,5 @@ pub(super) unsafe extern "C" fn ck_sha384_final(
     if capacity < SHA384_BYTES {
         return -1;
     }
-    unsafe { ck_crypto_sha384_final(state, output, SHA384_BYTES) }
+    unsafe { ck_crypto_sha384_final(state, output) }
 }

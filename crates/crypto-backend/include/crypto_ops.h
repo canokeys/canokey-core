@@ -71,11 +71,11 @@ int32_t ck_digest_abort(void *state);
 int32_t ck_sha384_init(void *state);
 int32_t ck_sha384_update(void *state, const uint8_t *input, size_t length);
 int32_t ck_sha384_final(void *state, uint8_t *output, size_t capacity);
-/* Backend-selected digest bridge called by digest.rs (implemented in key_crypto.c). */
+/* Internal bridge. digest.rs checks output capacity before calling final. */
 int32_t ck_crypto_digest_abort(void *state);
 int32_t ck_crypto_sha384_init(void *state);
 int32_t ck_crypto_sha384_update(void *state, const uint8_t *input, size_t length);
-int32_t ck_crypto_sha384_final(void *state, uint8_t *output, size_t capacity);
+int32_t ck_crypto_sha384_final(void *state, uint8_t *output);
 /* Internal primitive adapter shared by key_crypto.c and piv_crypto.c. */
 int32_t ck_sm2_exchange(ecc_key_t *key, const uint8_t *input, size_t length, uint8_t *output);
 int32_t ck_crypto_p384_sign(const uint8_t scalar[48], const uint8_t digest[48], uint8_t out[96]);

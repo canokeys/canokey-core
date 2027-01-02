@@ -97,11 +97,10 @@ Platform callback declarations and generated C contracts are in `crates/platform
 entrypoints and their generated header belong to the platform. The crypto ABI in
 `crates/crypto-backend/include/` covers native key and stream adapters in
 `crates/crypto-backend/c/` and the Rust incremental digest adapter in
-`crates/crypto-backend/src/digest.rs`. Digest backend selection (`USE_MBEDCRYPTO`
-PSA versus platform-native SHA-384) lives in the C bridge in `key_crypto.c` so
-both firmware and the host card link the same primitives. C support headers for
-platform code are in
-`include/`. The POSIX-cancellable PC/SC wait is private to `crates/virtual-card/c/`.
+`crates/crypto-backend/src/digest.rs`. `key_crypto.c` selects PSA (`USE_MBEDCRYPTO`) or
+platform-native SHA-384 for both firmware and host builds. C support headers
+for platform code are in `include/`. The POSIX-cancellable PC/SC wait is private
+to `crates/virtual-card/c/`.
 Cryptographic primitives and LittleFS remain
 pinned submodules; neither C applets nor the historical transport stack are linked.
 
