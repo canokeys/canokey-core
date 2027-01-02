@@ -47,6 +47,12 @@ pub(in crate::transport) fn abort(sequence: u8) {
 pub(super) fn abort_sequence() -> Option<u8> {
     u8::try_from(ABORT_SEQUENCE.load(Relaxed)).ok()
 }
+// Reset clears ABORT, so check the generation last. Either event
+// invalidates an outstanding dispatch before it enters the backend.
+#[inline(never)]
+pub(in crate::transport) fn cancelled(generation: u32) -> bool {
+    abort_sequence().is_some() || generation != ck_ccid_io_generation()
+}
 pub(super) fn clear_abort() {
     ABORT_SEQUENCE.store(NO_ABORT, Relaxed);
 }

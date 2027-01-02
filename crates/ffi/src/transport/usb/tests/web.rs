@@ -267,7 +267,7 @@ pub(super) fn scenario() {
     // the controller reads it from submission through the final completion.
     unsafe {
         Foreground::<CallbackProvider>::enter(|mut turn| {
-            assert!(commit_ccid(&mut turn));
+            assert!(commit_ccid(ck_ccid_io_generation(), &mut turn));
         });
         assert_eq!(shared.read(), 0);
         shared.write_bytes(0x5a, DATA_PACKET_BYTES + 1);
@@ -313,15 +313,28 @@ pub(super) fn scenario() {
     #[cfg(feature = "usb-keyboard")]
     assert!(!crate::transport::webusb::blocks_keyboard());
     let before = policy(|p| p.resets);
+    // A CCID-only reset between foreground admission and commit revokes
+    // the old command without revoking the completed WebUSB selection.
+    let stale = ck_ccid_io_generation();
+    setup(
+        INTERFACE_OUT,
+        SET_INTERFACE,
+        0,
+        u16::from(INTERFACES.ccid()),
+        0,
+    );
+    status();
+    assert_ne!(stale, ck_ccid_io_generation());
     // SAFETY: The fixture serializes preemption and the subsequent timeout poll.
     unsafe {
         Foreground::<CallbackProvider>::enter(|mut turn| {
-            assert!(!commit_ccid(&mut turn));
+            assert!(!commit_ccid(ck_ccid_io_generation(), &mut turn));
             policy(|p| p.preemptable = true);
+            assert!(!commit_ccid(stale, &mut turn));
             assert!(allows_hid());
             assert!(block_competitor());
             policy(|p| assert_eq!(p.resets, before));
-            assert!(commit_ccid(&mut turn));
+            assert!(commit_ccid(ck_ccid_io_generation(), &mut turn));
             // Takeover must erase the full reply, including the unfetched tail.
             assert!(
                 core::slice::from_raw_parts(shared, RESPONSE_LIMIT)
@@ -329,7 +342,7 @@ pub(super) fn scenario() {
                     .all(|&byte| byte == 0)
             );
             // The previously released session must not be reset twice.
-            assert!(commit_ccid(&mut turn));
+            assert!(commit_ccid(ck_ccid_io_generation(), &mut turn));
             policy(|p| assert_eq!(p.resets, before + 1));
             assert!(!block_competitor());
         });

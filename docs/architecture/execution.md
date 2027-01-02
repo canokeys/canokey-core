@@ -199,7 +199,11 @@ the queued transfer before dispatch and keep any previous card selection.
 A **mailbox epoch** advances when a class resets. It identifies the
 controller state that admitted a command. The CCID poll keeps the epoch it
 validated in `synchronize`. Substituting a newer one after a reset could make
-an old reply appear current.
+an old reply appear current. A CCID interface reset can leave WebUSB
+configured. Both RX admission and commitment check the original epoch and
+control ABORT under the mask before changing WebUSB ownership. After arming
+the extension timer, the foreground checks again before dispatch. A reset
+during an executing APDU invalidates the reply and cannot undo the command.
 
 ```mermaid
 sequenceDiagram
@@ -210,8 +214,9 @@ sequenceDiagram
     U->>M: Queue OUT bytes and arrival tick
     F->>M: Take packet with expected epoch g
     M-->>F: Bytes and receive tick
-    F->>F: Assemble header and reserve CCID RX
-    F->>F: Commit complete APDU and select reply storage
+    F->>M: Recheck g under mask to reserve CCID RX
+    F->>M: Recheck g under mask to commit complete APDU
+    F->>M: Arm extension timer and check g before dispatch
     F->>C: Execute outside USB mask
     opt Endpoint resets during execution
         U->>M: Stop old transfer and advance epoch

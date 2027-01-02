@@ -203,6 +203,40 @@ fn normal_exchange() {
     poll();
 }
 
+fn reset_before_exchange() {
+    use super::super::{Foreground, Platform, Transport};
+    use crate::callback_provider::CallbackProvider;
+
+    // SAFETY: The fixture owns the idle controller and no Core borrow is live.
+    unsafe {
+        Foreground::<CallbackProvider>::enter(|turn| {
+            let mut backend = Platform {
+                generation: ck_ccid_io_generation(),
+                turn,
+            };
+            let mut command = Transport::new();
+            command.receive_at(&SELECT, now(), &mut backend);
+            command.prepare(false, &mut backend);
+            assert!(command.needs_apdu_buffer());
+            // The first mask after commit arms the extension timer. Inject
+            // a reset and a new-generation OUT just before taking that mask.
+            controller(|c| {
+                c.reset_on_lock = true;
+                c.power_on_lock = true;
+            });
+            let mut reply = [0; super::super::RESPONSE_BYTES];
+            command.execute(false, &mut backend, &mut reply);
+            assert_eq!(reply[8], canokey_protocol::ccid::HARDWARE);
+        });
+    }
+    poll();
+    assert_eq!(ck_ccid_io_pending(), 1);
+    poll();
+    controller(|c| assert_eq!(c.saved[6], POWER[6]));
+    complete();
+    poll();
+}
+
 fn arrivals_during_poll() {
     // A packet published after the pending snapshot waits for the next turn.
     controller(|c| c.power_on_lock = true);
@@ -336,6 +370,7 @@ fn ccid_controller_leases_timer_reset_and_fragmentation() {
     normal_exchange();
     receive_deadlines();
     arrivals_during_poll();
+    reset_before_exchange();
     presence_only_services_status();
     // Even a rejected VERIFY contains plaintext before applet dispatch.
     let verify = [

@@ -102,7 +102,7 @@ impl<P: Provider> Backend for Platform<'_, P> {
         io::now()
     }
     fn abort_pending(&self) -> bool {
-        io::abort_sequence().is_some()
+        io::cancelled(self.generation)
     }
     fn admit(&mut self) -> bool {
         // The shared receiver calls this only after a complete, valid
@@ -112,7 +112,7 @@ impl<P: Provider> Backend for Platform<'_, P> {
         }
         #[cfg(feature = "usb-webusb")]
         {
-            crate::transport::webusb::reserve_ccid(&mut self.turn)
+            crate::transport::webusb::reserve_ccid(self.generation, &mut self.turn)
         }
         #[cfg(not(feature = "usb-webusb"))]
         {
@@ -125,7 +125,7 @@ impl<P: Provider> Backend for Platform<'_, P> {
         }
         #[cfg(feature = "usb-webusb")]
         {
-            crate::transport::webusb::commit_ccid(&mut self.turn)
+            crate::transport::webusb::commit_ccid(self.generation, &mut self.turn)
         }
         #[cfg(not(feature = "usb-webusb"))]
         {
@@ -148,7 +148,7 @@ impl<P: Provider> Backend for Platform<'_, P> {
     fn slot_power(&mut self) -> bool {
         // A refused reset preserves foreign selection and continuations.
         #[cfg(feature = "usb-webusb")]
-        if !crate::transport::webusb::commit_ccid(&mut self.turn) {
+        if !crate::transport::webusb::commit_ccid(self.generation, &mut self.turn) {
             return false;
         }
         self.turn.with_core(|core, p| core.slot_power(p));

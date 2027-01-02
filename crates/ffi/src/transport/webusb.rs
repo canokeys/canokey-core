@@ -352,7 +352,16 @@ pub(super) fn allows_hid() -> bool {
     snapshot(|s| !s.reserved || s.can_yield)
 }
 
-fn ccid_claimable<P: Provider>(bus: &mut Bus, _turn: &mut Foreground<'_, P>) -> Option<bool> {
+fn ccid_claimable<P: Provider>(
+    generation: u32,
+    bus: &mut Bus,
+    _turn: &mut Foreground<'_, P>,
+) -> Option<bool> {
+    // The IRQ can reset CCID alone while WebUSB remains configured.
+    // Check the original generation under the same mask as the handoff.
+    if crate::transport::ccid::io::cancelled(generation) {
+        return None;
+    }
     if !bus.web().apdu_reserved() {
         return Some(false);
     }
@@ -365,11 +374,11 @@ fn ccid_claimable<P: Provider>(bus: &mut Bus, _turn: &mut Foreground<'_, P>) -> 
 }
 
 /// Reserve CCID reception without releasing a completed WebUSB session.
-pub(super) fn reserve_ccid<P: Provider>(turn: &mut Foreground<'_, P>) -> bool {
+pub(super) fn reserve_ccid<P: Provider>(generation: u32, turn: &mut Foreground<'_, P>) -> bool {
     // SAFETY: The mask keeps the reservation and Core ownership snapshots consistent.
     usb_locked(|| unsafe {
         enter(|bus| {
-            let admitted = ccid_claimable(bus, turn).is_some();
+            let admitted = ccid_claimable(generation, bus, turn).is_some();
             bus.web().ccid_waiting |= admitted;
             admitted
         })
@@ -384,9 +393,9 @@ pub(super) fn release_ccid() {
 
 /// Commit a CCID command or power request. Only a completed WebUSB session
 /// with no retained Core workspace can be released. A free bus needs no reset.
-pub(super) fn commit_ccid<P: Provider>(turn: &mut Foreground<'_, P>) -> bool {
+pub(super) fn commit_ccid<P: Provider>(generation: u32, turn: &mut Foreground<'_, P>) -> bool {
     let claim = |bus: &mut Bus| {
-        let release = ccid_claimable(bus, turn)?;
+        let release = ccid_claimable(generation, bus, turn)?;
         let reset = release && bus.web().session == CardSession::Committed;
         // Superseding an uncommitted OUT can drop the reservation while a
         // completed IN still needs erasure. Retire it before every takeover.
