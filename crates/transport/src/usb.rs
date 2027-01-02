@@ -134,11 +134,15 @@ impl<P: Profile<BUFFER>, const BUFFER: usize> Device<P, BUFFER> {
         }
         let zero_value_and_index = s.value == 0x0000 && s.index == 0x0000;
         match (s.kind, s.request) {
-            (DEVICE_IN, GET_DESCRIPTOR) if s.value & 0x00ff == 0x00 && s.index == 0x0000 => {
-                let desc = match (s.value >> 8) as u8 {
-                    DESCRIPTOR_DEVICE => P::DEVICE,
-                    DESCRIPTOR_CONFIGURATION => return Reply::Data(configuration.copy_into(out)),
-                    DESCRIPTOR_STRING => LANGUAGE,
+            (DEVICE_IN, GET_DESCRIPTOR) if s.value & 0x00ff == 0x00 => {
+                let desc = match ((s.value >> 8) as u8, s.index) {
+                    (DESCRIPTOR_DEVICE, 0) => P::DEVICE,
+                    (DESCRIPTOR_CONFIGURATION, 0) => {
+                        return Reply::Data(configuration.copy_into(out));
+                    }
+                    // Windows CCID requests the LANGID table with its own LANGID
+                    // in wIndex during reader startup. String zero is never text.
+                    (DESCRIPTOR_STRING, 0 | LANGUAGE_EN_US) => LANGUAGE,
                     _ => return Reply::Stall,
                 };
                 out[..desc.len()].copy_from_slice(desc);

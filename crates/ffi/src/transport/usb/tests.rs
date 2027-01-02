@@ -338,6 +338,12 @@ fn usb_controller_control_endpoints_mailboxes_and_reset() {
     );
     setup(0x80, GET_DESCRIPTOR, CONFIGURATION_DESCRIPTOR, 0, 9);
     assert_eq!(read_control(&mut bytes), 9);
+    let languages = u16::from_be_bytes([DESCRIPTOR_STRING, 0]);
+    for lang in [0, LANGUAGE_EN_US] {
+        setup(DEVICE_IN, GET_DESCRIPTOR, languages, lang, 255);
+        let len = read_control(&mut bytes);
+        assert_eq!(&bytes[..len], &[4, DESCRIPTOR_STRING, 0x09, 0x04]);
+    }
     let product = option_env!("CANOKEY_USB_PRODUCT").unwrap_or("CanoKey Dev");
     for (index, text) in [
         (STRING_MANUFACTURER, "ACentauri"),
