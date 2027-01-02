@@ -274,9 +274,8 @@ Setting forceChange without a PIN fails. Raising the minimum above the current
 PIN length sets forceChange and revokes the token. Both token-issuance commands
 are blocked until a valid changePIN atomically updates the PIN and clears the
 flag (legacy returns PIN_INVALID; scoped issuance returns PIN_POLICY_VIOLATION).
-While forceChange is set, changePIN rejects a new PIN whose stored SHA-256 prefix
-matches the current PIN with PIN_POLICY_VIOLATION without consuming a retry
-(CTAP 2.3 §6.5.5.6); an unforced changePIN may reuse the current PIN.
+Only a forced changePIN rejects reuse of the current PIN with
+PIN_POLICY_VIOLATION, without consuming a retry (CTAP 2.3 §6.5.5.6).
 The RP list replaces the previous list, including an empty list to clear it.
 Only hashes are persisted; raw RP strings are not needed for extension matching.
 

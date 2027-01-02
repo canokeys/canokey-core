@@ -772,15 +772,18 @@ def run(wire):
     select()
     assertion = call(2, {1: "full.example", 2: assertion_hash, 3: [sm2_handle]})
     verify_sm2(assertion[2] + assertion_hash, assertion[3])
-    # Set forcePINChange via authenticated configuration and verify CTAP 2.3
-    # §6.5.5.6 PIN reuse rejection for both PIN protocols.
-    current_pin = pin
-    next_pin = b"87654321"
-    for protocol in (PinProtocolV1(), PinProtocolV2()):
+
+    def check_pin_change(protocol, current, replacement):
         version = protocol.VERSION
-        public, secret = protocol.encapsulate(call(6, {1: version, 2: 2})[1])
-        hashed = protocol.encrypt(secret, hashlib.sha256(current_pin).digest()[:16])
-        token = protocol.decrypt(secret, call(6, {1: version, 2: 9, 3: public, 6: hashed, 9: 0x20})[2])
+
+        def agree():
+            public, secret = protocol.encapsulate(call(6, {1: version, 2: 2})[1])
+            hashed = protocol.encrypt(secret, hashlib.sha256(current).digest()[:16])
+            return public, secret, {1: version, 2: 9, 3: public, 6: hashed, 9: 0x20}
+
+        # Force a change without raising the minimum, so the old PIN still meets it.
+        _, secret, request = agree()
+        token = protocol.decrypt(secret, call(6, request)[2])
         policy = {3: True}
         message = b"\xff" * 32 + b"\x0d\x03" + cbor.encode(policy)
         call(13, {1: 3, 2: policy, 3: version, 4: protocol.authenticate(token, message)})
@@ -789,21 +792,26 @@ def run(wire):
         wire.command("RESET")
         select()
         assert call(4) == forced
-        public, secret = protocol.encapsulate(call(6, {1: version, 2: 2})[1])
-        hashed = protocol.encrypt(secret, hashlib.sha256(current_pin).digest()[:16])
-        call(6, {1: version, 2: 5, 3: public, 6: hashed}, 0x31)
-        if version == 2:
-            call(6, {1: version, 2: 9, 3: public, 6: hashed, 9: 0x20}, 0x37)
-        encrypted = protocol.encrypt(secret, current_pin.ljust(64, b"\0"))
-        call(6, {1: version, 2: 4, 3: public, 4: protocol.authenticate(secret, encrypted + hashed),
-                 5: encrypted, 6: hashed}, 0x37)
-        assert call(4).get(12) is True
+
+        public, secret, request = agree()
+
+        def change_pin(old, new, status=0):
+            hashed = protocol.encrypt(secret, hashlib.sha256(old).digest()[:16])
+            encrypted = protocol.encrypt(secret, new.ljust(64, b"\0"))
+            call(6, {1: version, 2: 4, 3: public, 4: protocol.authenticate(secret, encrypted + hashed),
+                     5: encrypted, 6: hashed}, status)
+
+        change_pin(current, current, 0x37)
+        assert call(4)[12] is True
         assert call(6, {1: version, 2: 1})[3] == 8
-        encrypted = protocol.encrypt(secret, next_pin.ljust(64, b"\0"))
-        call(6, {1: version, 2: 4, 3: public, 4: protocol.authenticate(secret, encrypted + hashed),
-                 5: encrypted, 6: hashed})
+        call(6, request, 0x37)
+        change_pin(current, replacement)
         assert 12 not in call(4)
-        current_pin = next_pin
+        change_pin(replacement, replacement)
+
+    other_pin = b"87654321"
+    check_pin_change(PinProtocolV1(), pin, other_pin)
+    check_pin_change(PinProtocolV2(), other_pin, pin)
     return {"passed": True, "checks": len(card.checks)}
 
 def main():
