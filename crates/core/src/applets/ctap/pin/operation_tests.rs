@@ -895,7 +895,10 @@ fn token_admission_preserves_primitive_order_and_refreshes_only_successful_use()
                                 session.pin.token().last_used(),
                                 if expected.is_ok() { 7 } else { 1 }
                             );
-                            assert_eq!(session.pin.token().rp_id().is_some(), bound.is_some());
+                            assert_eq!(
+                                session.pin.token().rp_id().copied(),
+                                if expected.is_ok() { Some(rp) } else { bound }
+                            );
                             assert_eq!(session.pin.token().permissions(), granted);
                         }
                     }

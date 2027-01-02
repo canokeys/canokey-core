@@ -530,7 +530,7 @@ fn token_authorization_refresh_and_expiry_follow_successful_uses_across_wrap() {
                 let mut session = Session::new();
                 session.pin.with_token_secret_mut(|secret| secret.fill(7));
                 session.pin.start_token(pin::PERMISSION_CONFIG, start);
-                session.pin.mark_token_used(start);
+                session.pin.bind_token_rp(Some([0x5a; 32]));
                 let mut store = Backend::default();
                 let mut crypto = Backend {
                     expected_message: vec![1, 2, 3],
@@ -570,6 +570,7 @@ fn token_authorization_refresh_and_expiry_follow_successful_uses_across_wrap() {
                         assert_eq!(authorize(&mut session, elapsed, true), Ok(()));
                         assert_eq!(session.pin.token().last_used(), start.wrapping_add(elapsed));
                         assert_eq!(session.pin.token().issued(), start);
+                        assert_eq!(session.pin.token().rp_id(), Some(&[0x5a; 32]));
                     }
                     assert_eq!(
                         authorize(&mut session, 600_000, true),
