@@ -198,7 +198,7 @@ impl WebUsbState {
         match self.transport.receive(usize::from(self.packet_length), now) {
             Some(offset) => Packet::Copy(offset),
             None => {
-                self.abort_control();
+                self.cancel_transfer();
                 Packet::Reject
             }
         }

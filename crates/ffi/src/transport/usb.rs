@@ -207,7 +207,10 @@ impl Bus {
 
     fn stall(&mut self) {
         #[cfg(feature = "usb-webusb")]
-        if self.state().control_web || self.state().phase == Phase::WebReceive {
+        if self.state().phase == Phase::WebReceive {
+            // A malformed OUT cancels only this command, not a previous SELECT.
+            self.web_cancel_command();
+        } else if self.state().control_web {
             self.web_reset(false);
             self.state().control_web = false;
         }
@@ -219,12 +222,14 @@ impl Bus {
         }
     }
 
-    fn status(&mut self, phase: Phase) {
+    fn status(&mut self, phase: Phase) -> bool {
         self.state().phase = phase;
         // SAFETY: The controller does not read any bytes for a status ZLP.
         if unsafe { ck_usb_dcd_write(DIRECTION_IN, core::ptr::null(), 0) } == 0 {
             self.stall();
+            return false;
         }
+        true
     }
 
     fn next_control(&mut self) {
@@ -266,7 +271,8 @@ impl Bus {
         if requested == 0
             && let Some(phase) = zero_phase
         {
-            return self.status(phase);
+            self.status(phase);
+            return;
         }
         self.state().control_in.begin(length, requested);
         self.state().phase = Phase::DataIn;
@@ -544,7 +550,8 @@ impl Bus {
         match reply {
             Reply::Descriptor(source) => {
                 if s.length == 0 {
-                    return self.status(Phase::StatusIn);
+                    self.status(Phase::StatusIn);
+                    return;
                 }
                 state.control_source = source;
                 state.descriptor_active = true;
@@ -577,8 +584,10 @@ impl Bus {
                 self.begin_data_in(usize::from(KEYBOARD_LED_BYTES), s.length, None);
             }
             Reply::Abort(sequence) => {
-                super::ccid::io::abort(sequence);
-                self.status(Phase::StatusIn);
+                // Publish only an accepted control half, still under the IRQ mask.
+                if self.status(Phase::StatusIn) {
+                    super::ccid::io::abort(sequence);
+                }
             }
             Reply::Address(address) => {
                 state.device.address = address;
@@ -609,7 +618,8 @@ impl Bus {
                 #[cfg(feature = "usb-webusb")]
                 if index == INTERFACES.webusb() {
                     self.web_reset(false);
-                    return self.status(Phase::StatusIn);
+                    self.status(Phase::StatusIn);
+                    return;
                 }
                 let pipe = if index == INTERFACES.ccid() {
                     Pipe::Ccid
@@ -804,7 +814,6 @@ impl Bus {
                     if self.web_queue_packet(packet) {
                         return 0; // Main-loop admission releases the FIFO.
                     }
-                    self.web_reset(false);
                     self.stall();
                 }
                 Phase::Led if packet.len() == usize::from(KEYBOARD_LED_BYTES) => {
@@ -852,13 +861,9 @@ impl Bus {
             self.state().phase = Phase::Idle;
             return self.stall();
         }
-        if complete {
-            self.status(Phase::StatusIn);
-            if self.state().phase == Phase::Idle {
-                // The driver refused the status ZLP. Cancel the queued OUT
-                // before the foreground can execute an unacknowledged APDU.
-                self.web_cancel_command();
-            }
+        if complete && !self.status(Phase::StatusIn) {
+            // A refused status ZLP cannot authorize execution of the queued OUT.
+            self.web_cancel_command();
         }
         self.rearm(Pipe::Control);
     }
@@ -924,6 +929,9 @@ pub(super) fn keyboard_idle() {
     usb_locked(|| unsafe { enter(tick) });
 }
 
+/// # Safety
+/// Under the USB mask, lend the readable bytes until the last IN (including
+/// any ZLP) or endpoint reset. A failed submission retains no bytes.
 pub unsafe fn ck_usb_submit(ep: u8, bytes: *const u8, length: u16, zlp: u8) -> i32 {
     let tx = Tx {
         bytes,

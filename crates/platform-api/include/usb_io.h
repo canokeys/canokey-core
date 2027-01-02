@@ -17,6 +17,8 @@ void ck_usb_dcd_close(uint8_t endpoint);
 void ck_usb_dcd_stall(uint8_t endpoint, uint8_t halt);
 void ck_usb_dcd_address(uint8_t address);
 void ck_usb_dcd_receive(uint8_t endpoint);
+/* Copy one packet synchronously. Never retain bytes, including on failure.
+ * A zero-length packet may supply NULL. */
 uint8_t ck_usb_dcd_write(uint8_t endpoint, const uint8_t *bytes, uint16_t length);
 void ck_usb_dcd_ready(uint8_t ready);
 /* Hardware event calls, IRQ masked. OUT returns 1 to release FIFO, 0 to NAK. */
@@ -29,6 +31,8 @@ uint8_t ck_usb_out(uint8_t endpoint, const uint8_t *bytes, uint16_t length);
 /* Packet adapters may call these from masked main loop/timer/USB IRQ. */
 uint8_t ck_usb_configured(void);
 uint8_t ck_usb_tx_idle(uint8_t endpoint);
+/* A successful submission borrows the bytes until the last IN completion
+ * (including any ZLP) or endpoint reset. Keep them readable and unchanged. */
 int32_t ck_usb_submit(uint8_t endpoint, const uint8_t *bytes, uint16_t length, uint8_t zlp);
 void ck_usb_receive(uint8_t endpoint);
 #endif

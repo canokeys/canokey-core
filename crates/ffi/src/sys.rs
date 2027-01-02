@@ -98,6 +98,8 @@ unsafe extern "C" {
     #[cfg(all(feature = "usb-device", not(test)))]
     pub(crate) fn ck_usb_dcd_receive(ep: u8);
     #[cfg(all(feature = "usb-device", not(test)))]
+    // Synchronous packet copy. The driver retains no pointer on success
+    // or failure and accepts a null pointer for a zero-length packet.
     pub(crate) fn ck_usb_dcd_write(ep: u8, bytes: *const u8, length: u16) -> u8;
     #[cfg(all(feature = "usb-device", not(test)))]
     pub(crate) fn ck_usb_dcd_ready(ready: u8);

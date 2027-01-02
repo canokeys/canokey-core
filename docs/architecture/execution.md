@@ -195,6 +195,9 @@ drops an uncommitted reservation. Every successful CCID takeover consumes
 that wipe before writing the reply. Later WebUSB service must leave all
 CCID IN packets intact. If the driver refuses the OUT status packet, cancel
 the queued transfer before dispatch and keep any previous card selection.
+Malformed OUT packets follow the same rule, including stray data on an
+empty command. A CCID control ABORT becomes visible only after the driver
+accepts its status packet, while the USB interrupt is still masked.
 
 A **mailbox epoch** advances when a class resets. It identifies the
 controller state that admitted a command. The CCID poll keeps the epoch it

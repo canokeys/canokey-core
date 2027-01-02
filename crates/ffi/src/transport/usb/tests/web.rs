@@ -441,6 +441,36 @@ pub(super) fn scenario() {
     assert_eq!(read_control(&mut bytes), 2);
     let exchanges = policy(|p| p.exchanges);
     let resets = policy(|p| p.resets);
+    // A zero-length command cannot carry an OUT packet. Conversely an
+    // early zero-length packet cannot finish a nonempty command.
+    for length in [0, 5] {
+        setup(VENDOR_INTERFACE_OUT, 0, 0, interface, length);
+        // SAFETY: The masked controller services EP0. Foreground polls
+        // happen after the IRQ has finished publishing the packet.
+        unsafe {
+            if length == 0 {
+                queue_packet(&SELECT);
+            } else {
+                assert_eq!(ck_usb_out(0, core::ptr::null(), 0), 1);
+            }
+            poll::<CallbackProvider>();
+            controller(|c| assert!(c.halted[0] && c.halted[1]));
+            crate::transport::webusb::assert_packet_erased();
+            poll::<CallbackProvider>();
+        }
+        policy(|p| assert_eq!((p.exchanges, p.resets), (exchanges, resets)));
+        setup(VENDOR_INTERFACE_IN, 2, 0, interface, 1);
+        assert_eq!(read_control(&mut bytes), 1);
+        assert_eq!(bytes[0], STATUS_IDLE);
+    }
+    // With no stray OUT, a zero-length envelope still returns WRONG_LENGTH.
+    begin_command(interface, &[]);
+    // SAFETY: The serialized foreground owns the queued empty command.
+    unsafe { poll::<CallbackProvider>() };
+    status();
+    setup(VENDOR_INTERFACE_IN, 1, 0, interface, 2);
+    assert_eq!(read_control(&mut bytes), 2);
+    assert_eq!(&bytes[..2], &[0x67, 0]);
     let malformed = [0, 0x20, 0, 0, 9, 1, 2, 3, 4, 5, 6, 7, 8];
     send_command(interface, &malformed);
     policy(|p| {

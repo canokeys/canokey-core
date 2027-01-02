@@ -608,6 +608,20 @@ fn usb_controller_control_endpoints_mailboxes_and_reset() {
         assert_eq!(c.data_opens, opens);
     });
 
+    // Only an accepted control status can publish the CCID ABORT.
+    let ccid = u16::from(INTERFACES.ccid());
+    let epoch = ck_ccid_io_generation();
+    controller(|c| c.fail = true);
+    setup(CLASS_INTERFACE_OUT, CCID_ABORT, 0x4200, ccid, 0);
+    controller(|c| assert!(c.halted[0] && c.halted[1]));
+    assert!(!cancelled(epoch));
+    setup(CLASS_INTERFACE_OUT, CCID_ABORT, 0x4200, ccid, 0);
+    status();
+    assert!(cancelled(epoch));
+    setup(INTERFACE_OUT, SET_INTERFACE, 0, ccid, 0);
+    status();
+    assert!(!cancelled(ck_ccid_io_generation()));
+
     // SAFETY: Both resets revoke the outstanding IN lease before payload goes out of scope.
     unsafe {
         let generation = ck_ccid_io_generation();
