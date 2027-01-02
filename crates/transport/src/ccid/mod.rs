@@ -557,7 +557,7 @@ impl<P: Policy> Polling<P> {
                 SLOT_STATUS if length == 0 => {
                     error = 0x00;
                 }
-                TRANSFER if matches!(length, 4 | 5) && header[8..10] == [0x00, 0x00] => {
+                TRANSFER if matches!(length, 4 | 5) => {
                     let apdu = &self.prefix;
                     if apdu[0] == apdu::CLA_FIDO
                         && apdu[1] == POLL_INS

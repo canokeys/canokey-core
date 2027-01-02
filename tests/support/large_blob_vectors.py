@@ -48,7 +48,7 @@ class Transport:
         self.sequence += 1
         header = bytes([command]) + len(body).to_bytes(4, "little") + bytes([0, self.sequence, 0, 0, 0])
         raw = header + body
-        reply = b"\x80" + len(response).to_bytes(4, "little") + bytes([0, self.sequence, 0, 0x81, 0]) + response
+        reply = b"\x80" + len(response).to_bytes(4, "little") + bytes([0, self.sequence, 0, 0, 0]) + response
         for offset in range(0, len(raw), 64):
             self.steps.append(dict(packet=raw[offset:offset + 64].hex(),
                                    expected=reply.hex() if offset + 64 >= len(raw) else ""))

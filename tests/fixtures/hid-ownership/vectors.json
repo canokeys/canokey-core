@@ -19,17 +19,17 @@
         {
           "ccid": "62000000000001000000",
           "expected": "",
-          "expected_ccid": "801100000000010081003bf71100008131fe6543616e6f6b657999"
+          "expected_ccid": "801100000000010000003bf71100008131fe6543616e6f6b657999"
         },
         {
           "ccid": "6f0a000000000200000000a4040005f000000000",
           "expected": "",
-          "expected_ccid": "800200000000020081009000"
+          "expected_ccid": "800200000000020000009000"
         },
         {
           "ccid": "6f0b00000000030000000020000006313233343536",
           "expected": "",
-          "expected_ccid": "800200000000030081009000"
+          "expected_ccid": "800200000000030000009000"
         },
         {
           "hid": "12345678810008010203040506070800000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
@@ -43,7 +43,7 @@
         {
           "ccid": "6f04000000000400000000200000",
           "expected": "",
-          "expected_ccid": "800200000000040081009000"
+          "expected_ccid": "800200000000040000009000"
         }
       ]
     },
@@ -66,17 +66,17 @@
         {
           "ccid": "62000000000001000000",
           "expected": "",
-          "expected_ccid": "801100000000010081003bf71100008131fe6543616e6f6b657999"
+          "expected_ccid": "801100000000010000003bf71100008131fe6543616e6f6b657999"
         },
         {
           "ccid": "6f0a000000000200000000a4040005f000000000",
           "expected": "",
-          "expected_ccid": "800200000000020081009000"
+          "expected_ccid": "800200000000020000009000"
         },
         {
           "ccid": "6f0b00000000030000000020000006313233343536",
           "expected": "",
-          "expected_ccid": "800200000000030081009000"
+          "expected_ccid": "800200000000030000009000"
         },
         {
           "hid": "123456788100c1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -85,7 +85,7 @@
         {
           "ccid": "62000000000004000000",
           "expected": "",
-          "expected_ccid": "8000000000000440e000"
+          "expected_ccid": "8000000000000440c000"
         },
         {
           "hid": "1234567800aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -119,7 +119,7 @@
         {
           "ccid": "6f04000000000500000000200000",
           "expected": "",
-          "expected_ccid": "800200000000050081009000"
+          "expected_ccid": "800200000000050000009000"
         }
       ]
     },
@@ -142,17 +142,17 @@
         {
           "ccid": "62000000000001000000",
           "expected": "",
-          "expected_ccid": "801100000000010081003bf71100008131fe6543616e6f6b657999"
+          "expected_ccid": "801100000000010000003bf71100008131fe6543616e6f6b657999"
         },
         {
           "ccid": "6f0a000000000200000000a4040005f000000000",
           "expected": "",
-          "expected_ccid": "800200000000020081009000"
+          "expected_ccid": "800200000000020000009000"
         },
         {
           "ccid": "6f0b00000000030000000020000006313233343536",
           "expected": "",
-          "expected_ccid": "800200000000030081009000"
+          "expected_ccid": "800200000000030000009000"
         },
         {
           "hid": "123456788100c1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -161,7 +161,7 @@
         {
           "ccid": "63000000000004000000",
           "expected": "",
-          "expected_ccid": "8100000000000440e000"
+          "expected_ccid": "8100000000000440c000"
         },
         {
           "hid": "1234567800aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -195,7 +195,7 @@
         {
           "ccid": "6f04000000000500000000200000",
           "expected": "",
-          "expected_ccid": "800200000000050081009000"
+          "expected_ccid": "800200000000050000009000"
         }
       ]
     },
@@ -218,17 +218,17 @@
         {
           "ccid": "62000000000001000000",
           "expected": "",
-          "expected_ccid": "801100000000010081003bf71100008131fe6543616e6f6b657999"
+          "expected_ccid": "801100000000010000003bf71100008131fe6543616e6f6b657999"
         },
         {
           "ccid": "6f0a000000000200000000a4040005f000000000",
           "expected": "",
-          "expected_ccid": "800200000000020081009000"
+          "expected_ccid": "800200000000020000009000"
         },
         {
           "ccid": "6f0b00000000030000000020000006313233343536",
           "expected": "",
-          "expected_ccid": "800200000000030081009000"
+          "expected_ccid": "800200000000030000009000"
         },
         {
           "hid": "123456788100c1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -237,7 +237,7 @@
         {
           "ccid": "65000000000004000000",
           "expected": "",
-          "expected_ccid": "81000000000004008100"
+          "expected_ccid": "81000000000004000000"
         },
         {
           "hid": "1234567800aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -271,7 +271,7 @@
         {
           "ccid": "6f04000000000500000000200000",
           "expected": "",
-          "expected_ccid": "800200000000050081009000"
+          "expected_ccid": "800200000000050000009000"
         }
       ]
     },
@@ -294,17 +294,17 @@
         {
           "ccid": "62000000000001000000",
           "expected": "",
-          "expected_ccid": "801100000000010081003bf71100008131fe6543616e6f6b657999"
+          "expected_ccid": "801100000000010000003bf71100008131fe6543616e6f6b657999"
         },
         {
           "ccid": "6f0a000000000200000000a4040005f000000000",
           "expected": "",
-          "expected_ccid": "800200000000020081009000"
+          "expected_ccid": "800200000000020000009000"
         },
         {
           "ccid": "6f0b00000000030000000020000006313233343536",
           "expected": "",
-          "expected_ccid": "800200000000030081009000"
+          "expected_ccid": "800200000000030000009000"
         },
         {
           "hid": "123456788100c1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -313,7 +313,7 @@
         {
           "ccid": "6c000000000004000000",
           "expected": "",
-          "expected_ccid": "820700000000040081011110006500fe00"
+          "expected_ccid": "820700000000040000011110006500fe00"
         },
         {
           "hid": "1234567800aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -347,7 +347,7 @@
         {
           "ccid": "6f04000000000500000000200000",
           "expected": "",
-          "expected_ccid": "800200000000050081009000"
+          "expected_ccid": "800200000000050000009000"
         }
       ]
     }

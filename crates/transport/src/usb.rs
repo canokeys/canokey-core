@@ -245,6 +245,24 @@ impl<P: Profile<BUFFER>, const BUFFER: usize> Device<P, BUFFER> {
                 let address = s.index as u8;
                 Reply::Halt(address, s.request == SET_FEATURE)
             }
+            // CCID 1.1 §§5.3.2–3. ICCD advertises no selectable table, but
+            // readers may still query the single fixed value as a LE DWORD.
+            (CLASS_INTERFACE_IN, CCID_GET_CLOCK_FREQUENCIES | CCID_GET_DATA_RATES)
+                if self.configured
+                    && s.index == u16::from(configuration.ccid())
+                    && s.value == 0
+                    && usize::from(s.length) >= size_of::<u32>() =>
+            {
+                use canokey_protocol::ccid::{ICCD_CLOCK_KHZ, ICCD_RATE_BPS};
+                let value = if s.request == CCID_GET_CLOCK_FREQUENCIES {
+                    ICCD_CLOCK_KHZ
+                } else {
+                    ICCD_RATE_BPS
+                };
+                let bytes = value.to_le_bytes();
+                out[..bytes.len()].copy_from_slice(&bytes);
+                Reply::Data(bytes.len())
+            }
             (CLASS_INTERFACE_OUT, CCID_ABORT)
                 if self.configured
                     && s.index == u16::from(configuration.ccid())

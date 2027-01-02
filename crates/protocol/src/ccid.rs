@@ -27,12 +27,15 @@ pub const BAD_SLOT: u8 = 0x05;
 pub const BAD_POWER: u8 = 0x07;
 pub const BAD_LENGTH: u8 = 0x01;
 pub const BAD_RFU2: u8 = 0x08;
-pub const SLOT_BUSY: u8 = 0xe0;
+pub const BAD_RFU3: u8 = 0x09;
+// ICCD 1.0 Table 6.1-9 forbids CCID CMD_SLOT_BUSY (0xe0). Use the
+// vendor-defined range for contention without reporting a card fault.
+pub const SLOT_BUSY: u8 = 0xc0;
 pub const MUTE: u8 = 0xfe; // USB CCID 1.1 bError: ICC_MUTE (ICC did not respond).
 pub const HARDWARE: u8 = 0xfb; // USB CCID 1.1 bError: HW_ERROR (hardware failure).
-// Successful replies put the no-error sentinel in bError.
-// bStatus determines success; bError is interpreted only for failed commands.
-pub const SUCCESS_ERROR: u8 = 0x81;
+// ICCD 1.0 §6.1.2 requires bError zero on success. Time extensions carry
+// their BWT multiplier and failed commands carry an error or field offset.
+pub const SUCCESS_ERROR: u8 = 0x00;
 // ISO 7816-3 ATR: direct convention; seven historical bytes "Canokey".
 // TA1=Fi372/Di1; TD1/TD2 select T=1; TA3=IFSC254, TB3=BWI6/CWI5;
 // TB1/TC1 are zero, and final 0x99 is the XOR check byte TCK.

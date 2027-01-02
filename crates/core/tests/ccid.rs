@@ -97,6 +97,23 @@ fn foreign_hid_owner_after_header_admission_prevents_exchange() {
 }
 
 #[test]
+fn invalid_transfer_fields_drain_without_admission_or_exchange() {
+    let (mut t, mut m) = start();
+    for offset in SPECIFIC_OFFSET..HEADER {
+        let mut wire = frame(TRANSFER, &[0, 3, 0, 0, 0]);
+        wire[offset..HEADER].fill(1);
+        t.receive_at(&wire[..HEADER], 0, &mut m);
+        t.receive_at(&wire[HEADER..], 0, &mut m);
+        let reply = finish(&mut t, &mut m, false);
+        assert_eq!(reply.len(), HEADER);
+        assert_eq!(reply[7], COMMAND_FAILED);
+        assert_eq!(usize::from(reply[8]), offset);
+    }
+    assert_eq!((m.admission_calls, m.commit_calls, m.executions), (0, 0, 0));
+    t.receive_at(&frame(TRANSFER, &[0, 3, 0, 0, 0]), 2, &mut m);
+    assert_eq!(&finish(&mut t, &mut m, false)[HEADER..], &[0x90, 0]);
+}
+#[test]
 fn foreign_refusal_drains_and_stays_latched_when_admission_changes() {
     let (mut t, mut m) = start();
     let wire = frame(TRANSFER, &[0x5a; 120]);
@@ -337,10 +354,10 @@ fn oversized_and_slot_payloads_drain_fully_before_one_reply_and_recover() {
 fn literal_response_families_slot_rfu_and_error_precedence() {
     // command, slot, response family, payload length, status, error, protocol.
     for [command, slot, kind, length, status, error, specific] in [
-        [0x62, 0, 0x80, 17, 0, 0x81, 0],
-        [0x63, 0, 0x81, 0, 1, 0x81, 0],
-        [0x65, 0, 0x81, 0, 1, 0x81, 0],
-        [0x6c, 0, 0x82, 7, 1, 0x81, 1],
+        [0x62, 0, 0x80, 17, 0, 0, 0],
+        [0x63, 0, 0x81, 0, 1, 0, 0],
+        [0x65, 0, 0x81, 0, 1, 0, 0],
+        [0x6c, 0, 0x82, 7, 1, 0, 1],
         [0x6d, 0, 0x82, 0, 0x41, 0, 1],
         [0x61, 0, 0x82, 0, 0x41, 0, 1],
         [0x6b, 0, 0x83, 0, 0x41, 0, 0],
@@ -373,7 +390,7 @@ fn literal_response_families_slot_rfu_and_error_precedence() {
                     } else if length != 0 {
                         1
                     } else if reserved != 0 {
-                        if command == POWER_ON { 8 } else { 7 }
+                        8
                     } else {
                         SUCCESS_ERROR
                     };
@@ -389,7 +406,7 @@ fn pending_in_is_immutable_and_busy_power_preserves_card_context() {
     let cycles = m.power_cycles;
     t.receive(&frame(POWER_OFF, &[]));
     let reply = finish(&mut t, &mut m, true);
-    assert_eq!(reply[7..9], [0x40, 0xe0]);
+    assert_eq!(reply[7..9], [0x40, 0xc0]);
     assert_eq!(m.power_cycles, cycles);
     t.receive(&frame(SLOT_STATUS, &[]));
     assert_eq!(finish(&mut t, &mut m, false)[7], 0);

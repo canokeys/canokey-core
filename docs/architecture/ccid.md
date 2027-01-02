@@ -16,11 +16,21 @@ limit describe an integrated card. The legacy 5 V, 3580 kHz and 9600 bps
 fields are fixed independently of ATR timing. Table 6.1-2 specifies
 `0x01` at offset 7 of IccPowerOn. Legacy CCID hosts may also send `0x00`
 for automatic selection. Other values fail before changing slot ownership.
-Bytes 8 and 9 must be zero.
+Bytes 8 and 9 must be zero. Short XfrBlock requires all three bytes at
+offsets 7–9 to be zero (Table 6.1-6). The receiver reports the first
+nonzero byte in that range and drains the body without acquiring an APDU
+owner. ISO 7816 command chaining remains available within the APDU.
+
+Successful responses set bError to zero (§6.1.2). Time extensions carry
+their BWT multiplier. A busy slot uses the vendor-defined error `0xC0`
+because Table 6.1-9 excludes the CCID busy code `0xE0`. A paired CCID
+ABORT retains CCID's CMD_ABORTED for the interrupted command.
 
 For compatibility with CCID drivers the device also handles GetSlotStatus,
-GetParameters, repeated PowerOn and ABORT. It has no adjustable clock or
-data rate. USB suspend preserves the logical session.
+GetParameters, repeated PowerOn and ABORT. GET_CLOCK_FREQUENCIES and
+GET_DATA_RATES each return one little-endian DWORD with the fixed descriptor
+value when the host provides at least four bytes. The ICCD table counts
+remain zero. USB suspend preserves the logical session.
 
 GetParameters returns `11 10 00 65 00 fe 00` (hexadecimal): Fi/Di,
 T=1 direct convention/checksum, guard time, BWI/CWI, clock stop, IFSC and NAD

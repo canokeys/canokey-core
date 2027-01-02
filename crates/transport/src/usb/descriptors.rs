@@ -66,6 +66,9 @@ pub struct Configuration<const CAPACITY: usize> {
 }
 impl<const CAPACITY: usize> Configuration<CAPACITY> {
     pub const fn new(composition: Composition) -> Self {
+        Self::with_ccid_string(composition, 0)
+    }
+    pub const fn with_ccid_string(composition: Composition, ccid_string: u8) -> Self {
         let length = CONFIGURATION_BYTES
             + CCID_INTERFACE_BYTES
             + HID_INTERFACE_BYTES
@@ -117,7 +120,7 @@ impl<const CAPACITY: usize> Configuration<CAPACITY> {
             CLASS_CCID,
             0x00,
             0x00,
-            0x00,
+            ccid_string,
         ]);
         descriptor.ccid(composition.maximum_ccid_message_bytes);
         descriptor.endpoints(composition.ccid, TRANSFER_BULK, 0x00);

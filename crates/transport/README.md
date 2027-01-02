@@ -30,7 +30,8 @@ accounting. Neither mechanism enables extended CCID admission.
   synchronous borrowed IO; `Polling` is a static, pure product capability.
   `NoPolling` has no state. A polling completion cannot enter an application.
 - `nfc_provision` configures and verifies the NFC EEPROM through borrowed IO.
-- `usb::Device<P, BUFFER>` validates standard, HID and CCID ABORT requests.
+- `usb::Device<P, BUFFER>` validates standard and HID requests, CCID ABORT
+  and the fixed clock and data rate queries.
   `Profile` supplies identity, bounded idle state, reset policy
   and optional discovery handles. `Configuration` supplies installed interfaces,
   endpoints and HID reports. Both are trusted static product capabilities:

@@ -14,32 +14,31 @@ impl Policy for ShortApdu {
     const SUCCESS_ERROR: u8 = SUCCESS_ERROR;
     const WRITE_PARAMETERS: bool = false;
     fn validate(header: &[u8; HEADER], receive_error: u8) -> u8 {
-        // Slot and control-envelope errors precede transport input rejection.
         let command = header[0];
-        let reserved = match command {
-            POWER_ON => 2,
-            POWER_OFF | SLOT_STATUS | GET_PARAMETERS | ABORT => 3,
-            _ => 0,
-        };
-        if header[SLOT_OFFSET] != 0x00 {
-            BAD_SLOT
-        } else if reserved != 0 && payload_length(header) != 0 {
-            BAD_LENGTH
-        } else if reserved != 0
-            && (header[8] != 0x00
-                || header[9] != 0x00
-                || (reserved == 3 && header[SPECIFIC_OFFSET] != 0x00))
-        {
-            if reserved == 2 { BAD_RFU2 } else { BAD_POWER }
-        } else if receive_error != 0x00 {
-            receive_error
-        } else if command == POWER_ON
-            // ICCD requires 0x01. Also accept CCID automatic selection from legacy hosts.
-            && !matches!(header[SPECIFIC_OFFSET], ICCD_POWER_ON_RESERVED | 0x00)
-        {
+        if header[SLOT_OFFSET] != 0 {
+            return BAD_SLOT;
+        }
+        match command {
+            POWER_ON | POWER_OFF | SLOT_STATUS | GET_PARAMETERS | ABORT => {
+                if payload_length(header) != 0 {
+                    return BAD_LENGTH;
+                }
+            }
+            TRANSFER if receive_error == 0 => {}
+            _ => return receive_error,
+        }
+        // ICCD 1.0 Tables 6.1-2, 6.1-4 and 6.1-6. Only PowerOn permits
+        // 0x01 at byte 7. Keep legacy automatic selection (0x00) there.
+        // Short XfrBlock has no BWI override or CCID-level chaining.
+        let specific = header[SPECIFIC_OFFSET];
+        if specific != 0 && !(command == POWER_ON && specific == ICCD_POWER_ON_RESERVED) {
             BAD_POWER
+        } else if header[8] != 0 {
+            BAD_RFU2
+        } else if header[9] != 0 {
+            BAD_RFU3
         } else {
-            0x00
+            receive_error
         }
     }
 }

@@ -32,7 +32,7 @@
         {
           "expected": "",
           "poll": true,
-          "expected_ccid": "801100000000010081003bf71100008131fe6543616e6f6b657999"
+          "expected_ccid": "801100000000010000003bf71100008131fe6543616e6f6b657999"
         },
         {
           "expected": "",
@@ -117,7 +117,7 @@
         {
           "expected": "",
           "poll": true,
-          "expected_ccid": "801100000000010081003bf71100008131fe6543616e6f6b657999"
+          "expected_ccid": "801100000000010000003bf71100008131fe6543616e6f6b657999"
         },
         {
           "expected": "",

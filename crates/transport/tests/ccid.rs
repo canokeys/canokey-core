@@ -63,10 +63,36 @@ fn polling_rejects_reserved_control_fields_before_power_changes() {
                 poll.feed(&header[index..], 1, false, &mut out),
                 Some(HEADER)
             );
-            assert_eq!(out[8], BAD_POWER);
+            assert_eq!(usize::from(out[8]), index);
             assert!(!poll.ended);
         }
     }
+}
+
+#[test]
+fn invalid_transfer_cannot_cancel_a_presence_wait() {
+    let mut poll = Polling::<ShortApdu>::new();
+    let mut out = [0; HEADER + 3];
+    let mut header = [0; HEADER];
+    header[0] = TRANSFER;
+    header[1] = 4;
+    for index in SPECIFIC_OFFSET..HEADER {
+        header[index] = 1;
+        assert_eq!(poll.feed(&header, 0, true, &mut out), None);
+        assert_eq!(
+            poll.feed(&[0x80, 0x11, 0x11, 0x00], 0, true, &mut out),
+            Some(HEADER)
+        );
+        assert_eq!((out[7], usize::from(out[8])), (COMMAND_FAILED, index));
+        assert!(!poll.cancelled);
+        header[index] = 0;
+    }
+    assert_eq!(poll.feed(&header, 2, true, &mut out), None);
+    assert_eq!(
+        poll.feed(&[0x80, 0x11, 0x00, 0x00], 3, true, &mut out),
+        Some(HEADER + 3)
+    );
+    assert_eq!(out[HEADER..], [0x02, 0x91, 0x00]);
 }
 
 #[test]

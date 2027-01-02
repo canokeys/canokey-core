@@ -164,7 +164,7 @@ class Usb(Nfc):
         reply = result["BULK"]
         assert len(reply) >= 10 and reply[0] == 0x80
         assert int.from_bytes(reply[1:5], "little") == len(reply) - 10
-        assert reply[5:10] == bytes([0, self.sequence, 0, 0x81, 0]), reply.hex()
+        assert reply[5:10] == bytes([0, self.sequence, 0, 0, 0]), reply.hex()
         return reply[10:]
 
     def web(self, body):

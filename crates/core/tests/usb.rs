@@ -4,9 +4,10 @@ use canokey_core::runtime::usb::{
     descriptors::{Configuration, Interfaces},
 };
 use canokey_protocol::usb::{
-    CCID_ABORT, CLASS_INTERFACE_IN, CLASS_INTERFACE_OUT, CLEAR_FEATURE, CONTROL_BUFFER_BYTES,
-    DATA_PACKET_BYTES, DEVICE_OUT, ENDPOINT_OUT, EP_CCID, EP_CCID_IN, EP_HID, EP_HID_IN,
-    EP_KEYBOARD, EP_KEYBOARD_IN, HID_GET_REPORT, SET_CONFIGURATION, SET_FEATURE, Setup,
+    CCID_ABORT, CCID_GET_CLOCK_FREQUENCIES, CCID_GET_DATA_RATES, CLASS_INTERFACE_IN,
+    CLASS_INTERFACE_OUT, CLEAR_FEATURE, CONTROL_BUFFER_BYTES, DATA_PACKET_BYTES, DEVICE_OUT,
+    ENDPOINT_OUT, EP_CCID, EP_CCID_IN, EP_HID, EP_HID_IN, EP_KEYBOARD, EP_KEYBOARD_IN,
+    HID_GET_REPORT, SET_CONFIGURATION, SET_FEATURE, Setup,
 };
 fn request(kind: u8, request: u8, value: u16, index: u16, length: u16) -> Setup {
     Setup {
@@ -265,6 +266,42 @@ fn hid_idle_leds_and_rejected_class_requests() {
         request(0x21, 11, 0, 2, 0),
     ] {
         assert_eq!(d.setup(&configuration, s, false, &mut b), Reply::Stall);
+    }
+}
+
+#[test]
+fn ccid_queries_require_a_configured_interface_and_room_for_a_dword() {
+    let configuration = Configuration::new(Interfaces {
+        webusb: false,
+        hid: true,
+        keyboard: false,
+    });
+    let mut d = Device::new();
+    d.address = 1;
+    let mut b = [0; CONTROL_BUFFER_BYTES];
+    for (query, value) in [
+        (CCID_GET_CLOCK_FREQUENCIES, 3580u32),
+        (CCID_GET_DATA_RATES, 9600),
+    ] {
+        let get = request(CLASS_INTERFACE_IN, query, 0, 1, 256);
+        d.configured = false;
+        assert_eq!(d.setup(&configuration, get, false, &mut b), Reply::Stall);
+        d.configured = true;
+        assert_eq!(d.setup(&configuration, get, false, &mut b), Reply::Data(4));
+        assert_eq!(b[..4], value.to_le_bytes());
+        for invalid in [
+            Setup { length: 3, ..get },
+            Setup { value: 1, ..get },
+            Setup {
+                index: 0x101,
+                ..get
+            },
+        ] {
+            assert_eq!(
+                d.setup(&configuration, invalid, false, &mut b),
+                Reply::Stall
+            );
+        }
     }
 }
 #[test]

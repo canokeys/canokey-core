@@ -132,7 +132,11 @@ impl Configuration {
     pub const fn new(interfaces: Interfaces) -> Self {
         Self {
             interfaces,
-            descriptor: common::Configuration::new(interfaces.composition()),
+            // Windows uses iInterface as the PC/SC reader name. Keep the product model.
+            descriptor: common::Configuration::with_ccid_string(
+                interfaces.composition(),
+                STRING_PRODUCT,
+            ),
         }
     }
     pub fn copy_into(&self, out: &mut [u8; CONTROL_BUFFER_BYTES]) -> usize {
