@@ -77,6 +77,15 @@ enum Packet {
     Copy(usize),
 }
 
+// A completed WebUSB session can lend the bus without revoking its card
+// selection. A pending CCID claim still blocks the keyboard independently.
+#[derive(Clone, Copy, PartialEq)]
+enum Access {
+    Free,
+    Yieldable,
+    Busy,
+}
+
 impl WebUsbState {
     fn discard_packet(&mut self) {
         canokey_platform_api::MemoryBackend.wipe(&mut self.packet);
@@ -144,24 +153,21 @@ impl WebUsbState {
         })
     }
 
-    fn apdu_reserved(&self) -> bool {
-        self.cleanup
-            || self.clear_input
-            || self.session != CardSession::Idle
-            || self.transport.busy()
-    }
-
-    #[cfg(any(feature = "ctap", test))]
-    fn reserved(&self) -> bool {
-        self.ccid_waiting || self.apdu_reserved()
-    }
-
-    fn can_yield(&self) -> bool {
-        !self.cleanup
-            && !self.clear_input
+    // Share the state checks between the foreground snapshot and CCID takeover.
+    #[inline(never)]
+    fn access(&self) -> Access {
+        if self.cleanup || self.clear_input {
+            Access::Busy
+        } else if self.session == CardSession::Idle && !self.transport.busy() {
+            Access::Free
+        } else if self.session != CardSession::Idle
             && !self.waiting
-            && self.session != CardSession::Idle
             && self.transport.completed_transaction()
+        {
+            Access::Yieldable
+        } else {
+            Access::Busy
+        }
     }
 
     fn take_cleanup(&mut self) -> (bool, bool) {
@@ -284,18 +290,6 @@ impl Bus {
         self.web().transport.completed(now);
     }
 
-    #[inline(always)]
-    fn web_flags(&mut self) -> Flags {
-        let s = self.web();
-        Flags {
-            #[cfg(any(feature = "ctap", test))]
-            reserved: s.reserved(),
-            #[cfg(any(feature = "ctap", test))]
-            can_yield: s.can_yield(),
-            execution: s.transport.execution_live().map(|live| live && !s.cleanup),
-        }
-    }
-
     fn service_web_reset(&mut self) -> (bool, bool) {
         if !self.web().cleanup {
             let now = self.web_now();
@@ -308,21 +302,24 @@ impl Bus {
     }
 }
 
-struct Flags {
-    #[cfg(any(feature = "ctap", test))]
-    reserved: bool,
-    #[cfg(any(feature = "ctap", test))]
-    can_yield: bool,
-    execution: Option<bool>,
+#[cfg(any(feature = "ctap", feature = "usb-keyboard", test))]
+struct Admission {
+    access: Access,
+    ccid_waiting: bool,
 }
 
-// Specialize each query so the compiler can omit unused flags.
-#[inline(always)]
-fn snapshot<R>(read: impl FnOnce(Flags) -> R) -> R {
-    usb_locked(|| {
-        // SAFETY: The mask excludes EP0 writes. Both the Bus and mailbox
-        // loans end before the reader receives the copied flags.
-        read(unsafe { enter(Bus::web_flags) })
+#[cfg(any(feature = "ctap", feature = "usb-keyboard", test))]
+#[inline(never)]
+fn snapshot() -> Admission {
+    // SAFETY: Only copy admission state while the USB IRQ is masked.
+    usb_locked(|| unsafe {
+        enter(|bus| {
+            let s = bus.web();
+            Admission {
+                access: s.access(),
+                ccid_waiting: s.ccid_waiting,
+            }
+        })
     })
 }
 
@@ -330,26 +327,23 @@ fn snapshot<R>(read: impl FnOnce(Flags) -> R) -> R {
 /// call waits in the FIFO mailbox and cannot touch the shared byte buffer.
 #[cfg(any(feature = "usb-hid", test))]
 pub(super) fn block_competitor() -> bool {
-    snapshot(|s| s.reserved)
+    let s = snapshot();
+    s.ccid_waiting || s.access != Access::Free
 }
 
 /// A retained card selection alone does not own keyboard output.
 /// Core still inhibits sampling during chained input and pending responses.
 #[cfg(feature = "usb-keyboard")]
 pub(super) fn blocks_keyboard() -> bool {
-    // SAFETY: Only inspect the EP0 mailbox while the USB IRQ is masked.
-    usb_locked(|| unsafe {
-        enter(|bus| {
-            let s = bus.web();
-            s.ccid_waiting || (s.apdu_reserved() && !s.can_yield())
-        })
-    })
+    let s = snapshot();
+    s.ccid_waiting || s.access == Access::Busy
 }
 
 /// HID may borrow a completed card session. Core decides which grants survive.
 #[cfg(any(feature = "ctap", test))]
 pub(super) fn allows_hid() -> bool {
-    snapshot(|s| !s.reserved || s.can_yield)
+    let s = snapshot();
+    s.access == Access::Yieldable || (!s.ccid_waiting && s.access == Access::Free)
 }
 
 fn ccid_claimable<P: Provider>(
@@ -362,15 +356,12 @@ fn ccid_claimable<P: Provider>(
     if crate::transport::ccid::io::cancelled(generation) {
         return None;
     }
-    if !bus.web().apdu_reserved() {
-        return Some(false);
+    match bus.web().access() {
+        Access::Free => Some(false),
+        // SAFETY: No WebUSB borrow remains and this foreground turn owns Core.
+        Access::Yieldable if unsafe { can_preempt() } => Some(true),
+        _ => None,
     }
-    // SAFETY: The exclusive foreground turn excludes Core access and the
-    // WebUSB borrow ends before querying retained Core state.
-    if !bus.web().can_yield() || !unsafe { can_preempt() } {
-        return None;
-    }
-    Some(true)
 }
 
 /// Reserve CCID reception without releasing a completed WebUSB session.
@@ -545,7 +536,13 @@ pub unsafe fn poll<P: Provider>() {
 }
 
 pub(super) fn progress() -> Option<bool> {
-    snapshot(|s| s.execution)
+    // SAFETY: Only copy the execution status under the IRQ mask.
+    usb_locked(|| unsafe {
+        enter(|bus| {
+            let s = bus.web();
+            s.transport.execution_live().map(|live| live && !s.cleanup)
+        })
+    })
 }
 
 fn reset_card<P: Provider>(turn: &mut Foreground<'_, P>) {

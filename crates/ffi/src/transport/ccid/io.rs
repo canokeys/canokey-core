@@ -121,7 +121,6 @@ fn if_current<T>(epoch: u32, run: impl FnOnce() -> T) -> Option<T> {
 
 /// Consume the static output loan. The endpoint can retain its cursor until
 /// completion or reset. Return true if ABORT replaced a committed APDU reply.
-#[inline(always)]
 pub(super) fn submit_reply(
     generation: u32,
     transport: &mut super::Transport,
