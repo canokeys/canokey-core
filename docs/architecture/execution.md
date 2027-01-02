@@ -162,6 +162,33 @@ can be rearmed by the class receive entry point. EP0 belongs to control traffic.
 | New SETUP | Replace both banks to start a new control transfer. | Preserve unrelated transfers unless the request resets them. |
 | Early OUT status during a control read | Retire only the outstanding IN transfer. | Keep the data pipes running. |
 
+### EP0 reply lifetime
+
+The buffered Rust API copies descriptors into the caller's array. The device
+uses the same request decoder with a smaller writable buffer. Configuration,
+HID descriptors and the empty CTAPHID report live in Flash. Device and string
+descriptors use the local buffer. Discovery replies are generated a packet at
+a time. A WebUSB reply keeps its separate session lease.
+
+```mermaid
+sequenceDiagram
+    participant H as Host
+    participant B as USB controller
+    participant F as Driver FIFO
+    H->>B: SETUP
+    B->>B: Retire previous banks and select source
+    loop Each IN packet, including a required ZLP
+        B->>F: Copy up to 16 bytes synchronously
+        F-->>B: IN completion
+    end
+    B->>B: Release source and await status
+    H->>B: OUT status
+```
+
+A new SETUP, early status or reset can interrupt the loop. No FIFO write
+retains a Rust slice. A driver that defers reading the pointer would break
+this contract, including the keyboard wipe below.
+
 ### Keyboard press and release
 
 The foreground checks the keyboard epoch while USB is masked. The driver

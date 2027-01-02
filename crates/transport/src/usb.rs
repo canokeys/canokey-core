@@ -104,6 +104,14 @@ pub enum Reply<D> {
     ReceiveLed,
     Stall,
 }
+/// Immutable sources that a USB controller can stream instead of copying
+/// into the writable control buffer.
+#[derive(Clone, Copy)]
+pub enum Descriptor {
+    Configuration,
+    Static(&'static [u8]),
+}
+
 pub struct Device<P: Profile<BUFFER>, const BUFFER: usize> {
     pub address: u8,
     pub configured: bool,
@@ -129,6 +137,30 @@ impl<P: Profile<BUFFER>, const BUFFER: usize> Device<P, BUFFER> {
         stalled: bool,
         out: &mut [u8; BUFFER],
     ) -> Reply<P::Descriptor> {
+        self.setup_with(configuration, s, stalled, out, |source, out| match source {
+            Descriptor::Configuration => configuration.copy_into(out),
+            Descriptor::Static(bytes) => {
+                out[..bytes.len()].copy_from_slice(bytes);
+                bytes.len()
+            }
+        })
+    }
+
+    /// Select a buffered or streamed reply for immutable descriptors.
+    /// The callback selects the source and returns the full length for
+    /// Reply::Data. The local buffer holds device, string and class replies.
+    /// Strings are truncated to fit it.
+    pub fn setup_with<const N: usize>(
+        &mut self,
+        configuration: &P::Configuration,
+        s: Setup,
+        stalled: bool,
+        out: &mut [u8; N],
+        describe: impl FnOnce(Descriptor, &mut [u8; N]) -> usize,
+    ) -> Reply<P::Descriptor> {
+        if N < P::DEVICE.len() || N < LANGUAGE.len() {
+            return Reply::Stall;
+        }
         if let Some(descriptor) = self.policy.discovery(configuration, s) {
             return Reply::Descriptor(descriptor);
         }
@@ -138,7 +170,7 @@ impl<P: Profile<BUFFER>, const BUFFER: usize> Device<P, BUFFER> {
                 let desc = match ((s.value >> 8) as u8, s.index) {
                     (DESCRIPTOR_DEVICE, 0) => P::DEVICE,
                     (DESCRIPTOR_CONFIGURATION, 0) => {
-                        return Reply::Data(configuration.copy_into(out));
+                        return Reply::Data(describe(Descriptor::Configuration, out));
                     }
                     // Windows CCID requests the LANGID table with its own LANGID
                     // in wIndex during reader startup. String zero is never text.
@@ -271,18 +303,19 @@ impl<P: Profile<BUFFER>, const BUFFER: usize> Device<P, BUFFER> {
             {
                 Reply::Abort(s.value.to_le_bytes()[1])
             }
-            _ => self.hid(configuration, s, out),
+            _ => self.hid(configuration, s, out, describe),
         }
     }
     fn valid_endpoint(&self, configuration: &P::Configuration, endpoint: u16) -> bool {
         configuration.endpoint(endpoint)
             && (endpoint & u16::from(ENDPOINT_NUMBER_MASK) == 0x0000 || self.configured)
     }
-    fn hid(
+    fn hid<const N: usize>(
         &mut self,
         configuration: &P::Configuration,
         s: Setup,
-        out: &mut [u8; BUFFER],
+        out: &mut [u8; N],
+        describe: impl FnOnce(Descriptor, &mut [u8; N]) -> usize,
     ) -> Reply<P::Descriptor> {
         if !self.configured {
             return Reply::Stall;
@@ -297,8 +330,7 @@ impl<P: Profile<BUFFER>, const BUFFER: usize> Device<P, BUFFER> {
                     DESCRIPTOR_HID_REPORT => hid.report,
                     _ => return Reply::Stall,
                 };
-                out[..bytes.len()].copy_from_slice(bytes);
-                Reply::Data(bytes.len())
+                Reply::Data(describe(Descriptor::Static(bytes), out))
             }
             (CLASS_INTERFACE_IN, HID_GET_REPORT) if s.length != 0 => match s.value {
                 HID_INPUT_REPORT if hid.keyboard_leds => Reply::KeyboardReport,
@@ -306,8 +338,7 @@ impl<P: Profile<BUFFER>, const BUFFER: usize> Device<P, BUFFER> {
                 HID_INPUT_REPORT => {
                     // CTAPHID messages are single-delivery interrupt traffic.
                     // Never replay application bytes over the control pipe.
-                    out[..DATA_PACKET_BYTES].fill(0);
-                    Reply::Data(DATA_PACKET_BYTES)
+                    Reply::Data(describe(Descriptor::Static(&[0; DATA_PACKET_BYTES]), out))
                 }
                 _ => Reply::Stall,
             },

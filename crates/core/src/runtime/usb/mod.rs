@@ -13,6 +13,34 @@ pub type Device = canokey_transport::usb::Device<CanoKey, CONTROL_BUFFER_BYTES>;
 /// completed GET RESPONSE continuations. Polling status never renews a reply.
 pub const REPLY_TIMEOUT_MS: u32 = 30_000;
 
+const PRODUCT: &[u8] = match option_env!("CANOKEY_USB_PRODUCT") {
+    Some(product) => product.as_bytes(),
+    None => b"CanoKey Dev",
+};
+const MANUFACTURER: &[u8] = b"ACentauri";
+const WEBUSB: &[u8] = b"WebUSB";
+/// Keep only mutable descriptors in RAM. Preserve the normal USB string
+/// limit even when a board supplies a longer custom product name.
+pub const CONTROL_SCRATCH_BYTES: usize = {
+    let mut bytes = descriptors::DEVICE.len();
+    let mut i = 0;
+    let strings = [PRODUCT, MANUFACTURER, WEBUSB];
+    while i < strings.len() {
+        let length = 2 + 2 * strings[i].len();
+        if bytes < length {
+            bytes = length;
+        }
+        i += 1;
+    }
+    assert!(bytes >= EP0_PACKET_BYTES);
+    assert!(KEYBOARD_PACKET_BYTES <= EP0_PACKET_BYTES);
+    if bytes > CONTROL_BUFFER_BYTES {
+        CONTROL_BUFFER_BYTES
+    } else {
+        bytes
+    }
+};
+
 pub struct CanoKey {
     idle: [u8; 2],
     pub leds: u8,
@@ -49,12 +77,9 @@ impl Profile<CONTROL_BUFFER_BYTES> for CanoKey {
     }
     fn string(index: u8, configuration: &Configuration) -> Option<&'static [u8]> {
         match index {
-            STRING_MANUFACTURER => Some(b"ACentauri"),
-            STRING_PRODUCT => Some(match option_env!("CANOKEY_USB_PRODUCT") {
-                Some(product) => product.as_bytes(),
-                None => b"CanoKey Dev",
-            }),
-            STRING_WEBUSB if configuration.interfaces().webusb => Some(b"WebUSB"),
+            STRING_MANUFACTURER => Some(MANUFACTURER),
+            STRING_PRODUCT => Some(PRODUCT),
+            STRING_WEBUSB if configuration.interfaces().webusb => Some(WEBUSB),
             _ => None,
         }
     }

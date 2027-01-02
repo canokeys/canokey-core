@@ -139,6 +139,9 @@ impl Configuration {
             ),
         }
     }
+    pub fn as_bytes(&self) -> &[u8] {
+        self.descriptor.as_bytes()
+    }
     pub fn copy_into(&self, out: &mut [u8; CONTROL_BUFFER_BYTES]) -> usize {
         self.descriptor.copy_into(out)
     }

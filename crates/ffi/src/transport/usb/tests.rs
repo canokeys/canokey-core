@@ -222,6 +222,61 @@ fn read_control(output: &mut [u8]) -> usize {
     assert_eq!(unsafe { ck_usb_out(0, core::ptr::null(), 0) }, 1);
     n
 }
+// The buffered host API is the reference for bytes, truncation and full packets.
+fn compare_control_replies() {
+    let mut device = Device::new();
+    device.address = ADDRESS;
+    device.configured = true;
+    let mut check = |kind, request, value, index| {
+        let mut expected = [0xa5; CONTROL_BUFFER_BYTES];
+        let packet = Setup {
+            kind,
+            request,
+            value,
+            index,
+            length: 255,
+        };
+        let Reply::Data(n) = device.setup(&CONFIGURATION, packet, false, &mut expected) else {
+            panic!("expected buffered data for {value:#x}");
+        };
+        let full = u16::try_from(n).unwrap();
+        for length in [0, 1, 15, 16, 17, full - 1, full, 255] {
+            if length == 0 && request == HID_GET_REPORT {
+                continue;
+            }
+            setup(kind, request, value, index, length);
+            if length == 0 {
+                status();
+                continue;
+            }
+            let mut actual = [0; CONTROL_BUFFER_BYTES];
+            let received = read_control(&mut actual);
+            assert_eq!(&actual[..received], &expected[..n.min(usize::from(length))]);
+        }
+    };
+    check(DEVICE_IN, GET_DESCRIPTOR, DEVICE_DESCRIPTOR, 0);
+    check(DEVICE_IN, GET_DESCRIPTOR, CONFIGURATION_DESCRIPTOR, 0);
+    check(
+        DEVICE_IN,
+        GET_DESCRIPTOR,
+        0x0300 | u16::from(STRING_PRODUCT),
+        LANGUAGE_EN_US,
+    );
+    #[cfg(feature = "usb-hid")]
+    {
+        let index = u16::from(INTERFACES.ctap());
+        check(INTERFACE_IN, GET_DESCRIPTOR, 0x2100, index);
+        check(INTERFACE_IN, GET_DESCRIPTOR, REPORT_DESCRIPTOR, index);
+        check(CLASS_INTERFACE_IN, HID_GET_REPORT, 0x0100, index);
+    }
+    #[cfg(feature = "usb-keyboard")]
+    {
+        let index = u16::from(INTERFACES.keyboard());
+        check(INTERFACE_IN, GET_DESCRIPTOR, 0x2100, index);
+        check(INTERFACE_IN, GET_DESCRIPTOR, REPORT_DESCRIPTOR, index);
+    }
+}
+
 fn bus_reset() {
     controller(|c| {
         c.pending.fill(false);
@@ -315,6 +370,7 @@ fn usb_controller_control_endpoints_mailboxes_and_reset() {
 
     controller(|c| c.masked = 1);
     configure();
+    compare_control_replies();
     let mut bytes = [0; 256];
     let packet = [0xa5; 64]; // Retained interrupt OUT data, including its entire tail.
     setup(0x80, GET_DESCRIPTOR, DEVICE_DESCRIPTOR, 0, 255);
@@ -352,7 +408,8 @@ fn usb_controller_control_endpoints_mailboxes_and_reset() {
         let value = u16::from_be_bytes([DESCRIPTOR_STRING, index]);
         setup(DEVICE_IN, GET_DESCRIPTOR, value, LANGUAGE_EN_US, 255);
         let len = read_control(&mut bytes);
-        assert_eq!(len, 2 + 2 * text.encode_utf16().count());
+        let expected = text.encode_utf16().take((CONTROL_BUFFER_BYTES - 2) / 2);
+        assert_eq!(len, 2 + 2 * expected.clone().count());
         assert_eq!(usize::from(bytes[0]), len);
         assert_eq!(bytes[1], DESCRIPTOR_STRING);
         assert!(
@@ -362,7 +419,7 @@ fn usb_controller_control_endpoints_mailboxes_and_reset() {
                 .iter()
                 .copied()
                 .map(u16::from_le_bytes)
-                .eq(text.encode_utf16())
+                .eq(expected)
         );
     }
     setup(0x80, GET_DESCRIPTOR, CONFIGURATION_DESCRIPTOR, 0, 255);

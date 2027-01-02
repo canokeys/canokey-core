@@ -207,8 +207,11 @@ impl<const CAPACITY: usize> Configuration<CAPACITY> {
             index += 1;
         }
     }
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.bytes[..self.length]
+    }
     pub fn copy_into(&self, out: &mut [u8; CAPACITY]) -> usize {
-        out[..self.length].copy_from_slice(&self.bytes[..self.length]);
+        out[..self.length].copy_from_slice(self.as_bytes());
         self.length
     }
 }

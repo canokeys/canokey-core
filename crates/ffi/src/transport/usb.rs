@@ -6,6 +6,7 @@ use crate::transport::usb_locked;
 #[cfg(test)]
 pub(crate) mod tests;
 use canokey_protocol::usb::*;
+use canokey_transport::usb::{Descriptor, Reply};
 // Two halt bits per endpoint: OUT then IN, including EP0.
 const HALT_BITS_PER_ENDPOINT: u8 = 2;
 const HALT_PAIR_MASK: u8 = 0x03;
@@ -14,7 +15,7 @@ fn halt_bit(ep: u8) -> u8 {
     1 << ((ep & ENDPOINT_NUMBER_MASK) * HALT_BITS_PER_ENDPOINT + (ep >> 7))
 }
 use canokey_core::runtime::usb::{
-    ControlIn, Device, Reply,
+    CONTROL_SCRATCH_BYTES, ControlIn, Device, bos,
     descriptors::{Configuration, Interfaces},
 };
 const INTERFACES: Interfaces = Interfaces {
@@ -54,6 +55,17 @@ impl Tx {
         active: false,
     };
 }
+// Keep the source in the controller across IN completions. Only immutable
+// descriptors can carry a reference. Mutable storage is borrowed per packet.
+#[derive(Clone, Copy)]
+enum Source {
+    Local,
+    Static(&'static [u8]),
+    Discovery(bos::Descriptor),
+    #[cfg(feature = "usb-webusb")]
+    Web,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Phase {
     Idle,
@@ -66,7 +78,7 @@ enum Phase {
     #[cfg(feature = "usb-webusb")]
     WebStatus,
 }
-const CONFIGURATION: Configuration = Configuration::new(INTERFACES);
+static CONFIGURATION: Configuration = Configuration::new(INTERFACES);
 // Keep byte-sized IRQ flags in reach of Thumb-1 immediate loads.
 #[repr(C)]
 struct UsbState {
@@ -79,10 +91,6 @@ struct UsbState {
     // IRQ owns EP0. Locked WebUSB admission and lifecycle callbacks may also
     // advance or reset the active transfer.
     phase: Phase,
-    #[cfg(feature = "usb-webusb")]
-    control_web: bool,
-    control_source: canokey_core::runtime::usb::bos::Descriptor,
-    descriptor_active: bool,
     control_in: ControlIn,
     // IRQ and main loop share lifecycle acknowledgement and IN leases under
     // the USB mask.
@@ -91,9 +99,17 @@ struct UsbState {
     global_generation: u32,
     lifecycle: canokey_transport::usb::Lifecycle,
     tx: [Tx; 4],
-    control: [u8; CONTROL_BUFFER_BYTES],
+    source: Source,
+    control: [u8; CONTROL_SCRATCH_BYTES],
     #[cfg(feature = "usb-keyboard")]
     press: Report,
+}
+
+impl UsbState {
+    fn end_control(&mut self) {
+        self.phase = Phase::Idle;
+        self.source = Source::Local;
+    }
 }
 
 static mut USB: UsbState = UsbState {
@@ -103,15 +119,12 @@ static mut USB: UsbState = UsbState {
     #[cfg(feature = "usb-keyboard")]
     keyboard_since: 0,
     phase: Phase::Idle,
-    #[cfg(feature = "usb-webusb")]
-    control_web: false,
-    control_source: canokey_core::runtime::usb::bos::Descriptor::Bos,
-    descriptor_active: false,
     control_in: ControlIn::new(),
     global_generation: 0,
     lifecycle: canokey_transport::usb::Lifecycle::new(),
     tx: [Tx::EMPTY; 4],
-    control: [0; CONTROL_BUFFER_BYTES],
+    source: Source::Local,
+    control: [0; CONTROL_SCRATCH_BYTES],
     #[cfg(feature = "usb-keyboard")]
     press: NEUTRAL,
 };
@@ -156,6 +169,12 @@ enum Pipe {
     Ccid = EP_CCID,
 }
 
+#[repr(u8)]
+enum Direction {
+    Out = 0,
+    In = DIRECTION_IN,
+}
+
 impl Pipe {
     const DATA: [Self; 3] = [Self::Keyboard, Self::Hid, Self::Ccid];
 
@@ -171,26 +190,41 @@ impl Bus {
         (generation, !state.lifecycle.ready(true, generation))
     }
 
-    fn close_in(&mut self, pipe: Pipe) {
-        // SAFETY: The masked controller owns this valid IN bank.
-        unsafe { ck_usb_dcd_close(pipe as u8 | DIRECTION_IN) }
+    fn close(&mut self, pipe: Pipe, direction: Direction) {
+        // SAFETY: Pipe and Direction select one masked controller bank.
+        unsafe { ck_usb_dcd_close(pipe as u8 | direction as u8) }
     }
 
     fn close_pair(&mut self, pipe: Pipe) {
-        // SAFETY: Pipe encodes a valid OUT bank. Stop OUT before retiring IN.
-        unsafe { ck_usb_dcd_close(pipe as u8) };
-        self.close_in(pipe);
+        self.close(pipe, Direction::Out);
+        self.close(pipe, Direction::In);
     }
 
-    fn open_in(&mut self, pipe: Pipe) {
-        // SAFETY: The masked controller owns this valid IN bank.
-        unsafe { ck_usb_dcd_open(pipe as u8 | DIRECTION_IN) }
+    fn open(&mut self, pipe: Pipe, direction: Direction) {
+        // SAFETY: Pipe and Direction select one masked controller bank.
+        unsafe { ck_usb_dcd_open(pipe as u8 | direction as u8) }
     }
 
     fn open_pair(&mut self, pipe: Pipe) {
-        // SAFETY: Pipe encodes a valid OUT bank. Open OUT before IN.
-        unsafe { ck_usb_dcd_open(pipe as u8) };
-        self.open_in(pipe);
+        self.open(pipe, Direction::Out);
+        self.open(pipe, Direction::In);
+    }
+
+    fn set_ready(&mut self, ready: bool) {
+        // SAFETY: Only the masked controller publishes completed lifecycle changes.
+        unsafe { ck_usb_dcd_ready(u8::from(ready)) }
+    }
+
+    #[inline(always)]
+    fn set_halt(&mut self, ep: u8, halt: bool) {
+        assert!(INTERFACES.endpoint(u16::from(ep)));
+        // SAFETY: The masked controller owns this installed bank.
+        unsafe { ck_usb_dcd_stall(ep, u8::from(halt)) }
+    }
+
+    fn halt_pair(&mut self, pipe: Pipe, halt: bool) {
+        self.set_halt(pipe as u8, halt);
+        self.set_halt(pipe as u8 | DIRECTION_IN, halt);
     }
 
     fn rearm(&mut self, pipe: Pipe) {
@@ -210,16 +244,11 @@ impl Bus {
         if self.state().phase == Phase::WebReceive {
             // A malformed OUT cancels only this command, not a previous SELECT.
             self.web_cancel_command();
-        } else if self.state().control_web {
+        } else if matches!(self.state().source, Source::Web) {
             self.web_reset(false);
-            self.state().control_web = false;
         }
-        self.state().phase = Phase::Idle;
-        // SAFETY: Both EP0 directions are owned by this masked controller.
-        unsafe {
-            ck_usb_dcd_stall(0, 1);
-            ck_usb_dcd_stall(DIRECTION_IN, 1);
-        }
+        self.state().end_control();
+        self.halt_pair(Pipe::Control, true);
     }
 
     fn status(&mut self, phase: Phase) -> bool {
@@ -235,20 +264,15 @@ impl Bus {
     fn next_control(&mut self) {
         let state = self.state();
         if let Some((offset, len)) = state.control_in.next_packet() {
-            let pointer = if state.descriptor_active {
-                state.control_source.read(offset, &mut state.control[..len]);
-                state.control.as_ptr()
-            } else {
-                // A WebUSB response can have a cursor beyond the local
-                // control buffer. Never offset the local pointer in that case.
-                #[cfg(feature = "usb-webusb")]
-                if state.control_web {
-                    crate::transport::webusb::pointer(offset)
-                } else {
-                    state.control[offset..].as_ptr()
+            let pointer = match state.source {
+                Source::Local => state.control[offset..offset + len].as_ptr(),
+                Source::Static(bytes) => bytes[offset..offset + len].as_ptr(),
+                Source::Discovery(descriptor) => {
+                    descriptor.read(offset, &mut state.control[..len]);
+                    state.control.as_ptr()
                 }
-                #[cfg(not(feature = "usb-webusb"))]
-                state.control[offset..].as_ptr()
+                #[cfg(feature = "usb-webusb")]
+                Source::Web => crate::transport::webusb::pointer(offset),
             };
             // SAFETY: ControlIn bounds the packet by the selected source
             // and EP0 capacity. The controller copies it before returning.
@@ -258,10 +282,10 @@ impl Bus {
             }
         } else {
             #[cfg(feature = "usb-webusb")]
-            if state.control_web {
+            if matches!(state.source, Source::Web) {
                 self.web_completed();
-                self.state().control_web = false;
             }
+            self.state().source = Source::Local;
             self.state().phase = Phase::StatusOut;
         }
         self.rearm(Pipe::Control);
@@ -324,8 +348,7 @@ impl Bus {
             self.reset_pipe(pipe, enabled && pipe.enabled(), false);
         }
         self.state().device.configured = enabled;
-        // SAFETY: Mailboxes may fill, but the foreground must finish cleanup first.
-        unsafe { ck_usb_dcd_ready(0) };
+        self.set_ready(false);
     }
 }
 
@@ -338,14 +361,13 @@ pub(super) fn abort_ccid_reply(generation: u32, in_flight: bool) -> bool {
         {
             return false;
         }
-        bus.close_in(Pipe::Ccid);
+        bus.close(Pipe::Ccid, Direction::In);
         bus.state().tx[EP_CCID as usize] = Tx::EMPTY;
         // SAFETY: IN has stopped, so reset can release its mailbox.
         unsafe { ck_ccid_packet_reset() };
-        bus.open_in(Pipe::Ccid);
+        bus.open(Pipe::Ccid, Direction::In);
         bus.state().halted |= halt_bit(EP_CCID_IN);
-        // SAFETY: The active controller owns this reopened IN bank.
-        unsafe { ck_usb_dcd_stall(EP_CCID_IN, 1) };
+        bus.set_halt(EP_CCID_IN, true);
         bus.rearm(Pipe::Ccid);
         true
     };
@@ -356,8 +378,8 @@ pub(super) fn abort_ccid_reply(generation: u32, in_flight: bool) -> bool {
 #[cfg(feature = "usb-webusb")]
 impl Bus {
     pub(super) fn abort_web_reply(&mut self) {
-        if self.state().control_web {
-            self.close_in(Pipe::Control);
+        if matches!(self.state().source, Source::Web) {
+            self.close(Pipe::Control, Direction::In);
             self.stall();
         } else {
             self.web_reset(false);
@@ -406,8 +428,7 @@ pub(crate) fn service_complete(generation: u32) -> bool {
                     bus.rearm(pipe);
                 }
             }
-            // SAFETY: All configured pipes are ready under the same mask.
-            unsafe { ck_usb_dcd_ready(1) };
+            bus.set_ready(true);
         }
         true
     };
@@ -446,14 +467,10 @@ impl Bus {
     #[inline(never)]
     fn reset(&mut self) {
         self.endpoints(false);
-        #[cfg(feature = "usb-webusb")]
-        {
-            self.state().control_web = false;
-        }
         self.state().suspended = false;
         self.close_pair(Pipe::Control);
         self.state().device.reset();
-        self.state().phase = Phase::Idle;
+        self.state().end_control();
         // SAFETY: Software reset restores the default address with EP0 closed.
         unsafe { ck_usb_dcd_address(0) };
         self.open_pair(Pipe::Control);
@@ -466,10 +483,8 @@ impl Bus {
         #[cfg(feature = "usb-webusb")]
         {
             self.web_reset(true);
-            self.state().control_web = false;
         }
-        // SAFETY: No application packet can be admitted before cleanup.
-        unsafe { ck_usb_dcd_ready(0) };
+        self.set_ready(false);
         let state = self.state();
         state.global_generation = state.global_generation.wrapping_add(1);
         for &pipe in &Pipe::DATA {
@@ -478,8 +493,7 @@ impl Bus {
         let state = self.state();
         state.suspended = false;
         state.device.reset();
-        state.phase = Phase::Idle;
-        state.descriptor_active = false;
+        state.end_control();
     }
 }
 /// Hardware bus reset is already latched. Do not close or reopen EP0.
@@ -526,12 +540,7 @@ impl Bus {
         #[cfg(feature = "usb-webusb")]
         self.web_abort_control();
         let state = self.state();
-        #[cfg(feature = "usb-webusb")]
-        {
-            state.control_web = false;
-        }
-        state.phase = Phase::Idle;
-        state.descriptor_active = false;
+        state.end_control();
         let Some(s) = packet.and_then(|p| Setup::decode(p)) else {
             return self.stall();
         };
@@ -544,18 +553,24 @@ impl Bus {
         }
         let halted = INTERFACES.endpoint(s.index)
             && state.halted & halt_bit(u8::try_from(s.index).unwrap()) != 0;
-        let reply = state
-            .device
-            .setup(&CONFIGURATION, s, halted, &mut state.control);
+        let reply = state.device.setup_with(
+            &CONFIGURATION,
+            s,
+            halted,
+            &mut state.control,
+            |descriptor, _| {
+                let bytes = match descriptor {
+                    Descriptor::Configuration => CONFIGURATION.as_bytes(),
+                    Descriptor::Static(bytes) => bytes,
+                };
+                state.source = Source::Static(bytes);
+                bytes.len()
+            },
+        );
         match reply {
-            Reply::Descriptor(source) => {
-                if s.length == 0 {
-                    self.status(Phase::StatusIn);
-                    return;
-                }
-                state.control_source = source;
-                state.descriptor_active = true;
-                self.begin_data_in(source.len(), s.length, Some(Phase::StatusIn));
+            Reply::Descriptor(d) => {
+                state.source = Source::Discovery(d);
+                self.begin_data_in(d.len(), s.length, Some(Phase::StatusIn));
             }
             Reply::Data(n) => self.begin_data_in(n, s.length, Some(Phase::StatusIn)),
             Reply::Status => {
@@ -602,11 +617,7 @@ impl Bus {
                     state.halted = 0;
                     for pipe in Pipe::DATA {
                         if pipe.enabled() {
-                            // SAFETY: Both directions are installed and masked.
-                            unsafe {
-                                ck_usb_dcd_stall(pipe as u8, 0);
-                                ck_usb_dcd_stall(pipe as u8 | DIRECTION_IN, 0);
-                            }
+                            self.halt_pair(pipe, false);
                         }
                     }
                 } else {
@@ -641,8 +652,7 @@ impl Bus {
                 } else {
                     state.halted &= !bit;
                 }
-                // SAFETY: Device::setup validated this endpoint.
-                unsafe { ck_usb_dcd_stall(ep, halt as u8) };
+                self.set_halt(ep, halt);
                 self.status(Phase::StatusIn);
             }
             Reply::ReceiveLed => {
@@ -663,7 +673,7 @@ impl Bus {
                 self.rearm(Pipe::Control);
             }
             Some(Action::Send(n)) => {
-                self.state().control_web = true;
+                self.state().source = Source::Web;
                 self.begin_data_in(n, s.length, Some(Phase::WebStatus));
             }
             Some(Action::Status(value)) => {
@@ -759,8 +769,7 @@ impl Bus {
                 #[cfg(feature = "usb-webusb")]
                 Phase::WebStatus => {
                     self.web_completed();
-                    self.state().control_web = false;
-                    self.state().phase = Phase::Idle;
+                    self.state().end_control();
                 }
                 _ => (),
             }
@@ -800,14 +809,13 @@ impl Bus {
             match self.state().phase {
                 Phase::StatusOut | Phase::DataIn if packet.is_empty() => {
                     // Early status OUT ends the IN lease but leaves OUT open.
-                    self.close_in(Pipe::Control);
-                    self.open_in(Pipe::Control);
+                    self.close(Pipe::Control, Direction::In);
+                    self.open(Pipe::Control, Direction::In);
                     #[cfg(feature = "usb-webusb")]
-                    if self.state().control_web {
+                    if matches!(self.state().source, Source::Web) {
                         self.web_abort_control();
-                        self.state().control_web = false;
                     }
-                    self.state().phase = Phase::Idle;
+                    self.state().end_control();
                 }
                 #[cfg(feature = "usb-webusb")]
                 Phase::WebReceive => {
@@ -858,7 +866,7 @@ impl Bus {
         }
         if !accepted {
             // Refusal must not revoke an APDU grant or reset an active HID command.
-            self.state().phase = Phase::Idle;
+            self.state().end_control();
             return self.stall();
         }
         if complete && !self.status(Phase::StatusIn) {
