@@ -28,13 +28,20 @@ impl<B: crate::platform_api::Backends> Operation<'_, '_, '_, B> {
             .ok_or(Status::PinPolicy)?;
         let count = canokey_protocol::utf8::chars(pin);
         let mut digest = [0x00; 32];
-        let hash = p
-            .crypto
-            .sha256(pin.as_bytes(), &mut digest)
-            .map_err(|_| Status::Other);
-        record[..PIN_HASH_BYTES].copy_from_slice(&digest[..PIN_HASH_BYTES]);
+        let hash = p.crypto.sha256(pin.as_bytes(), &mut digest);
+        let forced = record[FLAGS] & FORCE_CHANGE != 0;
+        let stored = &mut record[..PIN_HASH_BYTES];
+        let new_hash = &digest[..PIN_HASH_BYTES];
+        let result = match hash {
+            Err(_) => Err(Status::Other),
+            Ok(()) if forced && equal(stored, new_hash) => Err(Status::PinPolicy),
+            Ok(()) => {
+                stored.copy_from_slice(new_hash);
+                Ok(())
+            }
+        };
         p.memory.wipe(&mut digest);
-        hash?;
+        result?;
         record[RETRIES] = MAX_RETRIES;
         record[PIN_LENGTH] = count as u8;
         record[FLAGS] &= !FORCE_CHANGE;

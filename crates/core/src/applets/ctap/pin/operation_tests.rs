@@ -210,6 +210,7 @@ fn change_refunds_before_new_pin_policy_and_stops_at_each_uncertain_write() {
         WrongPin,
         OldDecrypt,
         NewDecrypt,
+        NewHash,
         Policy,
         Replace,
         ReplaceDurable,
@@ -224,6 +225,7 @@ fn change_refunds_before_new_pin_policy_and_stops_at_each_uncertain_write() {
             Fault::WrongPin,
             Fault::OldDecrypt,
             Fault::NewDecrypt,
+            Fault::NewHash,
             Fault::Policy,
             Fault::Replace,
             Fault::ReplaceDurable,
@@ -251,6 +253,11 @@ fn change_refunds_before_new_pin_policy_and_stops_at_each_uncertain_write() {
                 } else {
                     b"new-pass8"
                 }),
+                fail_sha_at: if fault == Fault::NewHash {
+                    1 + usize::from(protocol == wire::V1)
+                } else {
+                    0
+                },
                 fail_decrypt_at: match fault {
                     Fault::OldDecrypt => 1,
                     Fault::NewDecrypt => 2,
