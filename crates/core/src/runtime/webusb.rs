@@ -144,10 +144,6 @@ impl Transport {
         }
         Some(offset)
     }
-    /// Return a command length once; no state borrow crosses Core execution.
-    pub fn input_length(&self) -> usize {
-        self.length
-    }
     pub fn execute(&mut self) -> Option<usize> {
         if self.phase != Phase::Queued {
             return None;

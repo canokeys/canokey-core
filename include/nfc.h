@@ -49,29 +49,4 @@
 #define AUX_IRQ_HALT (1 << 2)
 #define AUX_IRQ_ERROR_MASK 0x78
 
-#define PCB_MASK 0xC0
-#define PCB_I_BLOCK 0x00
-#define PCB_R_BLOCK 0x80
-#define PCB_S_BLOCK 0xC0
-#define PCB_I_CHAINING 0x10
-
-#define R_BLOCK_MASK 0xB2
-#define R_ACK 0xA2
-#define R_NAK 0xB2
-
-#define S_WTX 0xF2
-
-#define NFC_STATE_IDLE 0x00
-#define NFC_STATE_BUSY 0x01
-
-#ifndef ENABLE_NFC
-#define ENABLE_NFC 1
-#endif
-
-#if ENABLE_NFC
-void nfc_handler(void);
-#else
-static inline void nfc_handler(void) {}
-#endif
-
 #endif // _NFC_H_

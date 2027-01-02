@@ -9,35 +9,17 @@
 #include <stdint.h>
 #include <string.h>
 
-#ifndef APDU_BUFFER_SIZE
-#define APDU_BUFFER_SIZE 256
-#endif
-// Raw transport storage also has to hold APDU headers/trailers and the final SW bytes.
-#define APDU_COMMAND_OVERHEAD 32
-#define APDU_COMMAND_BUFFER_SIZE (APDU_BUFFER_SIZE + APDU_COMMAND_OVERHEAD)
-// Parsed incoming APDU data can reuse the whole command buffer after the
-// transport header is stripped, so the input limit may exceed APDU_BUFFER_SIZE.
-#define APDU_INCOMING_DATA_SIZE APDU_COMMAND_BUFFER_SIZE
-#define TOUCH_EXPIRE_TIME 1000
-#define TOUCH_AFTER_PWRON 1500
-
 #ifdef DEBUG_OUTPUT
 #include <crypto-util.h>
 #include <stdio.h>
 #define DBG_MSG(format, ...) printf("[DBG] %s(%d): " format, __func__, __LINE__, ##__VA_ARGS__)
 #define ERR_MSG(format, ...) printf("[ERR] %s(%d): " format, __func__, __LINE__, ##__VA_ARGS__)
-#define DBG_KEY_META(meta)                                                                                             \
-  printf("[DBG] %s(%d): type: %d, origin: %d, usage: %d, pin: %d, touch: %d\n", __func__, __LINE__, (meta)->type,      \
-         (meta)->origin, (meta)->usage, (meta)->pin_policy, (meta)->touch_policy);
 #define PRINT_HEX(...) print_hex(__VA_ARGS__)
 #else
 #define DBG_MSG(...)                                                                                                   \
   do {                                                                                                                 \
   } while (0)
 #define ERR_MSG(...)                                                                                                   \
-  do {                                                                                                                 \
-  } while (0)
-#define DBG_KEY_META(...)                                                                                              \
   do {                                                                                                                 \
   } while (0)
 #define PRINT_HEX(...)                                                                                                 \
@@ -47,15 +29,9 @@
 
 #if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
 #define htobe32(x) (x)
-#define htobe16(x) (x)
-#define letoh32(x) __builtin_bswap32(x)
-#define htole32(x) __builtin_bswap32(x)
 #define be32toh(x) (x)
 #else
 #define htobe32(x) __builtin_bswap32(x)
-#define htobe16(x) __builtin_bswap16(x)
-#define letoh32(x) (x)
-#define htole32(x) (x)
 #define be32toh(x) __builtin_bswap32(x)
 #endif
 
@@ -63,24 +39,6 @@
 #define HI(x) ((uint8_t)(((x) & 0xFF00) >> 8))
 #define MIN(a, b) (((a) < (b)) ? (a) : (b))
 #define MAX(a, b) (((a) > (b)) ? (a) : (b))
-#define SWAP(x, y, T)                                                                                                  \
-  do {                                                                                                                 \
-    T SWAP = x;                                                                                                        \
-    x = y;                                                                                                             \
-    y = SWAP;                                                                                                          \
-  } while (0)
-
-// Prefer the standard fallthrough attribute where the compiler exposes it.
-#if defined(__has_c_attribute)
-#if __has_c_attribute(fallthrough)
-#define CNK_FALLTHROUGH [[fallthrough]]
-#endif
-#endif
-#ifndef CNK_FALLTHROUGH
-#define CNK_FALLTHROUGH                                                                                                \
-  do {                                                                                                                 \
-  } while (0)
-#endif
 
 #define UNUSED(x) ((void)(x))
 #define __weak __attribute__((weak))

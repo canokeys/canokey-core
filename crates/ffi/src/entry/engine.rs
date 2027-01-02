@@ -132,24 +132,6 @@ pub unsafe fn challenge<P: Provider>(index: u8, input: *const u8, len: usize, ou
     }
 }
 
-#[cfg(feature = "pass")]
-///
-/// # Safety
-/// Use the installed Provider on the serialized main loop, outside any existing Core borrow.
-pub unsafe fn output_cancel<P: Provider>(pressed: bool) {
-    // SAFETY: The serialized main loop owns Core, and this call uses the installed Provider.
-    unsafe { with_core::<P, _>(|core, p| core.cancel_output(pressed, p)) }
-}
-
-#[cfg(feature = "pass")]
-///
-/// # Safety
-/// Use the installed Provider on the serialized main loop, outside any existing Core borrow.
-pub unsafe fn output_sample<P: Provider>(pressed: bool, now: u32, ready: bool) -> Option<u8> {
-    // SAFETY: The serialized main loop owns Core, and this call uses the installed Provider.
-    unsafe { with_core::<P, _>(|core, p| core.sample_output(pressed, now, ready, p)) }
-}
-
 // Main-loop only, after keyboard session arbitration. Config reads do not
 // retain the shared APDU or crypto workspace.
 #[cfg(feature = "pass")]

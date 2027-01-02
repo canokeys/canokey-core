@@ -31,6 +31,4 @@ uint8_t ck_usb_configured(void);
 uint8_t ck_usb_tx_idle(uint8_t endpoint);
 int32_t ck_usb_submit(uint8_t endpoint, const uint8_t *bytes, uint16_t length, uint8_t zlp);
 void ck_usb_receive(uint8_t endpoint);
-void usb_device_init(void);
-void usb_device_deinit(void);
 #endif
