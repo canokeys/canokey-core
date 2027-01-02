@@ -1782,7 +1782,7 @@
       ]
     },
     {
-      "id": "fragmented-header-completion-rechecks-WebUSB-owner",
+      "id": "fragmented-header-completion-preserves-WebUSB-owner",
       "transport": "webusb",
       "steps": [
         {
@@ -1897,7 +1897,7 @@
         },
         {
           "setup": "c101000001000001",
-          "expected": "6a82"
+          "expected": "9000"
         },
         {
           "in": true,

@@ -580,6 +580,7 @@ fn main() {
     explicit_selection();
     let cid = ownership_and_pending();
     preemption(cid);
+    ccid_reservation_and_reply_buffers();
     interface_resets(cid);
     reply_deadlines();
     applet_streams(cid);
@@ -910,6 +911,44 @@ fn preemption(cid: u32) {
         web_apdu(QUERY, 0x9000);
     }
 }
+fn ccid_reservation_and_reply_buffers() {
+    const MALFORMED: &[u8] = &[0x00, 0x03, 0x00];
+
+    web_apdu(SELECT_ADMIN, 0x9000);
+    web_apdu(VERIFY, 0x9000);
+    let request = ccid_request(ccid_wire::TRANSFER, MALFORMED, next_sequence());
+    assert_eq!(out(usb_wire::EP_CCID, &request[..ccid_wire::HEADER]), 0);
+    ccid_poll();
+    // RX owns the transaction until its final commit, not the old WebUSB session.
+    web_send(QUERY);
+    assert!(hw(|h| h.halted[1]));
+    assert_eq!(out(usb_wire::EP_CCID, &request[ccid_wire::HEADER..]), 0);
+    ccid_poll();
+    assert!(pending(usb_wire::EP_CCID));
+    let saved = packet(usb_wire::EP_CCID);
+    sw(&saved[ccid_wire::HEADER..], 0x6700);
+
+    // The malformed reply uses CONTROL_RESPONSE. WebUSB can borrow its retained
+    // session without changing or waiting for that independent bulk IN lease.
+    web_apdu(QUERY, 0x9000);
+    assert!(pending(usb_wire::EP_CCID));
+    assert_eq!(packet(usb_wire::EP_CCID), saved);
+    sw(&ccid_read()[ccid_wire::HEADER..], 0x6700);
+
+    // A valid APDU can commit its own reservation and takes over only now.
+    web_apdu(VERIFY, 0x9000);
+    let request = ccid_request(ccid_wire::TRANSFER, SELECT_ADMIN, next_sequence());
+    assert_eq!(out(usb_wire::EP_CCID, &request[..ccid_wire::HEADER]), 0);
+    ccid_poll();
+    web_send(SELECT_ADMIN);
+    assert!(hw(|h| h.halted[1]));
+    assert_eq!(out(usb_wire::EP_CCID, &request[ccid_wire::HEADER..]), 0);
+    ccid_poll();
+    sw(&ccid_read()[ccid_wire::HEADER..], 0x9000);
+    web_apdu(SELECT_ADMIN, 0x9000);
+    web_apdu(QUERY, 0x63c3);
+}
+
 fn interface_resets(cid: u32) {
     // This fixture enumerates CTAPHID, WebUSB, CCID, then keyboard.
     const HID: u16 = 0;
@@ -936,11 +975,21 @@ fn interface_resets(cid: u32) {
     ccid_apdu(GET_RESPONSE, 0x61ff);
     ccid_drain();
 
-    // A local reset must not revoke the other APDU owner's grant.
+    // Header-only requests, timeout and local reset preserve the other owner's grant.
     web_apdu(SELECT_ADMIN, 0x9000);
     web_apdu(VERIFY, 0x9000);
+    let partial = ccid_request(ccid_wire::TRANSFER, QUERY, next_sequence());
+    assert_eq!(out(usb_wire::EP_CCID, &partial[..ccid_wire::HEADER]), 0);
+    ccid_poll();
     reset(CCID);
     web_apdu(QUERY, 0x9000);
+    let timed_out = ccid_request(ccid_wire::TRANSFER, QUERY, next_sequence());
+    assert_eq!(out(usb_wire::EP_CCID, &timed_out[..ccid_wire::HEADER]), 0);
+    ccid_poll();
+    advance(IDLE_GAP_MS);
+    ccid_poll();
+    web_apdu(QUERY, 0x9000);
+    reset(CCID);
     reset(WEB);
     web_apdu(SELECT_ADMIN, 0x9000);
     web_apdu(QUERY, 0x63c3);

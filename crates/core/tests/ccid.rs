@@ -14,11 +14,17 @@ struct Mock {
     refuse_power: bool,
     admission_calls: usize,
     refuse_input: bool,
+    commit_calls: usize,
+    refuse_commit: bool,
 }
 impl Backend for Mock {
     fn admit(&mut self) -> bool {
         self.admission_calls += 1;
         !self.refuse_input
+    }
+    fn commit(&mut self) -> bool {
+        self.commit_calls += 1;
+        !self.refuse_commit
     }
     fn reset(&mut self) {
         self.resets += 1;
@@ -56,6 +62,7 @@ fn frame(command: u8, bytes: &[u8]) -> Vec<u8> {
 }
 fn finish(t: &mut Transport, m: &mut Mock, hid_busy: bool) -> Vec<u8> {
     let mut output = [0; HEADER + REPLY];
+    t.prepare(hid_busy, m);
     t.execute(hid_busy, m, &mut output);
     let reply = t.reply(&output).expect("complete declared RX").to_vec();
     t.submitted();
@@ -78,8 +85,13 @@ fn foreign_hid_owner_after_header_admission_prevents_exchange() {
     let reply = finish(&mut transport, &mut backend, true);
     assert_eq!(&reply[HEADER..], [0x64, 0x00]);
     assert_eq!(
-        (backend.executions, backend.arms, backend.disarms),
-        (0, 0, 0)
+        (
+            backend.executions,
+            backend.arms,
+            backend.disarms,
+            backend.commit_calls,
+        ),
+        (0, 0, 0, 0)
     );
     assert_eq!(reply[7..9], [0x00, SUCCESS_ERROR]);
 }
@@ -93,6 +105,7 @@ fn foreign_refusal_drains_and_stays_latched_when_admission_changes() {
     t.receive_admitted(&wire[64..], true);
     assert!(!t.needs_apdu_buffer());
     let mut output = [0; CONTROL_REPLY];
+    t.prepare(false, &mut m);
     t.execute(false, &mut m, &mut output);
     let reply = t.reply(&output).unwrap();
     assert_eq!(&reply[HEADER..], &[0x64, 0]);
@@ -114,6 +127,7 @@ fn foreign_refusal_keeps_slot_and_length_error_precedence() {
             t.receive_admitted(packet, false);
         }
         let mut output = [0; CONTROL_REPLY];
+        t.prepare(false, &mut m);
         t.execute(false, &mut m, &mut output);
         let reply = t.reply(&output).unwrap();
         assert_eq!(reply.len(), HEADER);
@@ -201,6 +215,48 @@ fn parameters_preserve_atr_timing_and_cover_the_extension_interval() {
     assert!(u64::from(canokey_core::runtime::ccid::EXTENSION_INTERVAL) * 1000 < bwt_us);
 }
 #[test]
+fn commit_failure_uses_control_reply_without_exchange_or_slot_activation() {
+    let (mut transport, mut backend) = (
+        Transport::new(),
+        Mock {
+            refuse_commit: true,
+            ..Mock::default()
+        },
+    );
+    transport.receive(&frame(TRANSFER, &[0x00, 0x03, 0x00, 0x00]));
+    transport.prepare(false, &mut backend);
+    assert!(!transport.needs_apdu_buffer());
+    assert_eq!(backend.commit_calls, 1);
+    let mut output = [0; CONTROL_REPLY];
+    transport.execute(false, &mut backend, &mut output);
+    let reply = transport.reply(&output).unwrap();
+    assert_eq!(&reply[HEADER..], &[0x64, 0x00]);
+    assert_eq!(reply[7], 0x01);
+    assert_eq!(
+        (
+            backend.executions,
+            backend.arms,
+            backend.disarms,
+            backend.power_cycles,
+            backend.resets,
+        ),
+        (0, 0, 0, 0, 0)
+    );
+    transport.submitted();
+    assert!(!transport.owns_reply_buffer());
+    transport.completed();
+
+    backend.refuse_commit = false;
+    transport.receive(&frame(TRANSFER, &[0x00, 0x03, 0x00, 0x00]));
+    assert_eq!(
+        &finish(&mut transport, &mut backend, false)[HEADER..],
+        &[0x90, 0]
+    );
+    transport.receive(&frame(SLOT_STATUS, &[]));
+    assert_eq!(finish(&mut transport, &mut backend, false)[7], 0);
+}
+
+#[test]
 fn bounded_extended_and_malformed_return6700_without_entering_core() {
     for apdu in [
         vec![],
@@ -209,12 +265,22 @@ fn bounded_extended_and_malformed_return6700_without_entering_core() {
         vec![0x80, 0x10, 0, 0, 0, 0, 1, 4],
         vec![0x80, 0x10, 0, 0, 0, 0, 1, 4, 0, 0],
     ] {
-        let (mut t, mut m) = start();
+        let (mut t, mut m) = (Transport::new(), Mock::default());
         t.receive(&frame(TRANSFER, &apdu));
-        let reply = finish(&mut t, &mut m, false);
+        t.prepare(false, &mut m);
+        assert!(!t.needs_apdu_buffer());
+        let mut output = [0; CONTROL_REPLY];
+        t.execute(false, &mut m, &mut output);
+        let reply = t.reply(&output).unwrap();
         assert_eq!(&reply[HEADER..], &[0x67, 0]);
-        assert_eq!(reply[7..9], [0, SUCCESS_ERROR]);
-        assert_eq!((m.executions, m.arms), (0, 0));
+        assert_eq!(reply[7..9], [0x01, SUCCESS_ERROR]);
+        assert!(!t.owns_reply_buffer());
+        assert_eq!((m.executions, m.arms, m.commit_calls), (0, 0, 0));
+        t.submitted();
+        assert!(!t.owns_reply_buffer());
+        t.completed();
+        t.receive(&frame(SLOT_STATUS, &[]));
+        assert_eq!(finish(&mut t, &mut m, false)[7], 0x01);
     }
 }
 #[test]
@@ -236,6 +302,7 @@ fn oversized_and_slot_payloads_drain_fully_before_one_reply_and_recover() {
             for chunk in wire[..wire.len() - 1].chunks(64) {
                 t.receive(chunk);
                 // The clock-free helper keeps a fixed arrival tick for this drain.
+                t.prepare(false, &mut m);
                 t.execute(false, &mut m, &mut output);
                 assert!(t.reply(&output).is_none());
             }
@@ -327,6 +394,7 @@ fn pending_in_is_immutable_and_busy_power_preserves_card_context() {
     assert_eq!(finish(&mut t, &mut m, false)[7], 0);
     t.receive(&frame(TRANSFER, &[0, 3, 0, 0, 0]));
     let mut output = [0; HEADER + REPLY];
+    t.prepare(false, &mut m);
     t.execute(false, &mut m, &mut output);
     let original = t.reply(&output).unwrap().to_vec();
     t.receive(&frame(POWER_OFF, &[]));

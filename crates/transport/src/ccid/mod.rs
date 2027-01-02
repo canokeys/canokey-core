@@ -32,16 +32,21 @@ pub trait Policy {
     fn validate(header: &[u8; HEADER], receive_error: u8) -> u8;
 }
 /// The main loop alone calls this capability. Reception reserves transport
-/// ownership without entering the APDU consumer. Only a complete, valid short
-/// envelope may reach exchange; rejection preserves the previous APDU context.
+/// ownership without entering the APDU consumer or revoking the previous APDU
+/// context. Only a complete, valid short envelope may commit and reach exchange.
 pub trait Backend {
     /// Called once after validating a complete bounded XfrBlock header.
-    /// Admission may reserve/preempt a transport owner, but cannot execute APDUs.
+    /// Admission reserves a transport owner without preempting its applet state.
     fn admit(&mut self) -> bool {
         true
     }
+    /// Commit a complete short APDU after the final ownership check and before
+    /// the facade chooses its reply allocation.
+    fn commit(&mut self) -> bool {
+        true
+    }
     fn reset(&mut self);
-    /// Release this transport's RX reservation after completion or timeout.
+    /// Release this transport's RX reservation after completion, timeout or reset.
     /// This is idempotent and must not cancel the previous applet input/output,
     /// selection or authorization. Slot/bus resets use reset instead.
     fn release(&mut self) {}
@@ -89,6 +94,7 @@ pub struct Transport<P: Policy> {
     error: u8,
     active: bool,
     refused: bool,
+    committed: bool,
     policy: PhantomData<P>,
     input: [u8; apdu::SHORT_FRAME_BYTES],
 }
@@ -108,16 +114,19 @@ impl<P: Policy> Transport<P> {
             error: 0x00,
             active: false,
             refused: false,
+            committed: false,
             policy: PhantomData,
         }
     }
     pub fn reset(&mut self, backend: &mut impl Backend) {
         backend.disarm();
+        backend.release();
         backend.reset();
         self.input.fill(0x00);
         self.frame = Frame::new();
         self.phase = Phase::Idle;
         self.active = false;
+        self.committed = false;
     }
     pub fn completed_transaction(&self) -> bool {
         self.phase == Phase::Idle
@@ -133,7 +142,7 @@ impl<P: Policy> Transport<P> {
     }
     #[inline(never)]
     pub fn needs_apdu_buffer(&self) -> bool {
-        self.frame.header[0] == TRANSFER && !self.refused && self.error == 0x00
+        self.committed
     }
     pub fn owns_reply_buffer(&self) -> bool {
         matches!(self.phase, Phase::Reply | Phase::InFlight) && self.needs_apdu_buffer()
@@ -160,6 +169,7 @@ impl<P: Policy> Transport<P> {
             self.frame = Frame::new();
             self.error = 0x00;
             self.refused = false;
+            self.committed = false;
             self.phase = Phase::Receiving;
         }
         let error = &mut self.error;
@@ -196,6 +206,19 @@ impl<P: Policy> Transport<P> {
         if self.frame.complete() {
             self.phase = Phase::Queued;
         }
+    }
+    /// Commit ownership after reception and before the facade selects a reply
+    /// allocation or calls execute. Reply and IN retain the committed selection.
+    pub fn prepare(&mut self, hid_busy: bool, backend: &mut impl Backend) {
+        if self.phase != Phase::Queued {
+            return;
+        }
+        self.committed = !hid_busy
+            && self.frame.header[0] == TRANSFER
+            && !self.refused
+            && self.error == 0x00
+            && is_short_apdu(&self.input[..self.frame.length() as usize])
+            && backend.commit();
     }
     // Keep APDU dispatch and its locals off unrelated main-loop paths.
     #[inline(never)]
@@ -240,24 +263,26 @@ impl<P: Policy> Transport<P> {
                         length = MIN_REPLY_BYTES;
                     } else {
                         let input = &self.input[..self.frame.length() as usize];
-                        let result = if !is_short_apdu(input) {
+                        if !is_short_apdu(input) {
                             output[HEADER..HEADER + MIN_REPLY_BYTES].copy_from_slice(&[0x67, 0x00]);
-                            Ok(MIN_REPLY_BYTES)
+                            length = MIN_REPLY_BYTES;
+                        } else if !self.committed {
+                            output[HEADER..HEADER + MIN_REPLY_BYTES].copy_from_slice(&[0x64, 0x00]);
+                            length = MIN_REPLY_BYTES;
                         } else {
                             backend.arm(&extension(slot, sequence), EXTENSION_INTERVAL);
                             let result = backend.exchange(input, &mut output[HEADER..]);
                             backend.disarm();
-                            result
-                        };
-                        match result {
-                            Ok(reply_bytes)
-                                if (MIN_REPLY_BYTES..=apdu::SHORT_REPLY_BYTES)
-                                    .contains(&reply_bytes) =>
-                            {
-                                length = reply_bytes;
-                                self.active = true;
+                            match result {
+                                Ok(reply_bytes)
+                                    if (MIN_REPLY_BYTES..=apdu::SHORT_REPLY_BYTES)
+                                        .contains(&reply_bytes) =>
+                                {
+                                    length = reply_bytes;
+                                    self.active = true;
+                                }
+                                _ => error = HARDWARE,
                             }
-                            _ => error = HARDWARE,
                         }
                     }
                 }
@@ -348,6 +373,7 @@ impl<P: Policy> Transport<P> {
     pub fn completed(&mut self) {
         if self.phase == Phase::InFlight {
             self.phase = Phase::Idle;
+            self.committed = false;
         }
     }
 }

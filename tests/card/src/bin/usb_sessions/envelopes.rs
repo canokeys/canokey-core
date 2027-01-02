@@ -402,5 +402,11 @@ pub(super) fn run() {
         sw(&web(&extended([0, 0xd6, 0, 0], &body, None)), 0x9000);
         assert_eq!(collect(web(&read(281)), web), body);
     }
+    // A zero-length Control OUT command still completes its IN status stage.
+    setup(0x41, 0, 0, 1, 0);
+    web_poll();
+    status();
+    setup(0xc1, 1, 0, 1, 2);
+    assert_eq!(read_control(), [0x67, 0x00]);
     reset_core();
 }

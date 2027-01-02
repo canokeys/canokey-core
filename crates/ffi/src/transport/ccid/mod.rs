@@ -103,19 +103,35 @@ impl<P: Provider> Backend for Platform<'_, P> {
     }
     fn admit(&mut self) -> bool {
         // The shared receiver calls this only after a complete, valid
-        // bounded XfrBlock header. Fragmented headers therefore cannot
-        // reserve early or skip foreign-owner admission on completion.
+        // bounded XfrBlock header. Preserve the previous owner until commit.
         if hid_busy() {
             return false;
         }
         #[cfg(feature = "usb-webusb")]
         {
-            crate::transport::webusb::admit_ccid(&mut self.turn)
+            crate::transport::webusb::reserve_ccid()
         }
         #[cfg(not(feature = "usb-webusb"))]
         {
             true
         }
+    }
+    fn commit(&mut self) -> bool {
+        if hid_busy() {
+            return false;
+        }
+        #[cfg(feature = "usb-webusb")]
+        {
+            crate::transport::webusb::commit_ccid(&mut self.turn)
+        }
+        #[cfg(not(feature = "usb-webusb"))]
+        {
+            true
+        }
+    }
+    fn release(&mut self) {
+        #[cfg(feature = "usb-webusb")]
+        crate::transport::webusb::release_ccid();
     }
     fn reset(&mut self) {
         #[cfg(feature = "usb-device")]
@@ -129,7 +145,7 @@ impl<P: Provider> Backend for Platform<'_, P> {
     fn slot_power(&mut self) -> bool {
         // A refused reset preserves foreign selection and continuations.
         #[cfg(feature = "usb-webusb")]
-        if !crate::transport::webusb::admit_ccid(&mut self.turn) {
+        if !crate::transport::webusb::commit_ccid(&mut self.turn) {
             return false;
         }
         self.turn.with_core(|core, p| core.slot_power(p));
@@ -295,9 +311,11 @@ impl<P: Provider> Platform<'_, P> {
         {
             return false;
         }
-        // SAFETY: Only Queued or an unsubmitted Reply remains. An admitted
-        // XfrBlock owns the short APDU window. Passive or refused requests
-        // use independent storage even when WebUSB owns the shared bytes.
+        // Commit before selecting storage. Only a committed short APDU owns
+        // the shared reply; every other response uses independent storage.
+        transport.prepare(busy, self);
+        // SAFETY: Only Queued or an unsubmitted Reply remains. A committed
+        // XfrBlock owns the short APDU window until IN completion or reset.
         let output: &mut [u8] = if transport.needs_apdu_buffer() {
             // SAFETY: No endpoint or foreign transport holds this APDU lease.
             let shared = unsafe { &mut *core::ptr::addr_of_mut!(RESPONSE) };
@@ -343,7 +361,7 @@ pub unsafe fn poll<P: Provider>() {
 
 #[cfg(any(feature = "usb-webusb", feature = "nfc"))]
 /// CCID and WebUSB share this buffer. WebUSB admits commands when CCID is
-/// idle, and a busy WebUSB session rejects CCID through `admit_ccid`.
+/// idle, and a busy WebUSB session rejects CCID through `reserve_ccid`.
 pub fn ck_ccid_response_buffer() -> *mut u8 {
     core::ptr::addr_of_mut!(RESPONSE).cast()
 }

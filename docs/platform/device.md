@@ -67,11 +67,15 @@ WebUSB fetch. Unrelated interfaces keep their sessions.
 Once a WebUSB response completes, Hold changes to Idle after more than
 2000 ms from the fetch SETUP or the latest Hold status poll. This releases
 the transport reservation while preserving card selection and authorization
-for the next command. A CCID transfer or slot power request can take over
-only after EP0 has released its bytes and Core can yield. Input chains,
-unread responses (including certificate cursors and crypto streams) and
-retained workspace state block takeover regardless of response size.
-The main loop releases the old WebUSB session before resetting Core.
+for the next command. A complete CCID transfer header reserves that transaction
+and rejects new WebUSB commands without revoking the previous owner. A complete
+valid short APDU or slot power request commits takeover only after EP0 has
+released its bytes and Core can yield. Input chains, unread responses (including
+certificate cursors and crypto streams) and retained workspace state block
+takeover regardless of response size. The main loop releases the old WebUSB
+session before resetting Core. Only a committed APDU uses the shared reply
+allocation; malformed, refused and busy CCID replies use independent control
+storage. Completion, timeout and interface reset release the CCID reservation.
 Slot-status polling, keyboard traffic and HID INIT/CANCEL do not take over.
 
 Native HID can borrow the workspace while preserving an idle card context.

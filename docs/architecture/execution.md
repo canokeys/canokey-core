@@ -98,10 +98,15 @@ can be rearmed by the class receive entry point. EP0 belongs to control traffic.
 
 [WebUSB admission](../../crates/ffi/src/transport/webusb.rs) distinguishes borrowing
 a completed session from replacing it. HID can borrow without revoking selection.
-For a CCID transfer or power request, the foreground checks the reservation under
-the USB mask. A free bus needs no reset. A completed session can yield only if
-Core has no retained workspace. Release that reservation under the same mask,
-then drop the mask and reset Core. Otherwise reject the request as busy.
+For a CCID transfer header, the foreground reserves CCID RX under the USB mask
+without releasing the previous owner; new WebUSB commands wait until that
+reservation ends. A complete short APDU or power request repeats the ownership
+check before commit. A free bus needs no reset. A completed session can yield
+only if Core has no retained workspace. Release the old WebUSB reservation under
+the same mask, then drop the mask and reset Core. Otherwise reject the request
+as busy. APDU preparation finishes before reply storage selection: only a
+committed transfer uses the shared allocation, while other replies use the
+independent control buffer. Execution, timeout and reset release CCID RX.
 
 An **epoch** is a counter incremented when a class resets. It identifies the
 controller state that admitted a command. The CCID poll keeps the epoch it
@@ -117,12 +122,14 @@ sequenceDiagram
     U->>M: Queue OUT bytes and arrival tick
     F->>M: Take packet with expected epoch g
     M-->>F: Bytes and receive tick
-    F->>F: Assemble and admit request
+    F->>F: Assemble header and reserve CCID RX
+    F->>F: Commit complete APDU and select reply storage
     F->>C: Execute outside USB mask
     opt Endpoint resets during execution
         U->>M: Stop old transfer and advance epoch
     end
     C-->>F: Return response
+    F->>F: Release CCID RX reservation
     F->>F: Check epoch g before submitting
     alt Epoch changed
         F->>F: Drop result and defer reset cleanup

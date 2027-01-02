@@ -4,8 +4,8 @@ CanoKey and vLEI use `canokey_transport::ccid::ShortApdu`, including
 card identity, slot/control-envelope validation, automatic voltage selection,
 read-only parameters, success bError and logical slot activation. Their ingress
 backing and asynchronous application execution remain separate capabilities.
-Only main-loop execution may enter an application. Invalid streamed headers
-must fail before reserving its input owner. Power commands and USB reset revoke
+Only main-loop execution may enter an application. Invalid headers must fail
+before reserving its input owner. Power commands and USB reset revoke
 selection and authentication; a short APDU may activate the logical slot without
 restoring either authority.
 
@@ -15,19 +15,24 @@ T=1 direct convention/checksum, guard time, BWI/CWI, clock stop, IFSC and NAD
 At the descriptor's 4 MHz clock, ISO 7816-3 gives BWT approximately 5.715 s,
 longer than the common 500 ms CCID time-extension interval.
 
-Both ingress strategies now reassemble the ten-byte header and reject bytes
-beyond dwLength with BAD_LENGTH, retaining the shared slot/control error
+The receiver reassembles the ten-byte header and rejects bytes beyond dwLength
+with BAD_LENGTH, retaining the shared slot/control error
 precedence. CCID 1.1 section 6 defines the message header, not a complete-header
 first-packet restriction; section 5.2.1 even permits an eight-byte endpoint.
 The chosen receiver accepts split headers without treating their prefix as
 permission to claim another transport's workspace.
 
 After the complete bounded XfrBlock header validates, Backend::admit runs once.
-CanoKey checks HID and WebUSB ownership there; a fragmented header cannot bypass
-or perform this admission early. Refusal stays latched while the declared body
-drains. Buffered receive does not dispatch an application; streaming begin/feed
-can reserve and parse the product's existing input owner. Power still validates
-its entire envelope before its separate slot_power admission.
+CanoKey reserves CCID RX and checks HID and WebUSB ownership there without
+releasing the previous owner; a fragmented header cannot bypass or perform this
+admission early. Refusal stays latched while the declared body drains.
+Transport::prepare calls Backend::commit only for a complete valid short APDU,
+after the final HID check and before reply storage selection. Commit releases a
+completed WebUSB session before resetting Core. Only that committed transfer
+uses the shared APDU allocation through IN completion. Malformed, refused, busy
+and commit-failed replies use independent control storage and cannot activate
+an inactive slot. Timeout and interface reset never commit a takeover. Power
+validates its entire envelope before its separate slot_power admission.
 
 The shared local receive deadline is 2000 ms, using wrapping u32 arrival ticks;
 it is not a timeout mandated by CCID. Partial headers expire silently because
@@ -36,30 +41,21 @@ RX backing and execution permission, but its declared bytes still drain before
 one BAD_LENGTH reply. Rejected/refused envelopes retain CanoKey's complete-drain
 rule; they have no application input owner to revoke. Late body bytes must
 never become independently executable power/APDU headers. USB reset aborts the
-drain. No new request/response allocation is introduced: the buffered owner adds
-one four-byte clock; streaming moves its existing clock to Transport. Only
-successful streaming begin authorizes a timeout to cancel its provisional input
-through Backend::abort_input. This capability must preserve selected applets and
-their PIN/token authority; it does not advance the card-session generation.
-Envelope errors with a live input use the same cancellation. Backend::reset is
-reserved for card power and transport reset. Buffered ingress never lent that
-input owner and does not invoke the cancellation capability.
+drain. Backend::release cancels only the RX reservation and preserves selection,
+authorization and retained input/output. Backend::reset is reserved for card
+power and transport reset.
 
 SELECT AID collection and P2 admission are shared with the APDU runtime through
 frame::Selection. An unmatchable name is drained before final rejection; P2
 errors precede name matching. Only a completely validated SELECT can change
 selection. The same selected applet retains its grants. Rejected USB SELECT
 revokes FIDO only; NFC retains its selection and unfinished FIDO command prefix.
-Provisional frame cancellation preserves selection and authority. Streaming
-input/response backing preservation still needs separate convergence: cancelling
-a streamed frame may already have overwritten a logical prefix or closed its
-response before the outer CCID envelope was complete.
 
 Both USB facades process the mailbox arrival tick before checking current loop
 time. This accepts a continuation that arrived before the deadline even if the
 loop runs later. Presence progress remains a transport-only bodyless slot-status
 path: it never expires a session or consumes power/APDU packets.
 
-Host wire cases exercise split-header reassembly, recovery and WebUSB
-ownership release. Physical USB timing and the CanoKey product stack require
-board acceptance.
+Host wire cases exercise split-header reassembly, recovery, deferred WebUSB
+takeover and concurrent control/bulk replies. Physical USB timing and the CanoKey
+product stack require board acceptance.

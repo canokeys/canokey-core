@@ -37,6 +37,8 @@ struct WebUsbState {
     // The main loop reserves the session and publishes ownership changes.
     session: bool,
     prepare: bool,
+    // A CCID header reserves RX until completion, timeout or reset.
+    ccid_waiting: bool,
 }
 
 static mut WEBUSB: WebUsbState = WebUsbState {
@@ -48,6 +50,7 @@ static mut WEBUSB: WebUsbState = WebUsbState {
     clear_input: false,
     session: false,
     prepare: false,
+    ccid_waiting: false,
 };
 type Shared = [u8; crate::transport::ccid::SHARED_IO_BYTES];
 
@@ -60,6 +63,7 @@ pub enum Action {
 
 enum Packet {
     None,
+    Complete,
     Reject,
     Copy(usize),
 }
@@ -112,7 +116,9 @@ impl WebUsbState {
         // Configuration can precede serialized cleanup. Keep status available.
         let ready = usb_ready && !self.cleanup;
         Some(match Request::decode(setup, interface)? {
-            Request::Command(length) if self.transport.command(length, now, ready) => {
+            Request::Command(length)
+                if !self.ccid_waiting && self.transport.command(length, now, ready) =>
+            {
                 self.waiting = true;
                 Action::Receive
             }
@@ -125,8 +131,12 @@ impl WebUsbState {
         })
     }
 
-    fn reserved(&self) -> bool {
+    fn apdu_reserved(&self) -> bool {
         self.cleanup || self.clear_input || self.session || self.transport.busy()
+    }
+
+    fn reserved(&self) -> bool {
+        self.ccid_waiting || self.apdu_reserved()
     }
 
     fn can_yield(&self) -> bool {
@@ -156,8 +166,15 @@ impl WebUsbState {
             self.prepare |= !self.session;
             self.session = true;
         }
-        if !self.session || self.packet_length == 0 {
+        if !self.session {
             return Packet::None;
+        }
+        if self.packet_length == 0 {
+            return if admission == Some(true) && self.transport.status() == STATUS_PROCESSING {
+                Packet::Complete
+            } else {
+                Packet::None
+            };
         }
         match self.transport.receive(usize::from(self.packet_length), now) {
             Some(offset) => Packet::Copy(offset),
@@ -299,19 +316,43 @@ pub(super) fn allows_hid() -> bool {
     snapshot(|s| !s.reserved || s.can_yield)
 }
 
-/// Admit a CCID command or power request. Only a completed WebUSB session
+fn ccid_claimable(bus: &mut Bus) -> Option<bool> {
+    if !bus.web().apdu_reserved() {
+        return Some(false);
+    }
+    // SAFETY: The masked caller holds no Core or WebUSB borrow.
+    if !bus.web().can_yield() || !unsafe { can_preempt() } {
+        return None;
+    }
+    Some(true)
+}
+
+/// Reserve CCID reception without releasing a completed WebUSB session.
+pub(super) fn reserve_ccid() -> bool {
+    // SAFETY: The mask keeps the reservation and Core ownership snapshots consistent.
+    usb_locked(|| unsafe {
+        enter(|bus| {
+            let admitted = ccid_claimable(bus).is_some();
+            bus.web().ccid_waiting |= admitted;
+            admitted
+        })
+    })
+}
+
+/// Release only CCID's RX reservation, preserving a foreign WebUSB session.
+pub(super) fn release_ccid() {
+    usb_locked(|| unsafe { enter(|bus| bus.web().ccid_waiting = false) });
+}
+
+/// Commit a CCID command or power request. Only a completed WebUSB session
 /// with no retained Core workspace can be released. A free bus needs no reset.
-pub(super) fn admit_ccid<P: Provider>(turn: &mut Foreground<'_, P>) -> bool {
+pub(super) fn commit_ccid<P: Provider>(turn: &mut Foreground<'_, P>) -> bool {
     let claim = |bus: &mut Bus| {
-        if !bus.web().reserved() {
-            return Some(false);
+        let reset = ccid_claimable(bus)?;
+        if reset {
+            bus.web().release();
         }
-        // SAFETY: This foreground turn holds no Core or WebUSB borrow.
-        if !bus.web().can_yield() || !unsafe { can_preempt() } {
-            return None;
-        }
-        bus.web().release();
-        Some(true)
+        Some(reset)
     };
     // SAFETY: One mask covers the reservation check and release. No board
     // callback may reenter the controller during this operation.
@@ -388,6 +429,7 @@ unsafe fn take_command(bus: &mut Bus) -> Option<(usize, bool)> {
     });
     match bus.web().receive(admission, now) {
         Packet::None => {}
+        Packet::Complete => bus.web_admission(true, true),
         Packet::Reject => {
             bus.web_admission(false, false);
             return None;
