@@ -44,7 +44,7 @@ static ABORT_SEQUENCE: AtomicU16 = AtomicU16::new(NO_ABORT);
 pub(in crate::transport) fn abort(sequence: u8) {
     ABORT_SEQUENCE.store(u16::from(sequence), Relaxed);
 }
-pub(super) fn abort_sequence() -> Option<u8> {
+fn abort_sequence() -> Option<u8> {
     u8::try_from(ABORT_SEQUENCE.load(Relaxed)).ok()
 }
 // Reset clears ABORT, so check the generation last. Either event
@@ -53,7 +53,7 @@ pub(super) fn abort_sequence() -> Option<u8> {
 pub(in crate::transport) fn cancelled(generation: u32) -> bool {
     abort_sequence().is_some() || generation != ck_ccid_io_generation()
 }
-pub(super) fn clear_abort() {
+fn clear_abort() {
     ABORT_SEQUENCE.store(NO_ABORT, Relaxed);
 }
 
@@ -78,33 +78,33 @@ pub(super) fn idle() -> bool {
     tx_idle(EP_CCID_IN)
 }
 
+// The extension can run only while the last arm still owns this epoch.
+// Keep the check, FIFO write and reschedule under one uninterrupted mask.
+fn with_live_extension(run: impl FnOnce()) -> bool {
+    usb_locked(|| {
+        if !REPEATING.load(Relaxed)
+            || cancelled(REPEAT_GENERATION.load(Relaxed))
+            // SAFETY: Configuration is sampled under the controller mask.
+            || unsafe { ck_usb_configured() == 0 }
+        {
+            return false;
+        }
+        run();
+        true
+    })
+}
+
+#[cfg(any(test, feature = "usb-device"))]
 pub(in crate::transport) fn live() -> bool {
-    usb_locked(|| {
-        REPEATING.load(Relaxed)
-            && abort_sequence().is_none()
-            && REPEAT_GENERATION.load(Relaxed) == ck_ccid_io_generation()
-            // SAFETY: Read configuration under the same mask as the timer.
-            && unsafe { ck_usb_configured() != 0 }
-    })
+    with_live_extension(|| {})
 }
-pub unsafe fn ck_ccid_io_submit(epoch: u32, bytes: *const u8, length: u16, zlp: u8) -> i32 {
-    usb_locked(|| {
-        if epoch != ck_ccid_io_generation() || (bytes.is_null() && length != 0) {
-            return -1;
-        }
-        // SAFETY: The caller retains the IN bytes through completion or reset.
-        unsafe { ck_usb_submit(EP_CCID_IN, bytes, length, zlp) }
-    })
-}
+
 unsafe extern "C" fn repeat_tick() {
-    usb_locked(|| {
-        if !live() {
-            return;
-        }
+    with_live_extension(|| {
         // SAFETY: Only arm can replace REPEAT and only when IN is idle.
         unsafe {
-            ck_ccid_io_submit(
-                REPEAT_GENERATION.load(Relaxed),
+            ck_usb_submit(
+                EP_CCID_IN,
                 core::ptr::addr_of!(REPEAT).cast(),
                 u16::try_from(HEADER).unwrap(),
                 0,
@@ -113,13 +113,46 @@ unsafe extern "C" fn repeat_tick() {
         }
     });
 }
+
+// A stale poll cannot change a new command's timer, ABORT or IN cursor.
+fn if_current<T>(epoch: u32, run: impl FnOnce() -> T) -> Option<T> {
+    usb_locked(|| (epoch == ck_ccid_io_generation()).then(run))
+}
+
+/// Consume the static output loan. The endpoint can retain its cursor until
+/// completion or reset. Return true if ABORT replaced a committed APDU reply.
+#[inline(always)]
+pub(super) fn submit_reply(
+    generation: u32,
+    transport: &mut super::Transport,
+    output: &'static mut [u8],
+) -> bool {
+    if_current(generation, || {
+        let abort = abort_sequence();
+        let paired = abort.is_some_and(|seq| transport.apply_abort(seq, output));
+        let Some(reply) = transport.reply(output) else {
+            return false;
+        };
+        let n = u16::try_from(reply.len()).unwrap();
+        let zlp = u8::from(reply.len().is_multiple_of(DATA_PACKET_BYTES));
+        // SAFETY: The static buffer outlives IN. Marking it submitted before
+        // unmasking prevents the receiver from borrowing it again in flight.
+        if unsafe { ck_usb_submit(EP_CCID_IN, reply.as_ptr(), n, zlp) } == 1 {
+            transport.submitted();
+            if paired {
+                clear_abort();
+            }
+            return abort.is_some() && transport.apdu_in_flight();
+        }
+        false
+    })
+    .unwrap_or(false)
+}
+
 pub unsafe fn ck_ccid_io_arm(epoch: u32, bytes: &[u8; HEADER], interval: u16) {
-    usb_locked(|| {
-        if epoch != ck_ccid_io_generation()
-            // SAFETY: The mask keeps the endpoint state stable until publication.
-            || unsafe { ck_usb_tx_idle(EP_CCID_IN) } == 0
-            || interval == 0
-        {
+    if_current(epoch, || {
+        // SAFETY: The mask keeps the endpoint state stable until publication.
+        if unsafe { ck_usb_tx_idle(EP_CCID_IN) } == 0 || interval == 0 {
             return;
         }
         // SAFETY: No endpoint owns the old extension and the timer is masked.
@@ -180,68 +213,72 @@ pub unsafe fn ck_ccid_packet_out(packet: &[u8]) -> u8 {
     })
 }
 
-/// # Safety
-/// Only the serialized foreground may take RX. The predicate must only
-/// inspect or copy bytes, never call out or reenter the mailbox.
-unsafe fn take_rx<R>(epoch: u32, consume: impl FnOnce(&[u8]) -> Option<R>) -> Option<R> {
-    let take = |mask: &UsbMask| {
-        #[cfg(feature = "usb-device")]
-        if crate::transport::usb::global_reset_pending() {
-            return None;
-        }
-        if epoch != ck_ccid_io_generation() {
-            return None;
-        }
-        let n = usize::from(QUEUED.load(Relaxed));
-        // SAFETY: The producer cannot modify RX until the masked copy ends.
-        let rx = unsafe { &*core::ptr::addr_of!(RX) };
-        let result = consume(&rx[..n])?;
-        if n != 0 {
-            discard_rx(mask);
-            // SAFETY: No RX borrow remains when rearming the empty mailbox.
-            unsafe { ck_usb_receive(EP_CCID) };
-        }
-        Some(result)
-    };
-    // SAFETY: Check, copy and release the same packet under one mask.
-    unsafe { with_usb_mask(take) }
+// A closed set of copy operations prevents callbacks or reentry while RX
+// is borrowed. HID progress may only consume a complete bodyless slot poll.
+enum Receive<'a> {
+    Packet(&'a mut [u8; DATA_PACKET_BYTES], &'a mut u32),
+    #[cfg(any(
+        all(feature = "usb-device", feature = "usb-hid"),
+        all(test, not(feature = "usb-device"))
+    ))]
+    Presence(&'a mut [u8; HEADER]),
 }
 
-/// None means the caller's epoch expired. A live, empty mailbox yields Some(0).
+// Each masked copy has a fixed destination. Specialize it before the
+// controller lock so HID progress never carries the full packet buffer.
+#[inline(always)]
+fn take_rx(mask: &UsbMask, epoch: u32, dest: Receive<'_>) -> Option<usize> {
+    #[cfg(feature = "usb-device")]
+    if crate::transport::usb::global_reset_pending() {
+        return None;
+    }
+    if epoch != ck_ccid_io_generation() {
+        return None;
+    }
+    let n = usize::from(QUEUED.load(Relaxed));
+    // SAFETY: The producer cannot modify RX until the masked copy ends.
+    let rx = unsafe { &*core::ptr::addr_of!(RX) };
+    match dest {
+        Receive::Packet(output, tick) => {
+            if n == 0 {
+                return Some(0);
+            }
+            output[..n].copy_from_slice(&rx[..n]);
+            *tick = RX_TICK.load(Relaxed);
+        }
+        #[cfg(any(
+            all(feature = "usb-device", feature = "usb-hid"),
+            all(test, not(feature = "usb-device"))
+        ))]
+        Receive::Presence(output) => {
+            if n != HEADER || rx[0] != canokey_protocol::ccid::SLOT_STATUS || rx[1..5] != [0; 4] {
+                return None;
+            }
+            output.copy_from_slice(&rx[..HEADER]);
+        }
+    }
+    discard_rx(mask);
+    // SAFETY: No RX borrow remains when rearming the empty mailbox.
+    unsafe { ck_usb_receive(EP_CCID) };
+    Some(n)
+}
+
+/// None means the epoch expired. A live empty mailbox yields Some(0).
 pub unsafe fn ck_ccid_io_take(
     epoch: u32,
     output: &mut [u8; DATA_PACKET_BYTES],
     tick: &mut u32,
 ) -> Option<usize> {
-    let copy = |packet: &[u8]| {
-        if !packet.is_empty() {
-            output[..packet.len()].copy_from_slice(packet);
-            *tick = RX_TICK.load(Relaxed);
-        }
-        Some(packet.len())
-    };
-    // SAFETY: The foreground copies only the packet and its arrival tick.
-    unsafe { take_rx(epoch, copy) }
+    // SAFETY: Only the serialized foreground consumes controller packets.
+    unsafe { with_usb_mask(|mask| take_rx(mask, epoch, Receive::Packet(output, tick))) }
 }
 
-/// Only a complete, bodyless slot poll can be consumed during HID execution.
 #[cfg(any(
     all(feature = "usb-device", feature = "usb-hid"),
     all(test, not(feature = "usb-device"))
 ))]
 #[cfg_attr(test, allow(dead_code))]
-pub unsafe fn take_presence(epoch: u32, output: &mut [u8; HEADER]) -> bool {
-    let copy = |packet: &[u8]| {
-        if packet.len() != HEADER
-            || packet[0] != canokey_protocol::ccid::SLOT_STATUS
-            || packet[1..5] != [0; 4]
-        {
-            return None;
-        }
-        output.copy_from_slice(packet);
-        Some(())
-    };
-    // SAFETY: The foreground only copies an admitted slot header. All other
-    // commands remain queued for ordinary main-loop dispatch.
-    unsafe { take_rx(epoch, copy) }.is_some()
+pub(super) unsafe fn take_presence(epoch: u32, output: &mut [u8; HEADER]) -> bool {
+    // SAFETY: HID progress has the sole foreground claim on the mailbox.
+    unsafe { with_usb_mask(|mask| take_rx(mask, epoch, Receive::Presence(output))) }.is_some()
 }

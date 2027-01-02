@@ -611,7 +611,7 @@ fn usb_controller_control_endpoints_mailboxes_and_reset() {
     // SAFETY: Both resets revoke the outstanding IN lease before payload goes out of scope.
     unsafe {
         let generation = ck_ccid_io_generation();
-        assert_eq!(ck_ccid_io_submit(generation, payload.as_ptr(), 128, 1), 1);
+        assert_eq!(ck_usb_submit(EP_CCID_IN, payload.as_ptr(), 128, 1), 1);
         ck_ccid_io_arm(
             generation,
             packet.first_chunk().unwrap(),
@@ -631,7 +631,7 @@ fn usb_controller_control_endpoints_mailboxes_and_reset() {
         status();
         assert!(service_complete(service_generation()));
         let generation = ck_ccid_io_generation();
-        assert_eq!(ck_ccid_io_submit(generation, payload.as_ptr(), 128, 1), 1);
+        assert_eq!(ck_usb_submit(EP_CCID_IN, payload.as_ptr(), 128, 1), 1);
         setup(0, SET_CONFIGURATION, 0, 0, 0);
         status();
         controller(|c| assert!(!c.ready && c.timer.is_none() && !c.pending[3]));

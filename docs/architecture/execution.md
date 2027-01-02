@@ -198,7 +198,7 @@ the queued transfer before dispatch and keep any previous card selection.
 
 A **mailbox epoch** advances when a class resets. It identifies the
 controller state that admitted a command. The CCID poll keeps the epoch it
-validated in `synchronize`. Substituting a newer one after a reset could make
+validated in `service_reset`. Substituting a newer one after a reset could make
 an old reply appear current. A CCID interface reset can leave WebUSB
 configured. Both RX admission and commitment check the original epoch and
 control ABORT under the mask before changing WebUSB ownership. After arming
@@ -236,7 +236,12 @@ sequenceDiagram
     end
 ```
 
-The last epoch check and the hardware handoff share one critical section.
+A masked copy accepts either a full mailbox packet with its arrival tick
+or a complete slot-status header during HID progress. No callback can run
+while the copy borrows RX. Reply submission consumes a static output loan
+so a stack slice cannot become a controller cursor.
+
+The last epoch check, ABORT handling and hardware handoff share one critical section.
 A busy endpoint leaves the reply queued for retry. A final zero-length packet
 also holds the IN buffer. A timeout alone cannot release bytes. The driver
 must first stop the transfer. See [CCID admission](ccid.md) and

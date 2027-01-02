@@ -83,8 +83,8 @@ static mut RESPONSE: [u8; SHARED_IO_BYTES] = [0; SHARED_IO_BYTES];
 static mut CONTROL_RESPONSE: [u8; canokey_core::runtime::ccid::CONTROL_REPLY] =
     [0; canokey_core::runtime::ccid::CONTROL_REPLY];
 use self::io::{
-    ck_ccid_io_arm, ck_ccid_io_disarm, ck_ccid_io_generation, ck_ccid_io_pending,
-    ck_ccid_io_submit, ck_ccid_io_take,
+    ck_ccid_io_arm, ck_ccid_io_disarm, ck_ccid_io_generation, ck_ccid_io_pending, ck_ccid_io_take,
+    submit_reply,
 };
 #[cfg(all(feature = "ctap", not(feature = "usb-hid")))]
 unsafe extern "C" {
@@ -242,39 +242,12 @@ unsafe fn retire_if_idle(transport: &mut Transport) -> bool {
     true
 }
 
-/// Return true if ABORT replaced a committed APDU reply before first IN.
+/// Service a pending reset or return the exact epoch validated at entry.
+/// Resampling could pair a pre-reset receiver with a new controller epoch.
 ///
 /// # Safety
-/// Only pass the static output selected for this receiver. A successful
-/// submission lends it to IN until hardware completion or endpoint reset.
-#[inline(always)]
-unsafe fn submit_reply(generation: u32, transport: &mut Transport, output: &mut [u8]) -> bool {
-    crate::transport::usb_locked(|| {
-        if generation != ck_ccid_io_generation() {
-            return false;
-        }
-        let abort = io::abort_sequence();
-        let paired = abort.is_some_and(|seq| transport.apply_abort(seq, output));
-        let Some(reply) = transport.reply(output) else {
-            return false;
-        };
-        let n = u16::try_from(reply.len()).unwrap();
-        let zlp = u8::from(reply.len().is_multiple_of(DATA_PACKET_BYTES));
-        // SAFETY: The owner leaves the accepted output unchanged while in flight.
-        if unsafe { ck_ccid_io_submit(generation, reply.as_ptr(), n, zlp) } == 1 {
-            transport.submitted();
-            if paired {
-                io::clear_abort();
-            }
-            return abort.is_some() && transport.apdu_in_flight();
-        }
-        false
-    })
-}
-
-// Keep the generation validated at entry. Resampling after a successful
-// check could pair a pre-reset receiver with a new controller generation.
-unsafe fn synchronize<P: Provider>() -> Option<u32> {
+/// Run on the installed foreground outside Core with no receiver loan.
+pub(crate) unsafe fn service_reset<P: Provider>() -> Option<u32> {
     let generation = ck_ccid_io_generation();
     if SERVICED.load(Relaxed) == generation {
         return Some(generation);
@@ -294,12 +267,6 @@ unsafe fn synchronize<P: Provider>() -> Option<u32> {
     // SAFETY: The serialized caller holds no receiver loan during reset.
     unsafe { with_ccid(reset) };
     None
-}
-
-/// Serialized reset service, including while USB is not yet configured.
-pub(crate) unsafe fn service_reset<P: Provider>() -> bool {
-    // SAFETY: The installed foreground runs reset service outside Core.
-    unsafe { synchronize::<P>() }.is_none()
 }
 
 impl<P: Provider> Platform<'_, P> {
@@ -345,15 +312,11 @@ impl<P: Provider> Platform<'_, P> {
         if transport.queued() {
             transport.execute(busy, self, output);
         }
-        if self.generation == ck_ccid_io_generation() {
-            // SAFETY: Both outputs are static. Submission rechecks the generation
-            // under the USB mask and blocks reuse until the endpoint releases IN.
-            if unsafe { submit_reply(self.generation, transport, output) } {
-                // The error header is now independent of Core. Retire any
-                // unsent continuation after releasing the USB mask.
-                self.turn
-                    .with_core(|core, p| core.abort_request(OWNER_CCID, p));
-            }
+        if submit_reply(self.generation, transport, output) {
+            // The error header is independent of Core. Retire any unsent
+            // continuation after releasing the USB mask.
+            self.turn
+                .with_core(|core, p| core.abort_request(OWNER_CCID, p));
         }
         false
     }
@@ -367,7 +330,7 @@ pub unsafe fn poll<P: Provider>() {
         return;
     }
     // SAFETY: No receiver or Core operation is active during reset service.
-    let Some(generation) = (unsafe { synchronize::<P>() }) else {
+    let Some(generation) = (unsafe { service_reset::<P>() }) else {
         return;
     };
     let step = |transport: &mut Transport| {
@@ -407,28 +370,21 @@ pub unsafe fn presence_progress() {
         if !unsafe { retire_if_idle(transport) } {
             return;
         }
+        if !transport.completed_transaction() && !transport.presence_reply() {
+            return;
+        }
+        // SAFETY: IN is idle and the receiver is idle or retrying a slot
+        // status. HID never uses the independent control buffer.
+        let control = unsafe { &mut *core::ptr::addr_of_mut!(CONTROL_RESPONSE) };
         if transport.completed_transaction() {
             let mut packet = [0; HEADER];
-            // SAFETY: Only a complete slot-status request may leave the FIFO.
+            // SAFETY: The serialized foreground consumes only a slot poll.
             if !unsafe { io::take_presence(generation, &mut packet) } {
                 return;
             }
-            let now = io::now();
-            // SAFETY: IN is idle and status uses only the independent control buffer.
-            let control = unsafe { &mut *core::ptr::addr_of_mut!(CONTROL_RESPONSE) };
-            transport.queue_slot_status(&packet, now, control);
+            transport.queue_slot_status(&packet, io::now(), control);
         }
-        if transport.presence_reply() {
-            // SAFETY: A status reply is static, not yet submitted and remains
-            // untouched until the controller releases IN.
-            unsafe {
-                submit_reply(
-                    generation,
-                    transport,
-                    &mut *core::ptr::addr_of_mut!(CONTROL_RESPONSE),
-                )
-            };
-        }
+        submit_reply(generation, transport, control);
     };
     // SAFETY: HID execution cannot overlap the foreground CCID poller.
     unsafe { with_ccid(progress) };

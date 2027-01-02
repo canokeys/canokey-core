@@ -286,6 +286,20 @@ fn presence_only_services_status() {
         configure();
     }
 
+    // Reset on the submission mask, after the slot status was encoded.
+    // The old reply must stay off the new endpoint.
+    let epoch = ck_ccid_io_generation();
+    let mut command = super::super::Transport::new();
+    // SAFETY: The fixture has an idle receiver and no outstanding IN.
+    let control = unsafe { &mut *core::ptr::addr_of_mut!(super::super::CONTROL_RESPONSE) };
+    assert!(command.queue_slot_status(&status, now(), control));
+    controller(|c| c.reset_on_lock = true);
+    submit_reply(epoch, &mut command, control);
+    assert_ne!(epoch, ck_ccid_io_generation());
+    assert!(!command.in_flight());
+    controller(|c| assert!(!c.busy));
+    configure();
+
     // A rejected IN must retry the same control reply. Keep the next power
     // command queued even after completion and leave foreign APDU bytes alone.
     // SAFETY: The previous reset released all endpoint loans.
@@ -419,7 +433,10 @@ pub(super) fn tx_idle(ep: u8) -> bool {
 fn submit(epoch: u32, packet: &'static [u8], zlp: bool) -> i32 {
     let n = u16::try_from(packet.len()).unwrap();
     // SAFETY: Static test bytes outlive every asynchronous endpoint lease.
-    unsafe { ck_ccid_io_submit(epoch, packet.as_ptr(), n, u8::from(zlp)) }
+    if_current(epoch, || unsafe {
+        ck_usb_submit(EP_CCID_IN, packet.as_ptr(), n, u8::from(zlp))
+    })
+    .unwrap_or(-1)
 }
 
 static FINAL_PACKET: [u8; DATA_PACKET_BYTES] = {
