@@ -203,12 +203,7 @@ pub fn read_meta(
         Err(StorageError::Missing) => {
             m[META_VERSION] = META_FORMAT_VERSION;
             m[ALGORITHM] = NO_ALGORITHM;
-            m[PIN_POLICY] = match SLOTS[id] {
-                slot::SIGNATURE => policy::PIN_ALWAYS,
-                slot::CARD_AUTHENTICATION | slot::ATTESTATION => policy::PIN_NEVER,
-                _ => policy::PIN_ONCE,
-            };
-            m[TOUCH_POLICY] = policy::TOUCH_NEVER;
+            reset_policies(id, m);
             return Ok(());
         }
         Ok(n) => n,
@@ -293,6 +288,14 @@ pub fn save_name(
     let result = load(id, m, key, p).and_then(|()| save(id, m, key, p));
     p.memory.wipe(key);
     result
+}
+pub fn reset_policies(id: usize, m: &mut [u8; META]) {
+    m[PIN_POLICY] = match SLOTS[id] {
+        slot::SIGNATURE => policy::PIN_ALWAYS,
+        slot::CARD_AUTHENTICATION | slot::ATTESTATION => policy::PIN_NEVER,
+        _ => policy::PIN_ONCE,
+    };
+    m[TOUCH_POLICY] = policy::TOUCH_NEVER;
 }
 pub fn policies(m: &mut [u8; META], mut b: &[u8]) -> Result<(), Sw> {
     while !b.is_empty() {

@@ -156,6 +156,7 @@ impl Piv {
         m[repo::ALGORITHM] = a;
         m[repo::ORIGIN] = 1;
         repo::set_name(&mut m, &[]);
+        repo::reset_policies(id, &mut m);
         repo::policies(&mut m, b)?;
         if repo::pq(a) {
             p.crypto

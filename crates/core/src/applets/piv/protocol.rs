@@ -325,6 +325,7 @@ impl Piv {
                 self.import.meta[repo::ALGORITHM] = a;
                 self.import.meta[repo::ORIGIN] = 2;
                 repo::set_name(&mut self.import.meta, &[]);
+                repo::reset_policies(id, &mut self.import.meta);
                 self.import.slot = id;
                 Request::Import
             }

@@ -1414,6 +1414,89 @@ def interruptions(c):
     public.verify(fields(fields(reply)[0x7C])[0x82], b"abort recovery")
 
 
+def slot_policy_defaults(c):
+    c.auth()
+    scalar = (3).to_bytes(32, "big")
+    seed = tlv(0xAA, b"\x03") + tlv(0xAB, b"\x03")
+    defaults_tlv = tlv(0xAA, b"\x00") + tlv(0xAB, b"\x00")
+    touched_slots = (0x9A, 0x9C, 0x9D, 0x9E, 0x82, 0x95)
+
+    def policies(slot):
+        return fields(c.cmd("slot_policy_metadata", 0xF7, 0, slot))[2]
+
+    def generate_raw(slot, extra, alg=0x11):
+        c.cmd("policy_generate", 0x47, 0, slot, tlv(0xAC, tlv(0x80, bytes([alg])) + extra), le=None)
+
+    def import_raw(slot, extra):
+        c.cmd("policy_import", 0xFE, 0x11, slot, tlv(6, scalar) + extra, le=None)
+
+    try:
+        for slot, default_pin in ((0x9A, 2), (0x9C, 3), (0x9D, 2), (0x9E, 1), (0x82, 2), (0x95, 2)):
+            expected_default = bytes([default_pin, 1])
+            generate_raw(slot, seed)
+            assert policies(slot) == b"\x03\x03"
+            generate_raw(slot, b"")
+            assert policies(slot) == expected_default
+
+            generate_raw(slot, seed)
+            generate_raw(slot, defaults_tlv)
+            assert policies(slot) == expected_default
+
+            generate_raw(slot, seed)
+            generate_raw(slot, tlv(0xAA, b"\x01"))
+            assert policies(slot) == b"\x01\x01"
+
+            generate_raw(slot, seed)
+            generate_raw(slot, tlv(0xAB, b"\x03"))
+            assert policies(slot) == bytes([default_pin, 3])
+
+            import_raw(slot, b"")
+            assert policies(slot) == expected_default
+
+            import_raw(slot, seed)
+            assert policies(slot) == b"\x03\x03"
+            import_raw(slot, b"")
+            assert policies(slot) == expected_default
+            c.import_key(0, ec.derive_private_key(4, ec.SECP256R1()), slot)
+            assert policies(slot) == expected_default
+
+            import_raw(slot, seed)
+            import_raw(slot, defaults_tlv)
+            assert policies(slot) == expected_default
+
+            import_raw(slot, seed)
+            import_raw(slot, tlv(0xAA, b"\x01"))
+            assert policies(slot) == b"\x01\x01"
+
+            import_raw(slot, seed)
+            import_raw(slot, tlv(0xAB, b"\x03"))
+            assert policies(slot) == bytes([default_pin, 3])
+
+            c.cmd("pq_policy_seed", 0x47, 0, slot, tlv(0xAC, tlv(0x80, b"\xe3") + seed), le=None)
+            assert policies(slot) == b"\x03\x03"
+            c.cmd("pq_policy_reset", 0x47, 0, slot, tlv(0xAC, tlv(0x80, b"\xe3")), le=None)
+            assert policies(slot) == expected_default
+
+            import_raw(slot, tlv(0xAA, b"\x01") + tlv(0xAB, b"\x03"))
+            before = c.cmd("before_failed_policy_replacement", 0xF7, 0, slot)
+            assert policies(slot) == b"\x01\x03"
+            c.cmd("reject_truncated_generate_policy", 0x47, 0, slot,
+                  tlv(0xAC, tlv(0x80, b"\x11") + b"\xaa"), status=0x6700, le=None)
+            assert c.cmd("after_rejected_generate", 0xF7, 0, slot) == before
+            c.cmd("reject_invalid_generate_policy", 0x47, 0, slot,
+                  tlv(0xAC, tlv(0x80, b"\x11") + tlv(0xAA, b"\xff")), status=0x6A80, le=None)
+            assert c.cmd("after_invalid_generate", 0xF7, 0, slot) == before
+            c.cmd("reject_truncated_import_policy", 0xFE, 0x11, slot,
+                  tlv(6, scalar) + b"\xaa", status=0x6700, le=None)
+            assert c.cmd("after_rejected_import", 0xF7, 0, slot) == before
+            c.cmd("reject_invalid_import_policy", 0xFE, 0x11, slot,
+                  tlv(6, scalar) + tlv(0xAA, b"\xff"), status=0x6A80, le=None)
+            assert c.cmd("after_invalid_import", 0xF7, 0, slot) == before
+    finally:
+        for slot in touched_slots:
+            c.cmd("cleanup_policy_slot", 0xF6, 0xFF, slot, le=None)
+
+
 def slots(c):
     private = ec.derive_private_key(1, ec.SECP256R1())
     digest = hashlib.sha256(b"default slot usage").digest()
@@ -1536,6 +1619,7 @@ def run(wire, progress=None, report=None, *, hardware=False):
             pq_replacement,
             randomized_eddsa_keys,
             sm2_operations,
+            slot_policy_defaults,
         ):
             c.report["scenario"] = scenario.__name__
             scenario(c)

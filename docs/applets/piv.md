@@ -34,8 +34,12 @@ sign arbitrary digests with F9, which could be used to forge attestations.
 Well-formed GENERAL AUTHENTICATE requests targeting F9 now return `6A86`
 regardless of key presence, PIN authorization or touch policy.
 
-PIN policies are never/once/always (1/2/3); defaults are always for 9C, never
-for 9E/F9, once elsewhere. Touch policies are never/always/
+PIN policies are never/once/always (1/2/3); the slot defaults are always for
+9C, never for 9E/F9 and once elsewhere, and the default touch policy is never
+for every slot. GENERATE and IMPORT reset both policies to the destination
+slot's defaults before applying AA and AB, so an omitted AA or AB policy (or
+an explicit DEFAULT value 0) selects the slot default rather than retaining
+the policy of a previously installed key. Touch policies are never/always/
 cached (1/2/3). USB caches a physical touch for 15 seconds under the cached
 policy. A request owns its gesture so PASS cannot reuse a touch consumed by PIV.
 On all NFC products, including Air, both always and cached require a live
