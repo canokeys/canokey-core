@@ -130,22 +130,25 @@ impl Session {
                 return Err(Error::Presence);
             }
         }
-        // A native Weierstrass digest is a scalar-width integer.
-        // Normalize in session input; it is no longer needed as wire data.
+        // Byte-aligned Weierstrass digests are scalar-width integers. P-521
+        // retains its original digest so the native primitive applies bits2int.
         let input = if r != key_role::DECIPHER
             && matches!(a.0, alg::P256 | alg::SECP256K1 | alg::P384 | alg::P521)
         {
             let width = a.private_component_bytes();
-            if a.0 == alg::P521 && used > width {
-                return Err(Error::Length);
+            if a.0 == alg::P521 {
+                if used > width {
+                    return Err(Error::Length);
+                }
+                &w.input[input]
+            } else {
+                // FIPS 186-5 takes the leftmost order-width bits.
+                let used = used.min(width);
+                w.input
+                    .copy_within(input.start..input.start + used, width - used);
+                w.input[..width - used].fill(0);
+                &w.input[..width]
             }
-            // FIPS 186-5 takes the leftmost order-width bits. The shorter
-            // curves have byte-aligned orders. P-521 retains its 66-byte cap.
-            let used = used.min(width);
-            w.input
-                .copy_within(input.start..input.start + used, width - used);
-            w.input[..width - used].fill(0);
-            &w.input[..width]
         } else {
             &w.input[input]
         };

@@ -56,9 +56,11 @@ AES-192 uses algorithm ID `0A`; `08` is not an AES-192 alias.
 ## Algorithms and streaming
 
 RSA-2048/3072/4096 support key generation, validated CRT import, public export,
-and raw private operations. P-256, secp256k1, P-384 and P-521 support generation,
-scalar import, DER ECDSA signatures and ECDH. ECDSA digest integers are
-left-padded to curve width, including C's P-521 leading-byte convention.
+and raw private operations. Private operations require an exact-width modulus
+and a representative below that modulus. P-256, secp256k1, P-384 and P-521
+support generation, scalar import, DER ECDSA signatures and ECDH. ECDSA digest
+integers up to 65 bytes are left-padded to curve width. Following FIPS 186-5,
+a 66-byte P-521 value is converted to its leftmost 521 bits.
 
 Classic GENERAL AUTHENTICATE signs 1–544 message bytes in tag `0x81` with
 deterministic Ed25519 or Ed448. With extensions enabled, P1=`0xFF` streams
@@ -68,7 +70,9 @@ Ed25519, 114 for Ed448). Ed448 uses the empty context.
 
 The default `00 EE` mapping assigns Ed448 `0xE8` and X448 `0xE9`. Import
 tag `0x06` carries the 57-byte Ed448 seed or 56-byte little-endian X448 scalar.
-X25519 and X448 take raw peer keys in tag `0x85` and return shared secrets
+For X25519 it carries the 32-byte RFC 7748 little-endian scalar, which is
+reversed into native big-endian storage; OpenPGP instead imports a big-endian
+integer. X25519 and X448 take raw peer keys in tag `0x85` and return shared secrets
 of 32 and 56 bytes respectively in tag `0x82`. Public tag `0x86` carries
 the raw public key. F9 certificates use RFC 8410 SubjectPublicKeyInfo with
 absent algorithm parameters.

@@ -24,7 +24,15 @@ from cryptography.hazmat.primitives.asymmetric import (
 )
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.x509.oid import NameOID
-from key_test import CURVES, pubkey, encoding_vectors, chained_import, ALICE_PRIVATE_LE, ALICE_PUBLIC
+from key_test import (
+    ALICE_PRIVATE_LE,
+    ALICE_PUBLIC,
+    CURVES,
+    chained_import,
+    encoding_vectors,
+    pubkey,
+    verify_p521_digest,
+)
 from pq_reference import MLKEM512PrivateKey, MLKEM512PublicKey, mldsa_mu
 
 AID = bytes.fromhex("a000000308000010000100")
@@ -142,10 +150,13 @@ def exercise(c, a, key):
         )
         assert c.ga(a, 0x9A, point, 0x85) == peer.exchange(key)
     elif a in (5, 6, 7):
-        n = key.key_size // 8
-        value = (42).to_bytes(n, "big")
-        sig = c.ga(a, 0x9A, value)
-        assert pow(int.from_bytes(sig, "big"), key.public_numbers().e, key.public_numbers().n) == 42
+        width = key.key_size // 8
+        modulus = key.public_numbers().n
+        for representative in (42, modulus - 1):
+            sig = c.ga(a, 0x9A, representative.to_bytes(width, "big"))
+            assert pow(int.from_bytes(sig, "big"), key.public_numbers().e, modulus) == representative
+        for representative in (modulus, (1 << (width * 8)) - 1):
+            c.ga(a, 0x9A, representative.to_bytes(width, "big"), status=0x6900)
     else:
         msg = bytes(range(256)) if a == 14 else b"Independent PIV verification"
         value = hashlib.sha256(msg).digest() if a in CURVES else msg
@@ -591,10 +602,15 @@ def custom_p521(c):
     public = pubkey(8, fields(reply)[0x7F49])
     c.verify()
     digest = hashlib.sha512(b"custom P-521 mapping").digest()
-    answer = c.cmd("custom_p521_sign", 0x87, 0x55, 0x9A,
-                   tlv(0x7C, tlv(0x82, b"") + tlv(0x81, digest)))
-    public.verify(fields(fields(answer)[0x7C])[0x82], digest,
-                  ec.ECDSA(utils.Prehashed(hashes.SHA512())))
+    full = bytes([0x80]) + bytes(range(1, 66))
+    for value in (digest, full[:-1], full, full[:-1] + bytes([full[-1] ^ 0x7F])):
+        answer = c.cmd("custom_p521_sign", 0x87, 0x55, 0x9A,
+                       tlv(0x7C, tlv(0x82, b"") + tlv(0x81, value)))
+        signature = fields(fields(answer)[0x7C])[0x82]
+        if len(value) >= 65:
+            verify_p521_digest(public, signature, value)
+        else:
+            public.verify(signature, value, ec.ECDSA(utils.Prehashed(hashes.SHA512())))
     c.cmd("restore_p521_mapping", 0xEE, 2, 0, config, le=None)
 
 

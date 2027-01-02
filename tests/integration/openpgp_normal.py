@@ -25,7 +25,15 @@ from cryptography.hazmat.primitives.asymmetric import (
     x25519,
     x448,
 )
-from key_test import CURVES, pubkey, encoding_vectors, chained_import, ALICE_PRIVATE_LE, ALICE_PUBLIC
+from key_test import (
+    ALICE_PRIVATE_LE,
+    ALICE_PUBLIC,
+    CURVES,
+    chained_import,
+    encoding_vectors,
+    pubkey,
+    verify_p521_digest,
+)
 
 AID = bytes.fromhex("d27600012401")
 REF = [0xB6, 0xB8, 0xA4]
@@ -172,6 +180,19 @@ def exercise(c, alg, role, key):
             value = tlv(0xA6, tlv(0x7F49, tlv(0x86, point)))
         assert c.cmd("decipher", 0x2A, 0x80, 0x86, value) == expected
         if alg in (5, 6, 7):
+            width = key.key_size // 8
+            for name, representative in (
+                ("rsa_modulus", key.public_numbers().n),
+                ("rsa_above_modulus", (1 << (width * 8)) - 1),
+            ):
+                c.cmd(
+                    name,
+                    0x2A,
+                    0x80,
+                    0x86,
+                    b"\x00" + representative.to_bytes(width, "big"),
+                    status=0x6900,
+                )
             c.cmd("rsa_bad_indicator", 0x2A, 0x80, 0x86, b"\xff" + value[1:], status=0x6a80)
             c.cmd("rsa_short_ciphertext", 0x2A, 0x80, 0x86, value[:-1], status=0x6700)
         else:
@@ -244,9 +265,10 @@ def key_regressions(c):
     c.attrs(5, 0)
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     c.import_key(5, 0, key)
-    v = key.private_numbers()
-    good = [v.public_numbers.e.to_bytes(4, "big")] + [
-        x.to_bytes(128, "big") for x in (v.p, v.q, v.iqmp, v.dmp1, v.dmq1)]
+    rsa2048_numbers = key.private_numbers()
+    good = [rsa2048_numbers.public_numbers.e.to_bytes(4, "big")] + [
+        x.to_bytes(128, "big") for x in (rsa2048_numbers.p, rsa2048_numbers.q, rsa2048_numbers.iqmp,
+                                         rsa2048_numbers.dmp1, rsa2048_numbers.dmq1)]
     c.cmd("rsa_import_e_3", 0xdb, 0x3f, 0xff,
           import_template(0, range(0x91, 0x97), [good[0][1:], *good[1:]]), le=None)
     exercise(c, 5, 0, key.public_key())
@@ -268,21 +290,39 @@ def key_regressions(c):
               import_template(0, range(0x91, 0x97), parts), status=0x6a80)
         exercise(c, 5, 0, key.public_key())
 
+    c.attrs(6, 0)
+    baseline = rsa.generate_private_key(public_exponent=65537, key_size=3072)
+    c.import_key(6, 0, baseline)
+    short = [rsa2048_numbers.public_numbers.e.to_bytes(4, "big")] + [
+        x.to_bytes(192, "big") for x in (rsa2048_numbers.p, rsa2048_numbers.q, rsa2048_numbers.iqmp,
+                                         rsa2048_numbers.dmp1, rsa2048_numbers.dmq1)
+    ]
+    c.cmd("reject_short_modulus", 0xdb, 0x3f, 0xff,
+          import_template(0, range(0x91, 0x97), short), status=0x6a80)
+    exercise(c, 6, 0, baseline.public_key())
+
     for alg in (0, 2, 8):
         c.attrs(alg, 0)
         private = ec.generate_private_key(CURVES[alg]())
         c.import_key(alg, 0, private)
         c.verify(0x81)
         digest = hashlib.sha512(b"OpenPGP ECDSA digest width").digest()
+        digests = [digest]
         if alg == 8:
+            full = bytes([0x80]) + bytes(range(1, 66))
+            digests += [full[:-1], full, full[:-1] + bytes([full[-1] ^ 0x7F])]
             c.cmd("reject_p521_oversize_digest", 0x2a, 0x9e, 0x9a, digest + b"\x00" * 3,
                   status=0x6700)
-            continue
-        signature = c.cmd("ecdsa_sha512", 0x2a, 0x9e, 0x9a, digest)
-        width = len(signature) // 2
-        der = utils.encode_dss_signature(int.from_bytes(signature[:width], "big"),
-                                         int.from_bytes(signature[width:], "big"))
-        private.public_key().verify(der, digest, ec.ECDSA(utils.Prehashed(hashes.SHA512())))
+        for value in digests:
+            c.verify(0x81)
+            signature = c.cmd("ecdsa_digest", 0x2a, 0x9e, 0x9a, value)
+            width = len(signature) // 2
+            der = utils.encode_dss_signature(int.from_bytes(signature[:width], "big"),
+                                             int.from_bytes(signature[width:], "big"))
+            if alg == 8 and len(value) >= 65:
+                verify_p521_digest(private.public_key(), der, value)
+            else:
+                private.public_key().verify(der, value, ec.ECDSA(utils.Prehashed(hashes.SHA512())))
 
     c.attrs(5, 1)
     c.cmd("logout_for_generate", 0x20, 0xff, 0x83)

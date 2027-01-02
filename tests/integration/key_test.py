@@ -1,14 +1,32 @@
 # SPDX-License-Identifier: Apache-2.0
 """Independent public-key decoding for the OpenPGP and PIV suites."""
 
-from cryptography.hazmat.primitives.asymmetric import ec, ed25519, ed448, rsa, x25519, x448
+import json
+import math
+from pathlib import Path
+
+from card_test import fields, tlv
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec, ed25519, ed448, rsa, utils, x25519, x448
 
 CURVES = {0: ec.SECP256R1, 1: ec.SECP256K1, 2: ec.SECP384R1, 8: ec.SECP521R1}
 
-from card_test import fields, tlv
-from pathlib import Path
-import json
-import math
+
+class P521Digest(hashes.HashAlgorithm):
+    name = "p521-digest"
+    block_size = 128
+
+    def __init__(self, digest_size):
+        self._digest_size = digest_size
+
+    @property
+    def digest_size(self):
+        return self._digest_size
+
+
+def verify_p521_digest(key, signature, digest):
+    assert 1 <= len(digest) <= 66
+    key.verify(signature, digest, ec.ECDSA(utils.Prehashed(P521Digest(len(digest)))))
 
 
 def pubkey(alg, wire):

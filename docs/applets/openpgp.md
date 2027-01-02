@@ -71,12 +71,16 @@ little-endian scalar. Public keys use raw tag 86 values of the same widths.
 SIG and AUT sign the supplied bytes with pure Ed448 and empty context, returning
 114 bytes. DEC accepts a 56-byte peer key in A6/7F49/86 and returns the raw
 56-byte shared secret.
-RSA signatures use PKCS#1 v1.5 and RSA decipher validates v1.5 padding.
+RSA signatures use PKCS#1 v1.5 around host-provided `T`; the host constructs
+and validates any DigestInfo because the card does not track a hash algorithm.
+RSA import and private operations require an exact-width modulus and a
+representative below that modulus. RSA decipher validates v1.5 padding.
 Invalid decipher padding returns 6A80; primitive failures retain 6900. Short
 Weierstrass digests are left-zero-padded to the native scalar width.
 Following FIPS 186-5, P-256, secp256k1 and P-384 use the leftmost order-width
-bytes of longer digests. P-521 accepts up to 66 bytes and rejects longer input.
-Signatures are raw r||s; ECDH consumes the nested
+bytes of longer digests. P-521 accepts 1–66 bytes and rejects longer input;
+a 66-byte value is converted to its leftmost 521 bits. Signatures are raw
+r||s; ECDH consumes the nested
 A6/7F49/86 object. OpenPGP X25519 imported scalars are big-endian integers, matching the native
 representation (unlike the PIV import convention). Public values and shared
 secrets use RFC 7748 little-endian wire order. Host tests check both the encoded public key

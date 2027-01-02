@@ -274,10 +274,10 @@ impl Piv {
         self.touch(m[repo::TOUCH_POLICY], p)?;
         self.authorize_private(m[repo::PIN_POLICY])?;
         repo::load(id, &m, &mut w.key.bytes, p)?;
-        // C PIV left-pads digest integers to the curve width. The native
-        // primitive requires that exact width (including P-521's leading byte).
+        // C PIV left-pads byte-aligned digest integers to the curve width.
+        // P-521 retains its original digest for native bits2int conversion.
         let mut padded = [0; repo::EC_MAX_BYTES];
-        let data = if matches!(op, KeyOperation::EcSign) && !repo::edwards(a) {
+        let data = if matches!(op, KeyOperation::EcSign) && !repo::edwards(a) && a != alg::P521 {
             let width = repo::width(a);
             padded[width - data.len()..width].copy_from_slice(data);
             &padded[..width]
