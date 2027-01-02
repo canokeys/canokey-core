@@ -41,6 +41,63 @@ __attribute__((noinline)) int32_t ck_sm2_message_digest(ecc_key_t *key, const ui
 
 #endif
 
+#ifdef USE_MBEDCRYPTO
+_Static_assert(offsetof(sha256_ctx_t, op) == 0 && offsetof(sha512_ctx_t, op) == 0,
+               "Shared PSA digest operation offset");
+#else
+void ck_platform_sha384_init(sha512_ctx_t *ctx);
+void ck_platform_sha384_final(sha512_ctx_t *ctx, uint8_t digest[SHA384_DIGEST_LENGTH]);
+#endif
+
+int32_t ck_crypto_digest_abort(void *state) {
+#ifdef USE_MBEDCRYPTO
+  (void)psa_hash_abort(state);
+#endif
+  memzero(state, CK_HASH_STATE_BYTES);
+  return 0;
+}
+
+#ifdef USE_MBEDCRYPTO
+static int32_t digest_error(void *state) {
+  ck_crypto_digest_abort(state);
+  return -1;
+}
+#endif
+
+int32_t ck_crypto_sha384_init(void *state) {
+  memzero(state, CK_HASH_STATE_BYTES);
+#ifdef USE_MBEDCRYPTO
+  sha512_ctx_t *ctx = state;
+  ctx->op = psa_hash_operation_init();
+  if (psa_crypto_init() != PSA_SUCCESS || psa_hash_setup(&ctx->op, PSA_ALG_SHA_384) != PSA_SUCCESS)
+    return digest_error(state);
+#else
+  ck_platform_sha384_init(state);
+#endif
+  return 0;
+}
+
+int32_t ck_crypto_sha384_update(void *state, const uint8_t *input, size_t length) {
+#ifdef USE_MBEDCRYPTO
+  if (psa_hash_update(state, input, length) != PSA_SUCCESS) return digest_error(state);
+#else
+  sha512_update(state, input, length);
+#endif
+  return 0;
+}
+
+int32_t ck_crypto_sha384_final(void *state, uint8_t *output) {
+#ifdef USE_MBEDCRYPTO
+  size_t written = 0;
+  if (psa_hash_finish(state, output, SHA384_DIGEST_LENGTH, &written) != PSA_SUCCESS || written != SHA384_DIGEST_LENGTH)
+    return digest_error(state);
+#else
+  ck_platform_sha384_final(state, output);
+#endif
+  memzero(state, CK_HASH_STATE_BYTES);
+  return 0;
+}
+
 // Native ECC borrows the aligned payload of the shared RSA-capacity workspace.
 static ecc_key_t *ecc_view(rsa_key_t *material) {
   return (ecc_key_t *)(void *)((uint8_t *)material + CK_KEY_METADATA_BYTES);

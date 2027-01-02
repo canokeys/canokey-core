@@ -13,22 +13,10 @@ unsafe extern "C" {
     fn sha256_init(state: *mut c_void);
     fn sha256_update(state: *mut c_void, input: *const u8, length: usize);
     fn sha256_final(state: *mut c_void, output: *mut u8);
-}
-
-#[cfg(target_os = "none")]
-unsafe extern "C" {
-    fn ck_platform_sha384_init(state: *mut c_void);
-    fn sha512_update(state: *mut c_void, input: *const u8, length: usize);
-    fn ck_platform_sha384_final(state: *mut c_void, output: *mut u8);
-}
-
-// Host PSA owns an operation handle and can fail at each step.
-#[cfg(not(target_os = "none"))]
-unsafe extern "C" {
-    fn ck_psa_digest_abort(state: *mut c_void);
-    fn ck_psa_sha384_init(state: *mut c_void) -> i32;
-    fn ck_psa_sha384_update(state: *mut c_void, input: *const u8, length: usize) -> i32;
-    fn ck_psa_sha384_final(state: *mut c_void, output: *mut u8, capacity: usize) -> i32;
+    fn ck_crypto_digest_abort(state: *mut c_void) -> i32;
+    fn ck_crypto_sha384_init(state: *mut c_void) -> i32;
+    fn ck_crypto_sha384_update(state: *mut c_void, input: *const u8, length: usize) -> i32;
+    fn ck_crypto_sha384_final(state: *mut c_void, output: *mut u8) -> i32;
 }
 
 #[unsafe(no_mangle)]
@@ -68,25 +56,12 @@ pub(super) unsafe extern "C" fn ck_digest_final(
 
 #[unsafe(no_mangle)]
 pub(super) unsafe extern "C" fn ck_digest_abort(state: *mut c_void) -> i32 {
-    unsafe {
-        #[cfg(not(target_os = "none"))]
-        ck_psa_digest_abort(state);
-        memzero(state, HASH_STATE_BYTES);
-    }
-    0
+    unsafe { ck_crypto_digest_abort(state) }
 }
 
 #[unsafe(no_mangle)]
 pub(super) unsafe extern "C" fn ck_sha384_init(state: *mut c_void) -> i32 {
-    #[cfg(target_os = "none")]
-    unsafe {
-        ck_platform_sha384_init(state);
-        0
-    }
-    #[cfg(not(target_os = "none"))]
-    unsafe {
-        ck_psa_sha384_init(state)
-    }
+    unsafe { ck_crypto_sha384_init(state) }
 }
 
 #[unsafe(no_mangle)]
@@ -95,15 +70,7 @@ pub(super) unsafe extern "C" fn ck_sha384_update(
     input: *const u8,
     length: usize,
 ) -> i32 {
-    #[cfg(target_os = "none")]
-    unsafe {
-        sha512_update(state, input, length);
-        0
-    }
-    #[cfg(not(target_os = "none"))]
-    unsafe {
-        ck_psa_sha384_update(state, input, length)
-    }
+    unsafe { ck_crypto_sha384_update(state, input, length) }
 }
 
 #[unsafe(no_mangle)]
@@ -115,13 +82,5 @@ pub(super) unsafe extern "C" fn ck_sha384_final(
     if capacity < SHA384_BYTES {
         return -1;
     }
-    #[cfg(target_os = "none")]
-    unsafe {
-        ck_platform_sha384_final(state, output);
-        0
-    }
-    #[cfg(not(target_os = "none"))]
-    unsafe {
-        ck_psa_sha384_final(state, output, SHA384_BYTES)
-    }
+    unsafe { ck_crypto_sha384_final(state, output) }
 }

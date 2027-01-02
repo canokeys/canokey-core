@@ -94,7 +94,11 @@ if(BUILD_TESTING)
         --target-dir "${CMAKE_CURRENT_BINARY_DIR}/cargo-crypto-fixture"
       BYPRODUCTS "${crypto_fixture}" VERBATIM)
     find_package(Threads REQUIRED)
-    add_executable(crypto-profile ${CANOKEY_ROOT}/tests/native/crypto_profile.c)
+    # Only this fixture injects PSA failures. The card builds its adapter in tests/card.
+    set(key_adapter ${CANOKEY_ROOT}/crates/crypto-backend/c/key_crypto.c)
+    add_executable(crypto-profile ${CANOKEY_ROOT}/tests/native/crypto_profile.c ${key_adapter})
+    set_source_files_properties(${key_adapter} PROPERTIES COMPILE_DEFINITIONS
+      "psa_hash_finish=fixture_hash_finish;psa_hash_abort=fixture_hash_abort")
     add_dependencies(crypto-profile build-crypto-fixture)
     target_include_directories(crypto-profile PRIVATE ${CANOKEY_ROOT}/crates/crypto-backend/include)
     target_compile_options(crypto-profile PRIVATE -Wall -Wextra -UNDEBUG)

@@ -2,6 +2,7 @@
 // Exercise the production adapter's profile boundary with native host crypto.
 #include "crypto_fixture.h"
 #include <assert.h>
+#include <sha.h>
 #include <stdalign.h>
 #include <string.h>
 
@@ -81,6 +82,29 @@ static void signature_capacity(void) {
   assert(memcmp(&key, &before, sizeof(key)) == 0);
 }
 
+// A failed finish can leave the operation live, e.g. if PSA cannot allocate its output buffer.
+static const uint8_t *expected_abort;
+
+psa_status_t fixture_hash_finish(psa_hash_operation_t *op, uint8_t *output, size_t capacity, size_t *written) {
+  if (expected_abort) return PSA_ERROR_INSUFFICIENT_MEMORY;
+  return psa_hash_finish(op, output, capacity, written);
+}
+
+psa_status_t fixture_hash_abort(psa_hash_operation_t *op) {
+  if (expected_abort) {
+    assert(memcmp(op, expected_abort, sizeof(*op)) == 0);
+    expected_abort = NULL;
+  }
+  return psa_hash_abort(op);
+}
+
+static void check_digest_wipe(const uint8_t *state, size_t size) {
+  for (size_t i = 0; i < CK_HASH_STATE_BYTES; ++i)
+    assert(state[i] == 0);
+  for (size_t i = CK_HASH_STATE_BYTES; i < size; ++i)
+    assert(state[i] == 0xa5);
+}
+
 static void digest_contract(void) {
   static const uint8_t abc_sha256[32] = {0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea, 0x41, 0x41, 0x40,
                                          0xde, 0x5d, 0xae, 0x22, 0x23, 0xb0, 0x03, 0x61, 0xa3, 0x96, 0x17,
@@ -108,19 +132,13 @@ static void digest_contract(void) {
   assert(memcmp(output, abc_sha256, sizeof(abc_sha256)) == 0);
   for (size_t i = 32; i < sizeof(output); ++i)
     assert(output[i] == 0x5a);
-  for (size_t i = 0; i < CK_HASH_STATE_BYTES; ++i)
-    assert(state[i] == 0);
-  for (size_t i = CK_HASH_STATE_BYTES; i < sizeof(state); ++i)
-    assert(state[i] == 0xa5);
+  check_digest_wipe(state, sizeof(state));
   // Abort a live operation, then repeat cleanup after ownership is released.
   assert(ck_digest_init(state) == 0);
   assert(ck_digest_update(state, message, 3) == 0);
   for (unsigned repeat = 0; repeat < 2; ++repeat) {
     assert(ck_digest_abort(state) == 0);
-    for (size_t i = 0; i < CK_HASH_STATE_BYTES; ++i)
-      assert(state[i] == 0);
-    for (size_t i = CK_HASH_STATE_BYTES; i < sizeof(state); ++i)
-      assert(state[i] == 0xa5);
+    check_digest_wipe(state, sizeof(state));
   }
 }
 
@@ -136,6 +154,8 @@ static void sha384_contract(void) {
   assert(ck_sha384_init(state) == 0);
   assert(ck_sha384_update(state, (const uint8_t *)"a", 1) == 0);
   assert(ck_sha384_update(state, (const uint8_t *)"bc", 2) == 0);
+  // Final must also erase the reservation beyond the PSA context.
+  memset(state + sizeof(sha512_ctx_t), 0xa5, CK_HASH_STATE_BYTES - sizeof(sha512_ctx_t));
   memcpy(before, state, sizeof(state));
   assert(ck_sha384_final(state, NULL, 0) == -1);
   assert(ck_sha384_final(state, output, sizeof(expected) - 1) == -1);
@@ -145,12 +165,16 @@ static void sha384_contract(void) {
   assert(ck_sha384_final(state, output, sizeof(output)) == 0);
   assert(memcmp(output, expected, sizeof(expected)) == 0);
   assert(output[sizeof(expected)] == 0x5a);
+  check_digest_wipe(state, sizeof(state));
+
   assert(ck_sha384_init(state) == 0);
+  memcpy(before, state, sizeof(state));
+  expected_abort = before;
+  assert(ck_sha384_final(state, output, sizeof(output)) == -1);
+  assert(expected_abort == NULL);
+  check_digest_wipe(state, sizeof(state));
   assert(ck_digest_abort(state) == 0);
-  for (size_t i = 0; i < CK_HASH_STATE_BYTES; ++i)
-    assert(state[i] == 0);
-  for (size_t i = CK_HASH_STATE_BYTES; i < sizeof(state); ++i)
-    assert(state[i] == 0xa5);
+  check_digest_wipe(state, sizeof(state));
 }
 
 int main(void) {
