@@ -479,11 +479,8 @@ impl Session {
             },
             rp,
             p,
-        )?;
-        if let (Some(rp), None) = (rp, self.pin.token().rp_id()) {
-            self.pin.bind_token_rp(Some(*rp));
-        }
-        Ok(())
+        )
+        .map(|_| ())
     }
     pub(super) fn authorize_scoped(
         &mut self,
@@ -521,6 +518,11 @@ impl Session {
                 token::Error::Mac(status) => status,
             })?;
         if !matches!(scope, AuthorizationScope::DeferredRp) {
+            if let (AuthorizationScope::SuppliedRp, Some(rp), None) =
+                (scope, rp, self.pin.token().rp_id())
+            {
+                self.pin.bind_token_rp(Some(*rp));
+            }
             self.pin.mark_token_used(p.device.now());
         }
         Ok(verified)
