@@ -117,19 +117,21 @@ impl ControlConfiguration<CONTROL_BUFFER_BYTES> for Configuration {
         self.interfaces().webusb
     }
     fn hid(&self, interface: u16) -> Option<Hid> {
-        self.interfaces().hid_interface(interface).map(|slot| Hid {
-            idle_slot: slot,
-            descriptor: if slot == 1 {
-                descriptors::KEYBOARD_HID
-            } else {
-                descriptors::CTAP_HID
-            },
-            report: if slot == 1 {
-                descriptors::KEYBOARD_REPORT
-            } else {
-                descriptors::CTAP_REPORT
-            },
-            keyboard_leds: slot == 1,
+        let slot = self.interfaces().hid_interface(interface)?;
+        Some(if slot == 1 {
+            Hid {
+                idle_slot: 1,
+                descriptor: descriptors::KEYBOARD_HID,
+                report: descriptors::KEYBOARD_REPORT,
+                keyboard_leds: true,
+            }
+        } else {
+            Hid {
+                idle_slot: 0,
+                descriptor: descriptors::CTAP_HID,
+                report: descriptors::CTAP_REPORT,
+                keyboard_leds: false,
+            }
         })
     }
 }

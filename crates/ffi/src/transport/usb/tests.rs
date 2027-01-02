@@ -504,6 +504,11 @@ fn usb_controller_control_endpoints_mailboxes_and_reset() {
         ck_usb_resume();
         assert_ne!(ck_usb_configured(), 0);
 
+        // EP0 and addresses outside EP1..EP3 have no data cursor.
+        for ep in [0, DIRECTION_IN, 0x04, 0x84, 0xff] {
+            assert_eq!(ck_usb_tx_idle(ep), 0);
+            assert_eq!(ck_usb_submit(ep, packet.as_ptr(), 64, 0), -1);
+        }
         assert_eq!(ck_usb_submit(EP_CCID_IN, payload.as_ptr(), 128, 1), 1);
         assert_eq!(ck_usb_tx_idle(EP_CCID_IN), 0);
         controller(|c| assert_eq!(c.lengths[3], 64));

@@ -73,17 +73,14 @@ impl Descriptor {
         }
         let n = out.len().min(bytes.len() - offset);
         out[..n].copy_from_slice(&bytes[offset..offset + n]);
-        if self == Self::BosWithoutLanding
-            && offset <= BOS_LANDING_PAGE_OFFSET
-            && BOS_LANDING_PAGE_OFFSET - offset < n
-        {
-            out[BOS_LANDING_PAGE_OFFSET - offset] = 0;
-        }
-        if let Self::Microsoft { interface } = self
-            && offset <= MS_FIRST_INTERFACE_OFFSET
-            && MS_FIRST_INTERFACE_OFFSET - offset < n
-        {
-            out[MS_FIRST_INTERFACE_OFFSET - offset] = interface;
+        let (pos, value) = match self {
+            Self::BosWithoutLanding => (BOS_LANDING_PAGE_OFFSET, 0),
+            Self::Microsoft { interface } => (MS_FIRST_INTERFACE_OFFSET, interface),
+            _ => return n,
+        };
+        // A field before this packet wraps to an out-of-range index.
+        if let Some(byte) = out[..n].get_mut(pos.wrapping_sub(offset)) {
+            *byte = value;
         }
         n
     }

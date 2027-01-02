@@ -98,7 +98,7 @@ struct UsbState {
     // SET_INTERFACE advances just the affected mailbox's generation.
     global_generation: u32,
     lifecycle: canokey_transport::usb::Lifecycle,
-    tx: [Tx; 4],
+    tx: [Tx; Pipe::DATA.len()],
     source: Source,
     control: [u8; CONTROL_SCRATCH_BYTES],
     #[cfg(feature = "usb-keyboard")]
@@ -106,6 +106,11 @@ struct UsbState {
 }
 
 impl UsbState {
+    // EP0 has its own ControlIn cursor. The data endpoints are numbered 1 through 3.
+    fn data_tx(&mut self, ep: u8) -> &mut Tx {
+        &mut self.tx[usize::from(ep) - 1]
+    }
+
     fn end_control(&mut self) {
         self.phase = Phase::Idle;
         self.source = Source::Local;
@@ -122,7 +127,7 @@ static mut USB: UsbState = UsbState {
     control_in: ControlIn::new(),
     global_generation: 0,
     lifecycle: canokey_transport::usb::Lifecycle::new(),
-    tx: [Tx::EMPTY; 4],
+    tx: [Tx::EMPTY; Pipe::DATA.len()],
     source: Source::Local,
     control: [0; CONTROL_SCRATCH_BYTES],
     #[cfg(feature = "usb-keyboard")]
@@ -305,7 +310,7 @@ impl Bus {
 
     fn mailbox_reset(&mut self, ep: u8) {
         let state = self.state();
-        state.tx[ep as usize] = Tx::EMPTY;
+        *state.data_tx(ep) = Tx::EMPTY;
         if matches!(ep, EP_HID | EP_KEYBOARD) {
             state.device.policy.reset_hid(ep == EP_KEYBOARD);
         }
@@ -357,12 +362,12 @@ impl Bus {
 pub(super) fn abort_ccid_reply(generation: u32, in_flight: bool) -> bool {
     let abort = |bus: &mut Bus| {
         if generation != crate::transport::ccid::io::ck_ccid_io_generation()
-            || (in_flight && !bus.state().tx[EP_CCID as usize].active)
+            || (in_flight && !bus.state().data_tx(EP_CCID).active)
         {
             return false;
         }
         bus.close(Pipe::Ccid, Direction::In);
-        bus.state().tx[EP_CCID as usize] = Tx::EMPTY;
+        *bus.state().data_tx(EP_CCID) = Tx::EMPTY;
         // SAFETY: IN has stopped, so reset can release its mailbox.
         unsafe { ck_ccid_packet_reset() };
         bus.open(Pipe::Ccid, Direction::In);
@@ -699,7 +704,7 @@ pub unsafe fn ck_usb_tx_idle(ep: u8) -> u8 {
             u8::from(
                 ep & !ENDPOINT_ADDRESS_MASK == 0
                     && index != 0
-                    && !bus.state().tx[index as usize].active,
+                    && !bus.state().data_tx(index).active,
             )
         })
     }
@@ -712,7 +717,7 @@ impl Bus {
         let index = ep & ENDPOINT_NUMBER_MASK;
         // Copy the cursor, never a packet. Release the state borrow before
         // calling the driver and advance only on a successful FIFO write.
-        let tx = &self.state().tx[index as usize];
+        let tx = self.state().data_tx(index);
         #[allow(clippy::cast_possible_truncation)]
         let packet_bytes = if index == EP_KEYBOARD {
             KEYBOARD_PACKET_BYTES as u16
@@ -727,7 +732,7 @@ impl Bus {
             return false;
         }
         if n != 0 {
-            let cursor = &mut self.state().tx[index as usize];
+            let cursor = self.state().data_tx(index);
             cursor.bytes = cursor.bytes.wrapping_add(usize::from(n));
             cursor.remaining -= n;
         }
@@ -746,16 +751,16 @@ impl Bus {
         if !self.ready()
             || self.state().suspended
             || self.state().halted & halt_bit(ep) != 0
-            || self.state().tx[index as usize].active
+            || self.state().data_tx(index).active
         {
             return 0;
         }
         if tx.remaining != 0 && tx.bytes.is_null() {
             return -1;
         }
-        self.state().tx[index as usize] = tx;
+        *self.state().data_tx(index) = tx;
         if !self.transmit(ep) {
-            self.state().tx[index as usize] = Tx::EMPTY;
+            *self.state().data_tx(index) = Tx::EMPTY;
             return -1;
         }
         1
@@ -779,7 +784,7 @@ impl Bus {
             return;
         }
         let state = self.state();
-        let tx = &mut state.tx[(ep & ENDPOINT_NUMBER_MASK) as usize];
+        let tx = state.data_tx(ep & ENDPOINT_NUMBER_MASK);
         if !tx.active {
             return;
         }
@@ -910,7 +915,7 @@ pub(super) fn send_key(report: &Report, epoch: u32) -> bool {
         // submit copied the single press packet into the FIFO. Only a static
         // release packet may outlive this borrow. GET_REPORT reads a copy.
         let state = bus.state();
-        state.tx[EP_KEYBOARD as usize] = RELEASE;
+        *state.data_tx(EP_KEYBOARD) = RELEASE;
         state.press = *report;
         true
     };
@@ -927,7 +932,7 @@ pub(super) fn keyboard_idle() {
         let state = bus.state();
         let interval = state.device.policy.keyboard_idle_ms();
         if interval != 0
-            && !state.tx[EP_KEYBOARD as usize].active
+            && !state.data_tx(EP_KEYBOARD).active
             && super::usb_io::now().wrapping_sub(state.keyboard_since) >= interval
         {
             bus.submit(EP_KEYBOARD_IN, RELEASE);
