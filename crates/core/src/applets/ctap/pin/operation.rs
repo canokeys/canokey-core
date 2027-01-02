@@ -32,6 +32,14 @@ impl<B: crate::platform_api::Backends> Operation<'_, '_, '_, B> {
             .crypto
             .sha256(pin.as_bytes(), &mut digest)
             .map_err(|_| Status::Other);
+        // CTAP 2.3 §6.5.5.6: forcePINChange requires a distinct PIN hash.
+        if hash.is_ok()
+            && record[FLAGS] & FORCE_CHANGE != 0
+            && equal(&record[..PIN_HASH_BYTES], &digest[..PIN_HASH_BYTES])
+        {
+            p.memory.wipe(&mut digest);
+            return Err(Status::PinPolicy);
+        }
         record[..PIN_HASH_BYTES].copy_from_slice(&digest[..PIN_HASH_BYTES]);
         p.memory.wipe(&mut digest);
         hash?;

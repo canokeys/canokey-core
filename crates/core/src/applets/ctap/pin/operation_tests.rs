@@ -29,6 +29,7 @@ struct Backend {
     fail_patch_durable: bool,
     fail_decrypt: bool,
     fail_decrypt_at: usize,
+    current_pin: Option<&'static [u8]>,
     new_pin: Option<&'static [u8]>,
     fail_replace: bool,
     fail_replace_durable: bool,
@@ -186,6 +187,10 @@ impl Crypto for Backend {
         } else {
             self.decrypt_calls += 1;
             data.fill(0x42);
+            if let Some(pin) = self.current_pin.filter(|_| self.decrypt_calls == 1) {
+                data.fill(0);
+                data.copy_from_slice(&Sha256::digest(pin)[..data.len()]);
+            }
             if let Some(pin) = self.new_pin.filter(|_| self.decrypt_calls == 2) {
                 data.fill(0x00);
                 data[..pin.len()].copy_from_slice(pin);
@@ -1402,5 +1407,164 @@ fn reset_window_stays_closed_after_tick_wrap_and_session_reset() {
             "{now}"
         );
         assert_eq!(storage.reads, 1);
+    }
+}
+
+#[test]
+fn forced_pin_change_rejects_same_pin_until_distinct_pin_succeeds() {
+    use super::super::{Command, Response};
+    const CURRENT: &[u8] = b"12345678";
+    const NEXT: &[u8] = b"87654321";
+    fn run_change(
+        protocol: u8,
+        subcommand: u8,
+        session: &mut Session,
+        backing: &mut SessionWorkspace,
+        memory: &Backend,
+        storage: &mut Backend,
+        crypto: &mut Backend,
+    ) -> Response {
+        crypto.decrypt_calls = 0;
+        negotiate(session);
+        let mut command = Ok(Command::ClientPin(Parameters {
+            protocol,
+            subcommand,
+            agreement: [0x05; 64],
+            auth: [0x3a; 32],
+            new_pin: [0; 80],
+            pin_hash: [0xbb; 32],
+            permissions: PERMISSION_CONFIG,
+            rp: [0; 254],
+            rp_len: 0,
+        }));
+        session.execute(
+            &mut command,
+            backing,
+            &mut Platform::<canokey_platform_api::BackendTypes<_, _, _, _>>::new(
+                storage,
+                crypto,
+                &mut Backend::default(),
+                memory,
+            ),
+        )
+    }
+    for protocol in [wire::V1, wire::V2] {
+        let old_digest = Sha256::digest(CURRENT);
+        let mut initial = vec![0u8; RP_HASHES];
+        initial[..PIN_HASH_BYTES].copy_from_slice(&old_digest[..PIN_HASH_BYTES]);
+        initial[RETRIES..RP_HASHES].copy_from_slice(&[6, CURRENT.len() as u8, 4, FORCE_CHANGE]);
+        let mut storage = Backend {
+            record: Some(initial.clone()),
+            ..Backend::default()
+        };
+        let mut crypto = Backend {
+            current_pin: Some(CURRENT),
+            new_pin: Some(CURRENT),
+            ..Backend::default()
+        };
+        let memory = Backend::default();
+        let mut session = Session::new();
+        let mut backing = SessionWorkspace::new();
+        let change_subcommand = shared_pin::request::Command::Change as u8;
+
+        let first = run_change(
+            protocol,
+            change_subcommand,
+            &mut session,
+            &mut backing,
+            &memory,
+            &mut storage,
+            &mut crypto,
+        );
+        assert!(
+            matches!(first, Response::Error(Status::PinPolicy)),
+            "unexpected response for {protocol}: {:?}",
+            match first {
+                Response::Error(s) => s as u8,
+                _ => 255,
+            }
+        );
+        let mut expected_refunded = initial.clone();
+        expected_refunded[RETRIES] = MAX_RETRIES;
+        assert_eq!(storage.record.as_ref(), Some(&expected_refunded));
+        assert_eq!(storage.retries_written, vec![5, MAX_RETRIES]);
+        assert!(storage.replacements.is_empty());
+        assert!(session.pin.agreement_ready());
+        assert_eq!(session.pin_attempts.remaining(), SESSION_ATTEMPTS);
+
+        assert!(matches!(
+            run_change(
+                protocol,
+                wire::GET_TOKEN_PERMISSIONS,
+                &mut session,
+                &mut backing,
+                &memory,
+                &mut storage,
+                &mut crypto
+            ),
+            Response::Error(Status::PinPolicy)
+        ));
+        assert_eq!(storage.record.as_ref(), Some(&expected_refunded));
+
+        crypto.new_pin = Some(NEXT);
+        assert!(matches!(
+            run_change(
+                protocol,
+                change_subcommand,
+                &mut session,
+                &mut backing,
+                &memory,
+                &mut storage,
+                &mut crypto
+            ),
+            Response::Prepared(1)
+        ));
+        let stored = storage.record.as_ref().unwrap();
+        assert_eq!(
+            &stored[..PIN_HASH_BYTES],
+            &Sha256::digest(NEXT)[..PIN_HASH_BYTES]
+        );
+        assert_eq!(stored[FLAGS] & FORCE_CHANGE, 0);
+        assert_eq!(stored[PIN_LENGTH], NEXT.len() as u8);
+
+        let mut unforced_record = initial.clone();
+        unforced_record[FLAGS] = 0;
+        storage.record = Some(unforced_record);
+        crypto.new_pin = Some(CURRENT);
+        assert!(matches!(
+            run_change(
+                protocol,
+                change_subcommand,
+                &mut session,
+                &mut backing,
+                &memory,
+                &mut storage,
+                &mut crypto
+            ),
+            Response::Prepared(1)
+        ));
+        assert_eq!(
+            &storage.record.as_ref().unwrap()[..PIN_HASH_BYTES],
+            &old_digest[..PIN_HASH_BYTES]
+        );
+
+        storage.record = Some(initial.clone());
+        crypto.new_pin = Some(CURRENT);
+        crypto.sha_calls = 0;
+        crypto.fail_sha_at = if protocol == wire::V1 { 2 } else { 1 };
+        assert!(matches!(
+            run_change(
+                protocol,
+                change_subcommand,
+                &mut session,
+                &mut backing,
+                &memory,
+                &mut storage,
+                &mut crypto
+            ),
+            Response::Error(Status::Other)
+        ));
+        assert_eq!(storage.record.as_ref(), Some(&expected_refunded));
+        assert_eq!(storage.retries_written.len(), 10);
     }
 }
