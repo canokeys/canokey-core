@@ -158,6 +158,25 @@ def run(card, host, touch, expected_version=None, standalone=False):
             else:
                 expect.extend(fields(expected(alg,key,challenge,digits,truncate)))
         assert result==expect
+    # Powering off OATH must discard a partially consumed bulk cursor. A fresh
+    # request after another applet runs starts at the first record and parses
+    # its own challenge instead of resuming the abandoned enumeration.
+    interrupted=cmd('interrupted_bulk',0xa4,p2=1,data=tlv(0x74,(5).to_bytes(8,'big')),le=20,status=0x61ff)
+    assert dict(fields(interrupted))[0x71]==b'totp-1'
+    admin()
+    select()
+    fresh_challenge=(6).to_bytes(8,'big')
+    result=pages(0xa4,1,tlv(0x74,fresh_challenge),le=100)
+    expect=[]
+    for name,alg,key,digits,kind,prop in entries:
+        expect.append((0x71,name))
+        if kind==0x10:
+            expect.append((0x77,bytes([digits])))
+        elif prop&2:
+            expect.append((0x7c,bytes([digits])))
+        else:
+            expect.extend(fields(expected(alg,key,fresh_challenge,digits,True)))
+    assert result==expect
     # Replace a middle entry with a different algorithm and key length.
     put(b'totp-2', 0x20, 3, keys[3])
     calculate(b'totp-2', 3, keys[3], challenge, True)

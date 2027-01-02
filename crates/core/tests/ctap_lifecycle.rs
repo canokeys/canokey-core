@@ -328,6 +328,25 @@ fn stale_native_lease_cannot_touch_a_replacement_or_preempt_its_response() {
 }
 
 #[test]
+fn stale_native_close_cannot_cancel_a_parsing_replacement() {
+    let mut core = Core::new();
+    support::with_platform(&mut support::Backend::default(), |p| {
+        let old = core.begin_ctap(p).unwrap();
+        core.consume_hid_request(&old, &[0x04]).unwrap();
+        core.reset_hid(p);
+
+        let current = core.begin_ctap(p).unwrap();
+        core.consume_hid_request(&current, &[0x04]).unwrap();
+        core.close_ctap(old, p);
+        assert!(core.finish_hid_request(&current, p).unwrap() > 256);
+        let mut byte = [0xff];
+        core.read_ctap(&current, 0, &mut byte, p).unwrap();
+        assert_eq!(byte, [0]);
+        core.close_ctap(current, p);
+    });
+}
+
+#[test]
 fn hid_agreement_survives_card_commands_but_not_apdu_fido_or_reset() {
     use canokey_core::runtime::owners::OWNER_CCID;
     // ClientPIN protocol 2 getKeyAgreement, native and in a FIDO APDU.
