@@ -4,7 +4,7 @@ use super::{Report, Turn};
 use crate::entry::{Provider, engine::Foreground};
 #[cfg(feature = "usb-ccid")]
 use crate::transport::ccid::ck_ccid_idle;
-use crate::transport::pke_scratch::{self as pke, PkeLease};
+use crate::transport::pke_scratch as pke;
 use canokey_core::runtime::{
     ctaphid::{Scratch, Transport},
     engine::HidLease,
@@ -32,7 +32,6 @@ unsafe extern "C" {
 // disjoint IRQ mailboxes but must never recursively enter the shared Core.
 struct RequestScratch<'turn, P> {
     turn: Foreground<'turn, P>,
-    lease: &'turn mut PkeLease,
 }
 
 impl<P: Provider> RequestScratch<'_, P> {
@@ -54,11 +53,6 @@ impl<P: Provider> RequestScratch<'_, P> {
         result
     }
 }
-// The backend owns only PKE bookkeeping, never a slice into hardware memory.
-// Keep this byte out of LLVM's merged transport globals, whose padding otherwise
-// grows when the HID helper exports become internal Rust functions.
-#[cfg_attr(target_os = "none", unsafe(link_section = ".bss.ck_hid_pke_lease"))]
-static mut PKE_LEASE: PkeLease = PkeLease::new();
 impl<P: Provider> Scratch for RequestScratch<'_, P> {
     type Limits = canokey_core::config::CanoKeyLimits;
     fn webauthn_enabled(&mut self) -> bool {
@@ -89,7 +83,7 @@ impl<P: Provider> Scratch for RequestScratch<'_, P> {
         if !available {
             return Err(Error::Busy);
         }
-        if use_pke && !self.lease.acquire::<P>() {
+        if use_pke && !pke::acquire::<P>() {
             return Err(Error::Busy);
         }
         Ok(())
@@ -144,8 +138,10 @@ impl<P: Provider> Scratch for RequestScratch<'_, P> {
         self.turn.with_core(|core, p| core.close_ctap(lease, p));
     }
     fn close(&mut self) {
-        self.lease.close::<P>();
+        pke::close_acquired::<P>();
     }
+    // Inline requests never acquired hardware staging.
+    fn close_inline(&mut self) {}
 }
 
 impl<P: Provider> Turn<P> {
@@ -159,13 +155,7 @@ impl<P: Provider> Turn<P> {
         // SAFETY: A Provider turn is entered only by the serialized owner,
         // with no command or Core borrow. Neither loan escapes this scope.
         unsafe {
-            Foreground::<P>::enter(|turn| {
-                let mut scratch = RequestScratch {
-                    turn,
-                    lease: &mut *core::ptr::addr_of_mut!(PKE_LEASE),
-                };
-                with_hid(|hid| run(hid, &mut scratch))
-            })
+            Foreground::<P>::enter(|turn| with_hid(|hid| run(hid, &mut RequestScratch { turn })))
         }
     }
 }

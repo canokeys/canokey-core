@@ -21,7 +21,13 @@ pub trait Scratch {
     fn begin(&mut self, use_pke: bool, preserve_context: bool) -> Result<(), Error>;
     fn write(&mut self, offset: usize, bytes: &[u8]) -> Result<(), Error>;
     fn read(&mut self, offset: usize, bytes: &mut [u8]) -> Result<(), Error>;
+    /// Close a successfully acquired staging loan.
     fn close(&mut self);
+    /// Backends with a single request lifetime also close inline requests.
+    /// A staging-only backend has nothing to return for inline input.
+    fn close_inline(&mut self) {
+        self.close();
+    }
     /// Parser storage aliases the core's existing session workspace.
     fn begin_request(&mut self) -> Result<HidLease, Error>;
     fn consume_request(&mut self, lease: &HidLease, bytes: &[u8]) -> Result<(), Error>;
@@ -71,7 +77,11 @@ impl Input {
         if self.storage != Storage::Released {
             // Inline holds either a complete request or the last PKE read.
             canokey_platform_api::MemoryBackend.wipe(&mut self.inline);
-            scratch.close();
+            if self.storage == Storage::Pke {
+                scratch.close();
+            } else {
+                scratch.close_inline();
+            }
             self.storage = Storage::Released;
         }
     }

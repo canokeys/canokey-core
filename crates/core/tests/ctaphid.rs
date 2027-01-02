@@ -16,6 +16,7 @@ struct ProfileMemory<L> {
     disabled: bool,
     bytes: Vec<u8>,
     closes: usize,
+    inline_closes: usize,
     reads: Vec<(usize, usize)>,
     leased: bool,
     busy: bool,
@@ -114,6 +115,10 @@ impl<L: canokey_platform_api::RequestLimits> Scratch for ProfileMemory<L> {
             self.core.close_ctap(lease, p)
         });
     }
+    fn close_inline(&mut self) {
+        self.inline_closes += 1;
+        self.close();
+    }
     fn close(&mut self) {
         assert!(self.leased, "source must close exactly once");
         self.leased = false;
@@ -186,6 +191,7 @@ fn ping_boundaries_and_monotonic_source_lifetime() {
         hid.completed(&mut memory);
         assert!(!hid.active());
         assert_eq!(memory.closes, 1);
+        assert_eq!(memory.inline_closes, usize::from(length <= 192));
         if length > 192 {
             let mut offset = 0;
             for (at, n) in memory.reads {
