@@ -351,8 +351,11 @@ fn usb_controller_control_endpoints_mailboxes_and_reset() {
         assert_eq!(bytes[1], DESCRIPTOR_STRING);
         assert!(
             bytes[2..len]
-                .chunks_exact(2)
-                .map(|unit| u16::from_le_bytes([unit[0], unit[1]]))
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .copied()
+                .map(u16::from_le_bytes)
                 .eq(text.encode_utf16())
         );
     }
@@ -398,11 +401,12 @@ fn usb_controller_control_endpoints_mailboxes_and_reset() {
         assert_eq!(ck_ccid_io_generation(), generation);
         #[cfg(feature = "usb-hid")]
         assert_eq!(crate::transport::hid::io::ck_hid_io_epoch(), hid_epoch);
-        controller(|c| assert!(c.halted[direction(EP_CCID_IN)]));
+        controller(|c| assert!(!c.halted[direction(EP_CCID_IN)]));
         setup(0x82, GET_STATUS, 0, u16::from(EP_CCID_IN), 2);
         assert_eq!(read_control(&mut bytes), 2);
-        assert_eq!(bytes[0], 1);
-        assert_eq!(ck_usb_submit(EP_CCID_IN, packet.as_ptr(), 64, 0), 0);
+        assert_eq!(bytes[0], 0);
+        assert_eq!(ck_usb_submit(EP_CCID_IN, packet.as_ptr(), 64, 0), 1);
+        complete(EP_CCID_IN);
     }
     setup(2, CLEAR_FEATURE, 0, u16::from(EP_CCID_IN), 0);
     status();
@@ -671,10 +675,19 @@ fn lifecycle_cleanup_gates_class_input_and_rejects_stale_completion() {
         assert!(!c.ready);
         assert_eq!(c.receives[1..], receives[1..]);
     });
-    // SAFETY: The masked controller rejects these live reports while cleanup is pending.
+    // SAFETY: The masked controller holds these live reports while cleanup is pending.
     unsafe {
         assert_eq!(ck_usb_out(EP_CCID, packet.as_ptr(), 64), 0);
-        assert_eq!(ck_ccid_io_pending(), 0);
+        assert_ne!(ck_ccid_io_pending(), 0);
+        let mut tick = 0;
+        assert_eq!(
+            ck_ccid_io_take(
+                ck_ccid_io_generation(),
+                &mut [0; DATA_PACKET_BYTES],
+                &mut tick
+            ),
+            None
+        );
         #[cfg(feature = "usb-hid")]
         {
             use crate::transport::hid::io::*;
@@ -694,6 +707,9 @@ fn lifecycle_cleanup_gates_class_input_and_rejects_stale_completion() {
     status();
     setup(DEVICE_OUT, SET_CONFIGURATION, 1, 0, 0);
     status();
+    assert_eq!(ck_ccid_io_pending(), 0);
+    #[cfg(feature = "usb-hid")]
+    assert_ne!(crate::transport::hid::io::rx_can_accept(), 0);
     assert!(!service_complete(interrupted));
     controller(|c| {
         assert!(!c.ready);
@@ -717,5 +733,48 @@ fn lifecycle_cleanup_gates_class_input_and_rejects_stale_completion() {
         assert_ne!(ck_ccid_io_pending(), 0);
         deinit();
     }
+    controller(|c| c.masked = 0);
+}
+
+#[cfg(feature = "usb-keyboard")]
+#[test]
+fn keyboard_release_and_idle_run_without_an_application_turn() {
+    use crate::transport::keyboard::io::{ck_keyboard_io_epoch, ck_keyboard_io_send};
+    let _guard = crate::TRANSPORT_TEST_LOCK.lock().unwrap();
+    controller(|c| c.masked = 1);
+    configure();
+    let interface = u16::from(INTERFACES.keyboard());
+    let press = [0x02, 0, 0x04, 0, 0, 0, 0, 0];
+    let mut bytes = [0; KEYBOARD_PACKET_BYTES];
+    assert!(ck_keyboard_io_send(&press, ck_keyboard_io_epoch()));
+    setup(CLASS_INTERFACE_IN, HID_GET_REPORT, 0x0100, interface, 8);
+    assert_eq!(read_control(&mut bytes), 8);
+    assert_eq!(bytes, press);
+    complete(EP_KEYBOARD_IN);
+    controller(|c| {
+        assert!(c.pending[1]);
+        assert_eq!(&c.packets[1][..8], &[0; 8]);
+    });
+    setup(CLASS_INTERFACE_IN, HID_GET_REPORT, 0x0100, interface, 8);
+    assert_eq!(read_control(&mut bytes), 8);
+    assert_eq!(bytes, [0; 8]);
+    complete(EP_KEYBOARD_IN);
+    controller(|c| c.now = u32::MAX - 20);
+    setup(CLASS_INTERFACE_OUT, HID_SET_IDLE, 0x0a00, interface, 0);
+    status();
+    controller(|c| c.now = 18);
+    keyboard_idle();
+    controller(|c| assert!(!c.pending[1]));
+    controller(|c| c.now = 19);
+    keyboard_idle();
+    controller(|c| assert!(c.pending[1]));
+    complete(EP_KEYBOARD_IN);
+    setup(CLASS_INTERFACE_OUT, HID_SET_IDLE, 0, interface, 0);
+    status();
+    controller(|c| c.now += 100);
+    keyboard_idle();
+    controller(|c| assert!(!c.pending[1]));
+    // SAFETY: The fixture owns the masked controller.
+    unsafe { deinit() };
     controller(|c| c.masked = 0);
 }

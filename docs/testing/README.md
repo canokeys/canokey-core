@@ -245,10 +245,12 @@ Core. Three retained states cover PIN authorization, unread FIDO response and
 PKE-backed HID RX. Its USB_CLEANUP_IRQ markers report each state's wipe count
 and the total number of passing injections. All reached erasure call sites are
 tested under both lifecycle forms.
-The interrupted service cannot reopen class RX or execute injected class traffic.
-A subsequent service restores admission exactly once, with stale output denied,
-authorization revoked and PKE released. The injection points cover the reached erasure calls. Physical timing and
-instruction-level IRQ or endpoint failures require separate acceptance.
+The interrupted service cannot release or execute the first new class packets.
+After a successful service the fixture consumes the queued CCID query and HID
+INIT exactly once, with old selection and authorization revoked and PKE released.
+It also checks keyboard output from the first CCID command after configuration,
+a retained WebUSB session and CCID ABORT before and during IN. Physical timing
+and instruction-level IRQ or endpoint failures require separate acceptance.
 
 `ctap-normal` verifies 254-byte RP disclosure decisions, first-byte/suffix
 mutations, packed attestations and the signed full RP hash through Rust's real

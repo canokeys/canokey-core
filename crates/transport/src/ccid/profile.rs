@@ -3,7 +3,7 @@
 use super::Policy;
 use canokey_protocol::ccid::*;
 
-/// CanoKey card identity, automatic voltage selection and read-only parameters.
+/// CanoKey card identity, USB-ICC power control and read-only parameters.
 /// ICC power commands reset the application owner. As in the CanoKey card, a
 /// complete short APDU can activate an inactive logical slot; application
 /// selection and authentication remain enforced by the serialized backend.
@@ -18,7 +18,7 @@ impl Policy for ShortApdu {
         let command = header[0];
         let reserved = match command {
             POWER_ON => 2,
-            POWER_OFF | SLOT_STATUS | GET_PARAMETERS => 3,
+            POWER_OFF | SLOT_STATUS | GET_PARAMETERS | ABORT => 3,
             _ => 0,
         };
         if header[SLOT_OFFSET] != 0x00 {
@@ -33,7 +33,10 @@ impl Policy for ShortApdu {
             if reserved == 2 { BAD_RFU2 } else { BAD_POWER }
         } else if receive_error != 0x00 {
             receive_error
-        } else if command == POWER_ON && header[SPECIFIC_OFFSET] != 0x00 {
+        } else if command == POWER_ON
+            // ICCD requires 0x01. Also accept CCID automatic selection from legacy hosts.
+            && !matches!(header[SPECIFIC_OFFSET], ICCD_POWER_ON_RESERVED | 0x00)
+        {
             BAD_POWER
         } else {
             0x00

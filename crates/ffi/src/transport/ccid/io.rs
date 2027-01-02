@@ -35,6 +35,22 @@ static RX_TICK: AtomicU32 = AtomicU32::new(0);
 static REPEAT_GENERATION: AtomicU32 = AtomicU32::new(0);
 static QUEUED: AtomicU8 = AtomicU8::new(0);
 static REPEATING: AtomicBool = AtomicBool::new(false);
+// All 256 sequence numbers are valid. Only the matching bulk reply
+// consumes a control ABORT, under the same mask as its IN submission.
+const NO_ABORT: u16 = 0x100;
+static ABORT_SEQUENCE: AtomicU16 = AtomicU16::new(NO_ABORT);
+
+#[cfg(feature = "usb-device")]
+pub(in crate::transport) fn abort(sequence: u8) {
+    ABORT_SEQUENCE.store(u16::from(sequence), Relaxed);
+}
+pub(super) fn abort_sequence() -> Option<u8> {
+    u8::try_from(ABORT_SEQUENCE.load(Relaxed)).ok()
+}
+pub(super) fn clear_abort() {
+    ABORT_SEQUENCE.store(NO_ABORT, Relaxed);
+}
+
 static REPEAT_INTERVAL: AtomicU16 = AtomicU16::new(0);
 
 // Never loan RX across a callback or the FIFO rearm. The mask can nest, so
@@ -59,6 +75,7 @@ pub(super) fn idle() -> bool {
 pub(in crate::transport) fn live() -> bool {
     usb_locked(|| {
         REPEATING.load(Relaxed)
+            && abort_sequence().is_none()
             && REPEAT_GENERATION.load(Relaxed) == ck_ccid_io_generation()
             // SAFETY: Read configuration under the same mask as the timer.
             && unsafe { ck_usb_configured() != 0 }
@@ -130,6 +147,7 @@ pub unsafe fn ck_ccid_packet_reset() {
         cancel_timer(mask);
         GENERATION.store(ck_ccid_io_generation().wrapping_add(1), Relaxed);
         discard_rx(mask);
+        clear_abort();
         REPEATING.store(false, Relaxed);
     };
     // SAFETY: Reset owns the stopped endpoint and invalidates its mailbox.
@@ -161,6 +179,10 @@ pub unsafe fn ck_ccid_packet_out(packet: &[u8]) -> u8 {
 /// inspect or copy bytes, never call out or reenter the mailbox.
 unsafe fn take_rx<R>(epoch: u32, consume: impl FnOnce(&[u8]) -> Option<R>) -> Option<R> {
     let take = |mask: &UsbMask| {
+        #[cfg(feature = "usb-device")]
+        if crate::transport::usb::global_reset_pending() {
+            return None;
+        }
         if epoch != ck_ccid_io_generation() {
             return None;
         }

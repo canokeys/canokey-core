@@ -170,64 +170,30 @@ impl<const CAPACITY: usize> Configuration<CAPACITY> {
         ]);
     }
     const fn ccid(&mut self, maximum_message_bytes: u16) {
-        // CCID 1.10 §5.1: one slot, T=1, IFSD254, automatic negotiation,
-        // short APDU exchange (dwFeatures=0x000200FE), no PIN pad or LCD.
-        // Clocks are kHz and data rates bps; the limit includes the CCID header.
+        // USB-ICC (ICCD 1.0) Table 5.1-1. Voltage, clock and rate are fixed
+        // legacy fields, independent of the ATR and USB transfer speed.
+        use canokey_protocol::ccid::{ICCD_CLOCK_KHZ, ICCD_RATE_BPS, ICCD_SHORT_APDU};
         self.append(&[
-            0x36,
-            0x21,
-            0x10,
-            0x01, // Length54, CCID type, bcdCCID1.10.
-            0x00,
-            0x07, // Max slot0; 5V/3V/1.8V supported.
-            0x02,
-            0x00,
-            0x00,
-            0x00, // dwProtocols: T=1.
-            0xa0,
-            0x0f,
-            0x00,
-            0x00, // Default clock4000 kHz.
-            0xa0,
-            0x0f,
-            0x00,
-            0x00, // Maximum clock4000 kHz.
-            0x00, // No explicit supported-clock table.
-            0x00,
-            0xb0,
-            0x04,
-            0x00, // Default data rate307200 bps.
-            0x00,
-            0xb0,
-            0x04,
-            0x00, // Maximum data rate307200 bps.
-            0x00, // No explicit supported-data-rate table.
-            0xfe,
-            0x00,
-            0x00,
-            0x00, // dwMaxIFSD254.
-            0x00,
-            0x00,
-            0x00,
-            0x00, // No synchronous protocols.
-            0x00,
-            0x00,
-            0x00,
-            0x00, // No mechanical features.
-            0xfe,
-            0x00,
-            0x02,
-            0x00, // dwFeatures.
-            maximum_message_bytes.to_le_bytes()[0],
-            maximum_message_bytes.to_le_bytes()[1],
-            0x00,
-            0x00, // dwMaxCCIDMessageLength.
-            0xff,
-            0xff, // bClassGetResponse / bClassEnvelope.
-            0x00,
-            0x00, // wLcdLayout: no display.
-            0x00,
-            0x01, // No PIN-pad verification; one busy slot.
+            0x36, 0x21, 0x10, 0x01, // 54 bytes, functional descriptor, CCID 1.10.
+            0x00, 0x01, // Slot zero only, legacy 5 V.
+        ]);
+        self.append(&0x02u32.to_le_bytes()); // T=1.
+        self.append(&ICCD_CLOCK_KHZ.to_le_bytes());
+        self.append(&ICCD_CLOCK_KHZ.to_le_bytes());
+        self.append(&[0x00]); // No clock table.
+        self.append(&ICCD_RATE_BPS.to_le_bytes());
+        self.append(&ICCD_RATE_BPS.to_le_bytes());
+        self.append(&[0x00]); // No rate table.
+        self.append(&254u32.to_le_bytes()); // dwMaxIFSD.
+        self.append(&0u32.to_le_bytes()); // No synchronous protocols.
+        self.append(&0u32.to_le_bytes()); // No mechanical features.
+        self.append(&ICCD_SHORT_APDU.to_le_bytes());
+        // Bulk transfer limit includes the ten-byte header.
+        self.append(&(maximum_message_bytes as u32).to_le_bytes());
+        self.append(&[
+            0xff, 0xff, // bClassGetResponse / bClassEnvelope.
+            0x00, 0x00, // No LCD.
+            0x00, 0x01, // No PIN pad, one busy slot.
         ]);
     }
     const fn append(&mut self, bytes: &[u8]) {

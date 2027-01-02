@@ -529,8 +529,8 @@ big-endian on the wire. CID allocation is monotonic within the current boot;
 channels are transport labels, not authentication capabilities.
 
 [USB interface numbering](product-protocol.md#usb-interfaces) depends on
-the enabled interfaces. All profiles with CCID advertise short APDU exchange
-(`dwFeatures=0x000200FE`), IFSD 254 and a maximum message size of 271 bytes.
+the enabled interfaces. All profiles with CCID advertise USB-ICC bulk
+short APDU exchange (`dwFeatures=0x00020840`), IFSD 254 and a maximum message size of 271 bytes.
 CTAPHID discards short transfers to avoid parsing stale bytes.
 
 ## FIDO APDU admission

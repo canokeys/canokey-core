@@ -21,6 +21,10 @@ pub(in crate::transport) fn copy_input(
     report: &mut [u8],
     generation: u32,
 ) -> bool {
+    #[cfg(feature = "usb-device")]
+    if super::super::usb::global_reset_pending() {
+        return false;
+    }
     if generation != EPOCH.load(Relaxed)
         || !QUEUED.load(Relaxed)
         || report.len() > DATA_PACKET_BYTES

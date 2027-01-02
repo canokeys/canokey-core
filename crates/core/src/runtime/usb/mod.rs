@@ -20,6 +20,15 @@ pub struct CanoKey {
     landing_disabled: bool,
 }
 impl CanoKey {
+    pub fn keyboard_idle_ms(&self) -> u32 {
+        u32::from(self.idle[1]) * HID_IDLE_UNIT_MS
+    }
+    pub fn reset_hid(&mut self, keyboard: bool) {
+        self.idle[usize::from(keyboard)] = 0;
+        if keyboard {
+            self.leds = 0;
+        }
+    }
     pub fn set_landing(&mut self, enabled: bool) {
         self.landing_disabled = !enabled;
     }
@@ -67,6 +76,9 @@ impl Profile<CONTROL_BUFFER_BYTES> for CanoKey {
     }
 }
 impl ControlConfiguration<CONTROL_BUFFER_BYTES> for Configuration {
+    fn ccid(&self) -> u8 {
+        self.interfaces().ccid()
+    }
     fn count(&self) -> u8 {
         self.interfaces().count()
     }

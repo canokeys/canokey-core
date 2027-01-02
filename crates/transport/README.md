@@ -30,8 +30,8 @@ accounting. Neither mechanism enables extended CCID admission.
   synchronous borrowed IO; `Polling` is a static, pure product capability.
   `NoPolling` has no state. A polling completion cannot enter an application.
 - `nfc_provision` configures and verifies the NFC EEPROM through borrowed IO.
-- `usb::Device<P, BUFFER>` validates standard control and HID requests.
-  `Profile` supplies identity, bounded idle state, reset/reconfiguration policy
+- `usb::Device<P, BUFFER>` validates standard, HID and CCID ABORT requests.
+  `Profile` supplies identity, bounded idle state, reset policy
   and optional discovery handles. `Configuration` supplies installed interfaces,
   endpoints and HID reports. Both are trusted static product capabilities:
   descriptors must fit the caller's control buffer, and HID idle slots must
@@ -43,12 +43,10 @@ accounting. Neither mechanism enables extended CCID admission.
 
 USB buffer capacity is a const generic, so a product with a 128-byte control
 buffer does not allocate the other product's 160-byte capacity. An uninhabited
-discovery handle disables descriptor streaming in a product's type. Fixed CTAP
-HID/report and language descriptors, and bounded UTF-16LE string encoding, are
-shared. Product device/configuration descriptors, interface composition, BOS
-content, endpoint IO and application/session reset orchestration remain outside
-this crate. Repeating SET_CONFIGURATION can either acknowledge or request the
-product reset action, selected statically by the profile.
+discovery handle disables descriptor streaming in a product's type. The shared descriptor builder
+encodes the USB-ICC short APDU profile. Products select interfaces, identity
+and BOS content. The facade handles endpoint IO and session resets, including
+clearing HALT and resetting toggles on repeated `SET_CONFIGURATION(1)`.
 
 Run `cargo test -p canokey-transport` and the owning products' transport
 and USB composition suites. A host test does not qualify physical USB/RF IO or
@@ -61,11 +59,8 @@ because a control report can arrive after header admission. Refusal returns
 `0x6400` without arming a time extension. Slot-status polling stays available.
 The facade owns reply storage until endpoint completion.
 
-`ShortApdu` supplies slot and control validation, automatic voltage selection,
-read-only T=1 parameters, ATR and the success sentinel. GetParameters matches
-ATR BWI6/CWI5 and IFSC254. At 4 MHz, BWI1 would expire before the 500 ms
-time-extension interval. An accepted short APDU can activate an inactive
-slot. Slot power and bus resets revoke selection and authorization.
+`ShortApdu` implements the [shared USB-ICC card contract](../../docs/architecture/ccid.md)
+for slot power, ATR, read-only T=1 parameters and CCID compatibility.
 
 `Polling<P>` uses the same header validation for asynchronous status and
 cancel requests. It retains at most five body bytes and has no backend.

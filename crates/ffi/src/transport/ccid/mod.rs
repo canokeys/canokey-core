@@ -101,6 +101,9 @@ impl<P: Provider> Backend for Platform<'_, P> {
     fn reply_time(&self) -> u32 {
         io::now()
     }
+    fn abort_pending(&self) -> bool {
+        io::abort_sequence().is_some()
+    }
     fn admit(&mut self) -> bool {
         // The shared receiver calls this only after a complete, valid
         // bounded XfrBlock header. Preserve the previous owner until commit.
@@ -239,20 +242,34 @@ unsafe fn retire_if_idle(transport: &mut Transport) -> bool {
     true
 }
 
+/// Return true if ABORT replaced a committed APDU reply before first IN.
+///
 /// # Safety
 /// Only pass the static output selected for this receiver. A successful
 /// submission lends it to IN until hardware completion or endpoint reset.
 #[inline(always)]
-unsafe fn submit_reply(generation: u32, transport: &mut Transport, output: &[u8]) {
-    let Some(reply) = transport.reply(output) else {
-        return;
-    };
-    let n = u16::try_from(reply.len()).unwrap();
-    let zlp = u8::from(reply.len().is_multiple_of(DATA_PACKET_BYTES));
-    // SAFETY: The owner leaves the accepted output unchanged while in flight.
-    if unsafe { ck_ccid_io_submit(generation, reply.as_ptr(), n, zlp) } == 1 {
-        transport.submitted();
-    }
+unsafe fn submit_reply(generation: u32, transport: &mut Transport, output: &mut [u8]) -> bool {
+    crate::transport::usb_locked(|| {
+        if generation != ck_ccid_io_generation() {
+            return false;
+        }
+        let abort = io::abort_sequence();
+        let paired = abort.is_some_and(|seq| transport.apply_abort(seq, output));
+        let Some(reply) = transport.reply(output) else {
+            return false;
+        };
+        let n = u16::try_from(reply.len()).unwrap();
+        let zlp = u8::from(reply.len().is_multiple_of(DATA_PACKET_BYTES));
+        // SAFETY: The owner leaves the accepted output unchanged while in flight.
+        if unsafe { ck_ccid_io_submit(generation, reply.as_ptr(), n, zlp) } == 1 {
+            transport.submitted();
+            if paired {
+                io::clear_abort();
+            }
+            return abort.is_some() && transport.apdu_in_flight();
+        }
+        false
+    })
 }
 
 // Keep the generation validated at entry. Resampling after a successful
@@ -307,6 +324,7 @@ impl<P: Provider> Platform<'_, P> {
         transport.timeout(io::now(), self);
         if transport.can_receive()
             || transport.in_flight()
+            || (!self.abort_pending() && transport.waiting_for_abort(io::now()))
             || self.generation != ck_ccid_io_generation()
         {
             return false;
@@ -330,7 +348,12 @@ impl<P: Provider> Platform<'_, P> {
         if self.generation == ck_ccid_io_generation() {
             // SAFETY: Both outputs are static. Submission rechecks the generation
             // under the USB mask and blocks reuse until the endpoint releases IN.
-            unsafe { submit_reply(self.generation, transport, output) };
+            if unsafe { submit_reply(self.generation, transport, output) } {
+                // The error header is now independent of Core. Retire any
+                // unsent continuation after releasing the USB mask.
+                self.turn
+                    .with_core(|core, p| core.abort_request(OWNER_CCID, p));
+            }
         }
         false
     }
@@ -402,7 +425,7 @@ pub unsafe fn presence_progress() {
                 submit_reply(
                     generation,
                     transport,
-                    &*core::ptr::addr_of!(CONTROL_RESPONSE),
+                    &mut *core::ptr::addr_of_mut!(CONTROL_RESPONSE),
                 )
             };
         }

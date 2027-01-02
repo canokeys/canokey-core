@@ -1,59 +1,30 @@
 // SPDX-License-Identifier: Apache-2.0
-//! US keyboard encoding and completion-driven press/release sequencing.
+//! Keyboard input encoding. The USB controller queues the neutral release.
 
 use canokey_protocol::usb::{EJECT_SENTINEL, KEYBOARD_PACKET_BYTES};
 
 pub type Report = [u8; KEYBOARD_PACKET_BYTES];
 const ONSCREEN_TOGGLE: u8 = 0x01;
 
-pub struct Keyboard {
-    release_pending: bool,
+/// Encode the first packet of a press/release pair with the selected layout.
+pub fn press(
+    character: Option<u8>,
+    report: &mut Report,
+    lookup: impl FnOnce(u8) -> Option<(u8, u8)>,
+) -> bool {
+    report.fill(0);
+    if character == Some(EJECT_SENTINEL) {
+        report[7] = ONSCREEN_TOGGLE;
+        return true;
+    }
+    let Some((modifier, usage)) = character.and_then(lookup) else {
+        return false;
+    };
+    report[0] = modifier;
+    report[2] = usage;
+    true
 }
-impl Default for Keyboard {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-impl Keyboard {
-    pub const fn new() -> Self {
-        Self {
-            release_pending: false,
-        }
-    }
-    pub fn release_pending(&self) -> bool {
-        self.release_pending
-    }
-    pub fn ready(&self, endpoint_idle: bool) -> bool {
-        endpoint_idle && !self.release_pending
-    }
-    /// Keep the prepared bytes unchanged through endpoint completion. A failed
-    /// submission must retry without consuming another character.
-    pub fn prepare(
-        &self,
-        character: Option<u8>,
-        report: &mut Report,
-        lookup: impl FnOnce(u8) -> Option<(u8, u8)>,
-    ) -> bool {
-        report.fill(0);
-        if self.release_pending {
-            return true;
-        }
-        if character == Some(EJECT_SENTINEL) {
-            report[7] = ONSCREEN_TOGGLE;
-            return true;
-        }
-        let Some((modifier, usage)) = character.and_then(lookup) else {
-            return false;
-        };
-        report[0] = modifier;
-        report[2] = usage;
-        true
-    }
-    /// Both ordinary keys and the onscreen toggle use an all-zero release.
-    pub fn accepted(&mut self) {
-        self.release_pending = !self.release_pending;
-    }
-}
+
 /// Preserve the legacy QWERTY layout and CR-only Enter convention.
 pub fn ascii(ch: u8) -> Option<(u8, u8)> {
     // One packed byte per ASCII value: bit 7 selects left Shift; zero skips.

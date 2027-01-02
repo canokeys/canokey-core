@@ -34,6 +34,9 @@ struct WebUsbState {
     // IRQ may schedule cleanup. Only the main loop performs it.
     cleanup: bool,
     clear_input: bool,
+    // Completed IN bytes may yield immediately. The next foreground
+    // service or CCID takeover must erase them before reusing the buffer.
+    clear_reply: bool,
     // The main loop reserves the session and publishes ownership changes.
     session: bool,
     prepare: bool,
@@ -48,6 +51,7 @@ static mut WEBUSB: WebUsbState = WebUsbState {
     packet_length: 0,
     cleanup: false,
     clear_input: false,
+    clear_reply: false,
     session: false,
     prepare: false,
     ccid_waiting: false,
@@ -135,6 +139,7 @@ impl WebUsbState {
         self.cleanup || self.clear_input || self.session || self.transport.busy()
     }
 
+    #[cfg(any(feature = "ctap", test))]
     fn reserved(&self) -> bool {
         self.ccid_waiting || self.apdu_reserved()
     }
@@ -152,7 +157,8 @@ impl WebUsbState {
         if cleanup {
             self.release();
         }
-        (cleanup, core::mem::take(&mut self.clear_input))
+        let clear = core::mem::take(&mut self.clear_input) | core::mem::take(&mut self.clear_reply);
+        (cleanup, clear)
     }
 
     fn receive(&mut self, admission: Option<bool>, now: u32) -> Packet {
@@ -251,12 +257,12 @@ impl Bus {
         true
     }
 
-    /// # Safety
-    /// Call after EP0 has released the last packet of the WebUSB IN lease,
-    /// including a truncated response. No other class may own the allocation.
-    pub(super) unsafe fn web_completed(&mut self) {
-        // SAFETY: Hardware released IN. Wipe it before publishing completion.
-        unsafe { crate::transport::ccid::wipe_shared() };
+    /// EP0 has released the final packet, including a truncated response.
+    /// Keep the shared allocation reserved for foreground erasure. Wiping
+    /// the entire allocation inside the IN IRQ delays status OUT handling
+    /// until the next SETUP may already be in the CIU FIFO.
+    pub(super) fn web_completed(&mut self) {
+        self.web().clear_reply = true;
         let now = self.web_now();
         self.web().transport.completed(now);
     }
@@ -265,7 +271,7 @@ impl Bus {
     fn web_flags(&mut self) -> Flags {
         let s = self.web();
         Flags {
-            #[cfg(any(feature = "ctap", feature = "usb-keyboard", test))]
+            #[cfg(any(feature = "ctap", test))]
             reserved: s.reserved(),
             #[cfg(any(feature = "ctap", test))]
             can_yield: s.can_yield(),
@@ -286,7 +292,7 @@ impl Bus {
 }
 
 struct Flags {
-    #[cfg(any(feature = "ctap", feature = "usb-keyboard", test))]
+    #[cfg(any(feature = "ctap", test))]
     reserved: bool,
     #[cfg(any(feature = "ctap", test))]
     can_yield: bool,
@@ -305,9 +311,22 @@ fn snapshot<R>(read: impl FnOnce(Flags) -> R) -> R {
 
 /// Competitors yield to an EP0 reservation. A command arriving during a Core
 /// call waits in the FIFO mailbox and cannot touch the shared byte buffer.
-#[cfg(any(feature = "usb-hid", feature = "usb-keyboard", test))]
+#[cfg(any(feature = "usb-hid", test))]
 pub(super) fn block_competitor() -> bool {
     snapshot(|s| s.reserved)
+}
+
+/// A retained card selection alone does not own keyboard output.
+/// Core still inhibits sampling during chained input and pending responses.
+#[cfg(feature = "usb-keyboard")]
+pub(super) fn blocks_keyboard() -> bool {
+    // SAFETY: Only inspect the EP0 mailbox while the USB IRQ is masked.
+    usb_locked(|| unsafe {
+        enter(|bus| {
+            let s = bus.web();
+            s.ccid_waiting || (s.apdu_reserved() && !s.can_yield())
+        })
+    })
 }
 
 /// HID can use a free bus or borrow a completed session without revoking grants.
@@ -341,6 +360,7 @@ pub(super) fn reserve_ccid() -> bool {
 
 /// Release only CCID's RX reservation, preserving a foreign WebUSB session.
 pub(super) fn release_ccid() {
+    // SAFETY: The mask excludes EP0 while releasing the foreground reservation.
     usb_locked(|| unsafe { enter(|bus| bus.web().ccid_waiting = false) });
 }
 
@@ -349,16 +369,21 @@ pub(super) fn release_ccid() {
 pub(super) fn commit_ccid<P: Provider>(turn: &mut Foreground<'_, P>) -> bool {
     let claim = |bus: &mut Bus| {
         let reset = ccid_claimable(bus)?;
+        let clear = reset && core::mem::take(&mut bus.web().clear_reply);
         if reset {
             bus.web().release();
         }
-        Some(reset)
+        Some((reset, clear))
     };
     // SAFETY: One mask covers the reservation check and release. No board
     // callback may reenter the controller during this operation.
-    let Some(reset) = usb_locked(|| unsafe { enter(claim) }) else {
+    let Some((reset, clear)) = usb_locked(|| unsafe { enter(claim) }) else {
         return false;
     };
+    if clear {
+        // SAFETY: EP0 has finished and CCID has not borrowed the allocation.
+        unsafe { crate::transport::ccid::wipe_shared() };
+    }
     if reset {
         // Both the mailbox borrow and the mask ended before reset.
         #[cfg(not(test))]
@@ -409,7 +434,7 @@ pub(crate) unsafe fn service_reset<P: Provider>() {
 /// other class borrows. Keep the mask through FIFO release and execution claim.
 unsafe fn take_command(bus: &mut Bus) -> Option<(usize, bool)> {
     // A reset may have arrived after service_reset dropped the mask.
-    if bus.web().cleanup || bus.web().clear_input {
+    if bus.web().cleanup || bus.web().clear_input || bus.web().clear_reply {
         return None;
     }
     let now = bus.web_now();

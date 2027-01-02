@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //! CCID wire constants and byte encoding, independent of USB/native layout.
+// USB-ICC (ICCD 1.0) Tables 5.1-1 and 6.1-2, bulk short APDU profile.
+pub const ICCD_CLOCK_KHZ: u32 = 3580;
+pub const ICCD_RATE_BPS: u32 = 9600;
+pub const ICCD_SHORT_APDU: u32 = 0x0002_0840;
+pub const ICCD_POWER_ON_RESERVED: u8 = 0x01;
 pub const HEADER: usize = 10;
 pub const SLOT_OFFSET: usize = 5;
 pub const SEQUENCE_OFFSET: usize = 6;
@@ -9,6 +14,8 @@ pub const TIME_EXTENSION: u8 = 0x80;
 pub const POWER_ON: u8 = 0x62;
 pub const POWER_OFF: u8 = 0x63;
 pub const SLOT_STATUS: u8 = 0x65;
+pub const ABORT: u8 = 0x72;
+pub const CMD_ABORTED: u8 = 0xff;
 pub const TRANSFER: u8 = 0x6f;
 pub const GET_PARAMETERS: u8 = 0x6c;
 pub const RESET_PARAMETERS: u8 = 0x6d;
@@ -34,7 +41,7 @@ pub const ATR: &[u8] = &[
     0x99,
 ];
 // CCID 1.1 section 6.1.8: Fi/Di, TCCKS(T=1 direct), guard, BWI6/CWI5,
-// clock stop, IFSC254, NAD0. Match ATR TA3/TB3: at the declared 4 MHz clock,
+// clock stop, IFSC254, NAD0. Match ATR TA3/TB3: at the legacy 3.58 MHz clock,
 // BWI1 expires before the runtime's 500 ms time-extension interval.
 pub const T1_IFS: u8 = 0xfe;
 pub const T1: &[u8] = &[0x11, 0x10, 0x00, 0x65, 0x00, T1_IFS, 0x00];

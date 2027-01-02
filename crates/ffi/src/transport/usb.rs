@@ -72,6 +72,8 @@ struct UsbState {
     device: Device,
     halted: u8,
     suspended: bool,
+    #[cfg(feature = "usb-keyboard")]
+    keyboard_since: u32,
     // IRQ owns EP0. Locked WebUSB admission and lifecycle callbacks may also
     // advance or reset the active transfer.
     phase: Phase,
@@ -94,6 +96,8 @@ static mut USB: UsbState = UsbState {
     device: Device::new(),
     halted: 0,
     suspended: false,
+    #[cfg(feature = "usb-keyboard")]
+    keyboard_since: 0,
     phase: Phase::Idle,
     #[cfg(feature = "usb-webusb")]
     control_web: false,
@@ -244,8 +248,7 @@ impl Bus {
         } else {
             #[cfg(feature = "usb-webusb")]
             if state.control_web {
-                // SAFETY: The last packet has left the FIFO.
-                unsafe { self.web_completed() };
+                self.web_completed();
                 self.state().control_web = false;
             }
             self.state().phase = Phase::StatusOut;
@@ -267,6 +270,9 @@ impl Bus {
     fn mailbox_reset(&mut self, ep: u8) {
         let state = self.state();
         state.tx[ep as usize] = Tx::EMPTY;
+        if matches!(ep, EP_HID | EP_KEYBOARD) {
+            state.device.policy.reset_hid(ep == EP_KEYBOARD);
+        }
         state.halted &= !(HALT_PAIR_MASK << (ep * HALT_BITS_PER_ENDPOINT));
         // SAFETY: The endpoint has stopped. These callbacks only invalidate
         // their disjoint IRQ mailboxes and do not borrow controller state.
@@ -303,7 +309,7 @@ impl Bus {
             self.reset_pipe(pipe, enabled && pipe.enabled(), false);
         }
         self.state().device.configured = enabled;
-        // SAFETY: Keep OUT disabled until main-loop cleanup acknowledges this generation.
+        // SAFETY: Mailboxes may fill, but the foreground must finish cleanup first.
         unsafe { ck_usb_dcd_ready(0) };
     }
 }
@@ -375,7 +381,13 @@ pub(crate) fn service_complete(generation: u32) -> bool {
         };
         if changed && state.device.configured {
             for &pipe in &Pipe::DATA {
-                if pipe.enabled() {
+                let empty = match pipe {
+                    Pipe::Ccid => super::ccid::io::ck_ccid_io_pending() == 0,
+                    #[cfg(feature = "usb-hid")]
+                    Pipe::Hid => super::hid::io::rx_can_accept() != 0,
+                    _ => true,
+                };
+                if empty && pipe.enabled() {
                     bus.rearm(pipe);
                 }
             }
@@ -530,7 +542,34 @@ impl Bus {
                 self.begin_data_in(source.len(), s.length, Some(Phase::StatusIn));
             }
             Reply::Data(n) => self.begin_data_in(n, s.length, Some(Phase::StatusIn)),
-            Reply::Status => self.status(Phase::StatusIn),
+            Reply::Status => {
+                #[cfg(feature = "usb-keyboard")]
+                if s.kind == CLASS_INTERFACE_OUT
+                    && s.request == HID_SET_IDLE
+                    && s.index == u16::from(INTERFACES.keyboard())
+                {
+                    state.keyboard_since = super::usb_io::now();
+                }
+                self.status(Phase::StatusIn);
+            }
+            Reply::KeyboardReport => {
+                state.control[..KEYBOARD_PACKET_BYTES].fill(0);
+                #[cfg(feature = "usb-keyboard")]
+                if usize::from(state.tx[EP_KEYBOARD as usize].remaining) == KEYBOARD_PACKET_BYTES {
+                    // SAFETY: EP1 is halfway through a pair under the IRQ mask.
+                    let press = unsafe { super::keyboard::io::current_press() };
+                    state.control[..KEYBOARD_PACKET_BYTES].copy_from_slice(&press);
+                }
+                self.begin_data_in(KEYBOARD_PACKET_BYTES, s.length, None);
+            }
+            Reply::KeyboardLeds => {
+                state.control[0] = state.device.policy.leds;
+                self.begin_data_in(usize::from(KEYBOARD_LED_BYTES), s.length, None);
+            }
+            Reply::Abort(sequence) => {
+                super::ccid::io::abort(sequence);
+                self.status(Phase::StatusIn);
+            }
             Reply::Address(address) => {
                 state.device.address = address;
                 // SAFETY: CIU programs the validated address before the status ZLP.
@@ -538,7 +577,22 @@ impl Bus {
                 self.status(Phase::StatusIn);
             }
             Reply::Configure(enabled) => {
-                self.endpoints(enabled);
+                if enabled && state.device.configured {
+                    // USB 2.0 §9.4.5. Reset HALT and DATA toggles even on
+                    // unhalted banks, without discarding a live IN or OUT lease.
+                    state.halted = 0;
+                    for pipe in Pipe::DATA {
+                        if pipe.enabled() {
+                            // SAFETY: Both directions are installed and masked.
+                            unsafe {
+                                ck_usb_dcd_stall(pipe as u8, 0);
+                                ck_usb_dcd_stall(pipe as u8 | DIRECTION_IN, 0);
+                            }
+                        }
+                    }
+                } else {
+                    self.endpoints(enabled);
+                }
                 self.status(Phase::StatusIn);
             }
             Reply::Interface(index) => {
@@ -684,8 +738,7 @@ impl Bus {
                 Phase::StatusIn => self.state().phase = Phase::Idle,
                 #[cfg(feature = "usb-webusb")]
                 Phase::WebStatus => {
-                    // SAFETY: The final EP0 packet has completed under the mask.
-                    unsafe { self.web_completed() };
+                    self.web_completed();
                     self.state().control_web = false;
                     self.state().phase = Phase::Idle;
                 }
@@ -700,9 +753,19 @@ impl Bus {
         if !tx.active {
             return;
         }
+        #[cfg(feature = "usb-keyboard")]
+        if ep == EP_KEYBOARD_IN && tx.remaining != 0 {
+            // SAFETY: The host acknowledged the press. Only the neutral
+            // second packet can still be read by the masked controller.
+            unsafe { super::keyboard::io::clear_press() };
+        }
         if tx.remaining == 0 {
             if !tx.zlp {
                 *tx = Tx::EMPTY;
+                #[cfg(feature = "usb-keyboard")]
+                if ep == EP_KEYBOARD_IN {
+                    self.state().keyboard_since = super::usb_io::now();
+                }
                 return;
             }
             tx.zlp = false;
@@ -742,7 +805,9 @@ impl Bus {
             }
             return 1;
         }
-        if !self.ready() {
+        // A configured bank may already have ACKed the first OUT.
+        // Hold its FIFO and copy into the fresh generation's mailbox.
+        if !self.state().device.configured {
             return 0;
         }
         match ep {
@@ -782,6 +847,33 @@ impl Bus {
         }
         self.rearm(Pipe::Control);
     }
+}
+
+/// Only a neutral report can be idle. An active pair always owns EP1
+/// through release and a failed submission leaves the deadline due.
+#[cfg(feature = "usb-keyboard")]
+pub(super) fn keyboard_idle() {
+    static NEUTRAL: [u8; KEYBOARD_PACKET_BYTES] = [0; KEYBOARD_PACKET_BYTES];
+    let tick = |bus: &mut Bus| {
+        let state = bus.state();
+        let interval = state.device.policy.keyboard_idle_ms();
+        if interval != 0
+            && !state.tx[EP_KEYBOARD as usize].active
+            && super::usb_io::now().wrapping_sub(state.keyboard_since) >= interval
+        {
+            bus.submit(
+                EP_KEYBOARD_IN,
+                Tx {
+                    bytes: NEUTRAL.as_ptr(),
+                    remaining: u16::try_from(KEYBOARD_PACKET_BYTES).unwrap(),
+                    active: true,
+                    zlp: false,
+                },
+            );
+        }
+    };
+    // SAFETY: The mask serializes the deadline and the static IN lease.
+    usb_locked(|| unsafe { enter(tick) });
 }
 
 pub unsafe fn ck_usb_submit(ep: u8, bytes: *const u8, length: u16, zlp: u8) -> i32 {
@@ -855,6 +947,8 @@ pub unsafe fn progress<P: crate::entry::Provider>() -> u8 {
         // SAFETY: Progress may inspect chip liveness without entering Core.
         return unsafe { crate::transport::nfc::ck_nfc_progress() };
     }
+    #[cfg(feature = "usb-keyboard")]
+    keyboard_idle();
     #[cfg(feature = "usb-hid")]
     // SAFETY: Core execution holds no link loan. Only HID execution
     // permits slot-status service, when CCID has no receiver loan.

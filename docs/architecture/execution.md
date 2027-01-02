@@ -150,10 +150,17 @@ must first stop the transfer. See [CCID admission](ccid.md) and
 [USB timeouts](../platform/device.md#usb-ownership-and-resets).
 
 A bus reset or configuration change also advances a **global generation**.
-`entry::usb::service` snapshots it, services WebUSB, HID and CCID in order,
-then calls `service_complete`. A second reset during cleanup invalidates that
-snapshot. Only successful acknowledgement of a new, configured generation
-rearms class OUT. An interface-only reset leaves unrelated transfers active.
+`entry::usb::service` snapshots it, services WebUSB, HID, CCID and keyboard
+resets in order, then calls `service_complete`. A second reset during cleanup
+invalidates that snapshot. Configured OUT banks can already acknowledge packets.
+The IRQ copies the first CCID or HID packet into the new mailbox and holds its
+FIFO. Only a successful acknowledgement enables consumption and rearms empty
+banks. A subsequent reset discards the entire superseded generation.
+
+Repeating `SET_CONFIGURATION(1)` clears HALT and resets the data toggle on both
+directions of every installed data endpoint. Existing mailbox generations,
+IN transfers and applet sessions survive. An interface-only reset leaves
+unrelated transfers active.
 
 ## Progress while Core is busy
 

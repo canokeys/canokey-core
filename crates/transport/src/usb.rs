@@ -14,6 +14,7 @@ const DESCRIPTOR_HID: u8 = 0x21;
 const DESCRIPTOR_HID_REPORT: u8 = 0x22;
 const LANGUAGE_EN_US: u16 = 0x0409;
 const MAX_DEVICE_ADDRESS: u16 = 0x007f;
+const HID_INPUT_REPORT: u16 = 0x0100; // Unnumbered Input report.
 const KEYBOARD_LED_REPORT: u16 = 0x0200; // HID Output report, no Report ID.
 pub const LANGUAGE: &[u8] = &[0x04, DESCRIPTOR_STRING, 0x09, 0x04];
 
@@ -60,6 +61,7 @@ pub struct Hid {
 /// Immutable product composition, built once outside IRQ request processing.
 pub trait Configuration<const BUFFER: usize> {
     fn count(&self) -> u8;
+    fn ccid(&self) -> u8;
     fn endpoint(&self, address: u16) -> bool;
     fn hid(&self, interface: u16) -> Option<Hid>;
     fn copy_into(&self, out: &mut [u8; BUFFER]) -> usize;
@@ -96,6 +98,9 @@ pub enum Reply<D> {
     Configure(bool),
     Interface(u8),
     Halt(u8, bool),
+    KeyboardReport,
+    KeyboardLeds,
+    Abort(u8),
     ReceiveLed,
     Stall,
 }
@@ -171,9 +176,7 @@ impl<P: Profile<BUFFER>, const BUFFER: usize> Device<P, BUFFER> {
                     && self.address != 0x00 =>
             {
                 let enabled = s.value != 0x0000;
-                if self.configured == enabled {
-                    // Repetition acknowledges the current configuration without
-                    // resetting endpoint leases or application sessions.
+                if !enabled && !self.configured {
                     Reply::Status
                 } else {
                     Reply::Configure(enabled)
@@ -238,6 +241,14 @@ impl<P: Profile<BUFFER>, const BUFFER: usize> Device<P, BUFFER> {
                 let address = s.index as u8;
                 Reply::Halt(address, s.request == SET_FEATURE)
             }
+            (CLASS_INTERFACE_OUT, CCID_ABORT)
+                if self.configured
+                    && s.index == u16::from(configuration.ccid())
+                    && s.length == 0
+                    && s.value & 0x00ff == 0 =>
+            {
+                Reply::Abort(s.value.to_le_bytes()[1])
+            }
             _ => self.hid(configuration, s, out),
         }
     }
@@ -267,6 +278,17 @@ impl<P: Profile<BUFFER>, const BUFFER: usize> Device<P, BUFFER> {
                 out[..bytes.len()].copy_from_slice(bytes);
                 Reply::Data(bytes.len())
             }
+            (CLASS_INTERFACE_IN, HID_GET_REPORT) if s.length != 0 => match s.value {
+                HID_INPUT_REPORT if hid.keyboard_leds => Reply::KeyboardReport,
+                KEYBOARD_LED_REPORT if hid.keyboard_leds => Reply::KeyboardLeds,
+                HID_INPUT_REPORT => {
+                    // CTAPHID messages are single-delivery interrupt traffic.
+                    // Never replay application bytes over the control pipe.
+                    out[..DATA_PACKET_BYTES].fill(0);
+                    Reply::Data(DATA_PACKET_BYTES)
+                }
+                _ => Reply::Stall,
+            },
             (CLASS_INTERFACE_OUT, HID_SET_IDLE) if s.length == 0 && s.value & 0x00ff == 0x00 => {
                 *self.policy.idle(hid.idle_slot) = (s.value >> 8) as u8;
                 Reply::Status

@@ -6,17 +6,14 @@ use crate::sys::ck_platform_touched;
 #[cfg(feature = "usb-hid")]
 use crate::transport::hid::link::ck_hid_busy;
 use crate::transport::usb_io;
-use canokey_core::runtime::keyboard::{Keyboard, Report};
-// Only the report can outlive a poll through a controller IN transfer.
-static mut REPORT: Report = [0; canokey_protocol::usb::KEYBOARD_PACKET_BYTES];
+use canokey_core::runtime::keyboard::{Report, press};
 // Keep LLVM from adding padding to the merged transport globals.
 #[cfg_attr(target_os = "none", unsafe(link_section = ".bss.ck_keyboard_session"))]
 static mut SESSION: Session = Session::new();
 struct Session {
-    keyboard: Keyboard,
+    report: Report,
     epoch: u32,
     pending: bool,
-    reset_output: bool,
 }
 
 trait Io {
@@ -28,11 +25,9 @@ trait Io {
     fn idle(&mut self) -> bool;
     fn touched(&mut self) -> bool;
     fn now(&mut self) -> u32;
-    fn cancel(&mut self, pressed: bool);
     fn sample(&mut self, pressed: bool, now: u32, ready: bool) -> Option<u8>;
     fn usage(&mut self, ch: u8) -> Option<(u8, u8)>;
-    // The serialized caller keeps REPORT fixed until the controller completes.
-    unsafe fn send(&mut self, report: *const Report, epoch: u32) -> bool;
+    fn send(&mut self, report: &Report, epoch: u32) -> bool;
 }
 
 struct Native<'turn, P>(engine::Foreground<'turn, P>);
@@ -45,7 +40,7 @@ impl<P: Provider> Io for Native<'_, P> {
     }
     fn web_busy(&mut self) -> bool {
         #[cfg(feature = "usb-webusb")]
-        return crate::transport::webusb::block_competitor();
+        return crate::transport::webusb::blocks_keyboard();
         #[cfg(not(feature = "usb-webusb"))]
         false
     }
@@ -72,9 +67,6 @@ impl<P: Provider> Io for Native<'_, P> {
     fn now(&mut self) -> u32 {
         usb_io::now()
     }
-    fn cancel(&mut self, pressed: bool) {
-        self.0.with_core(|core, p| core.cancel_output(pressed, p));
-    }
     fn sample(&mut self, pressed: bool, now: u32, ready: bool) -> Option<u8> {
         P::with_usb_activity(|| {
             self.0
@@ -84,14 +76,31 @@ impl<P: Provider> Io for Native<'_, P> {
     fn usage(&mut self, ch: u8) -> Option<(u8, u8)> {
         engine::keyboard_usage::<P>(ch)
     }
-    unsafe fn send(&mut self, report: *const Report, epoch: u32) -> bool {
-        // SAFETY: The serialized keyboard loop owns the report and arbitrates with other transports before entering Core.
-        unsafe { ck_keyboard_io_send(report, epoch) != 0 }
+    fn send(&mut self, report: &Report, epoch: u32) -> bool {
+        ck_keyboard_io_send(report, epoch)
+    }
+}
+
+/// Drop old keystrokes before a newly configured CCID command can enqueue
+/// output. Global cleanup already inhibits output in Core. A keyboard-only
+/// reset must also cancel the remaining text without touching card state.
+///
+/// # Safety
+/// Run on the installed foreground outside keyboard polling and Core.
+pub(crate) unsafe fn service_reset<P: Provider>() {
+    // SAFETY: This is the only foreground session loan during reset.
+    let session = unsafe { &mut *core::ptr::addr_of_mut!(SESSION) };
+    if session.synchronize(ck_keyboard_io_epoch()) && !super::usb::global_reset_pending() {
+        // SAFETY: No application or foreground turn is live during service.
+        unsafe {
+            engine::Foreground::<P>::enter(|mut turn| {
+                turn.with_core(|core, p| core.cancel_output(true, p));
+            });
+        }
     }
 }
 
 #[inline(never)]
-///
 /// # Safety
 /// Use the installed Provider on the serialized main loop, outside any existing Core borrow.
 pub unsafe fn poll_provider<P: Provider>() {
@@ -99,7 +108,8 @@ pub unsafe fn poll_provider<P: Provider>() {
     unsafe {
         engine::Foreground::<P>::enter(|turn| {
             let session = &mut *core::ptr::addr_of_mut!(SESSION);
-            session.poll(&mut Native(turn), core::ptr::addr_of_mut!(REPORT));
+            session.poll(&mut Native(turn));
+            super::usb::keyboard_idle();
         });
     }
 }
@@ -107,64 +117,44 @@ pub unsafe fn poll_provider<P: Provider>() {
 impl Session {
     const fn new() -> Self {
         Self {
-            keyboard: Keyboard::new(),
+            report: [0; canokey_protocol::usb::KEYBOARD_PACKET_BYTES],
             epoch: 0,
             pending: false,
-            reset_output: false,
         }
     }
 
-    /// # Safety
-    /// report must stay live and fixed until the endpoint becomes idle or
-    /// resets. Only this session may write it, and only after checking idle.
-    unsafe fn poll(&mut self, io: &mut impl Io, report: *mut Report) {
-        if io.contactless() {
-            return;
+    fn synchronize(&mut self, epoch: u32) -> bool {
+        if self.epoch == epoch {
+            return false;
         }
-        let web_busy = io.web_busy();
-        let epoch = io.epoch();
-        if self.epoch != epoch {
-            self.epoch = epoch;
-            self.keyboard = Keyboard::new();
-            self.pending = false;
-            self.reset_output = true;
-        }
-        if !io.configured() {
-            return;
-        }
-        let keyboard = &mut self.keyboard;
-        let idle = io.idle();
-        let ch = if web_busy {
-            // Only release a key already seen by the host. A queued press
-            // must wait for WebUSB to yield without consuming another byte.
-            if !keyboard.release_pending() {
-                return;
-            }
-            None
-        } else {
-            if io.hid_busy() {
-                return;
-            }
-            let pressed = io.touched();
-            if self.reset_output {
-                io.cancel(pressed);
-                self.reset_output = false;
-            }
-            // Sample touch even while the controller owns the report.
-            let now = io.now();
-            io.sample(pressed, now, keyboard.ready(idle) && !self.pending)
+        *self = Self {
+            epoch,
+            ..Self::new()
         };
+        true
+    }
+
+    fn poll(&mut self, io: &mut impl Io) {
+        if io.contactless() || !io.configured() || io.web_busy() || io.hid_busy() {
+            return;
+        }
+        let epoch = self.epoch;
+        if epoch != io.epoch() {
+            return;
+        }
+        let idle = io.idle();
+        let pressed = io.touched();
+        // Sample touch even while the controller owns the previous pair.
+        let now = io.now();
+        let ch = io.sample(pressed, now, idle && !self.pending);
         if !idle || epoch != io.epoch() {
             return;
         }
         if !self.pending {
-            // SAFETY: The previous IN lease ended and the epoch still matches.
-            let report = unsafe { &mut *report };
-            self.pending = keyboard.prepare(ch, report, |ch| io.usage(ch));
+            self.pending = press(ch, &mut self.report, |ch| io.usage(ch));
         }
-        // SAFETY: The same report storage is retained until completion.
-        if self.pending && unsafe { io.send(report, epoch) } {
-            keyboard.accepted();
+        if self.pending && io.send(&self.report, epoch) {
+            self.report.fill(0);
             self.pending = false;
         }
     }

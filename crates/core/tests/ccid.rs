@@ -209,9 +209,10 @@ fn parameters_preserve_atr_timing_and_cover_the_extension_interval() {
     );
     assert_eq!(reply[HEADER + 3], ATR[8]);
     assert_eq!(reply[HEADER + 5], ATR[7]);
-    // ISO 7816-3: BWT = 11 ETU + 2^BWI * 960 * 372/f; Fi372/Di1,
-    // descriptor clock 4 MHz. Time extension must arrive before BWT.
-    let bwt_us = (11 + (1u64 << (reply[HEADER + 3] >> 4)) * 960) * 372 / 4;
+    // ISO 7816-3: BWT = 11 ETU + 2^BWI * 960 * 372/f with Fi372/Di1.
+    // Bound the extension interval for hosts using the legacy ICCD clock.
+    let bwt_us =
+        (11 + (1u64 << (reply[HEADER + 3] >> 4)) * 960) * 372 * 1000 / u64::from(ICCD_CLOCK_KHZ);
     assert!(u64::from(canokey_core::runtime::ccid::EXTENSION_INTERVAL) * 1000 < bwt_us);
 }
 #[test]

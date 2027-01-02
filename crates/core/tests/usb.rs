@@ -4,8 +4,9 @@ use canokey_core::runtime::usb::{
     descriptors::{Configuration, Interfaces},
 };
 use canokey_protocol::usb::{
-    CLEAR_FEATURE, CONTROL_BUFFER_BYTES, DEVICE_OUT, ENDPOINT_OUT, EP_CCID, EP_CCID_IN, EP_HID,
-    EP_HID_IN, EP_KEYBOARD, EP_KEYBOARD_IN, SET_CONFIGURATION, SET_FEATURE, Setup,
+    CCID_ABORT, CLASS_INTERFACE_IN, CLASS_INTERFACE_OUT, CLEAR_FEATURE, CONTROL_BUFFER_BYTES,
+    DATA_PACKET_BYTES, DEVICE_OUT, ENDPOINT_OUT, EP_CCID, EP_CCID_IN, EP_HID, EP_HID_IN,
+    EP_KEYBOARD, EP_KEYBOARD_IN, HID_GET_REPORT, SET_CONFIGURATION, SET_FEATURE, Setup,
 };
 fn request(kind: u8, request: u8, value: u16, index: u16, length: u16) -> Setup {
     Setup {
@@ -112,7 +113,7 @@ fn standard_request_validation_and_state() {
             false,
             &mut b,
         ),
-        Reply::Status
+        Reply::Configure(true)
     );
     for s in [
         request(0, 5, 8, 0, 0),
@@ -227,7 +228,31 @@ fn hid_idle_leds_and_rejected_class_requests() {
         ),
         Reply::ReceiveLed
     );
+    assert_eq!(
+        d.setup(
+            &configuration,
+            request(CLASS_INTERFACE_IN, HID_GET_REPORT, 0x0100, 0, 64),
+            false,
+            &mut b
+        ),
+        Reply::Data(DATA_PACKET_BYTES)
+    );
+    assert_eq!(b[..DATA_PACKET_BYTES], [0; DATA_PACKET_BYTES]);
+    assert_eq!(
+        d.setup(
+            &configuration,
+            request(CLASS_INTERFACE_OUT, CCID_ABORT, 0xff00, 1, 0),
+            false,
+            &mut b
+        ),
+        Reply::Abort(0xff)
+    );
     for s in [
+        request(CLASS_INTERFACE_OUT, CCID_ABORT, 0xff01, 1, 0),
+        request(CLASS_INTERFACE_OUT, CCID_ABORT, 0xff00, 0, 0),
+        request(CLASS_INTERFACE_OUT, CCID_ABORT, 0xff00, 1, 1),
+        request(CLASS_INTERFACE_IN, HID_GET_REPORT, 0x0101, 2, 8),
+        request(CLASS_INTERFACE_IN, HID_GET_REPORT, 0x0200, 0, 1),
         request(0x21, 9, 0x0200, 0, 1),
         request(0x21, 9, 0x0201, 2, 1),
         request(0x21, 9, 0x0200, 2, 2),
@@ -266,8 +291,6 @@ fn control_in_every_length_and_short_termination() {
 }
 #[test]
 fn configurations_match_short_apdu_wire_fixtures() {
-    // Every profile advertises IFSD 254, dwFeatures 0x000200FE and a
-    // maximum CCID message size of 271 bytes.
     let fixtures = [
         include_str!("vectors/usb-config-00.hex"),
         include_str!("vectors/usb-config-01.hex"),

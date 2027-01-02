@@ -72,6 +72,8 @@ pub mod usb {
             crate::transport::hid::link::service_reset::<P>();
             #[cfg(feature = "usb-ccid")]
             crate::transport::ccid::service_reset::<P>();
+            #[cfg(feature = "usb-keyboard")]
+            crate::transport::keyboard::service_reset::<P>();
         }
         crate::transport::usb::service_complete(generation);
     }

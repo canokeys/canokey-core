@@ -1,7 +1,7 @@
 {
   "cases": [
     {
-      "id": "repeated-config1-preserves-halt-02",
+      "id": "repeated-config1-clears-halt-02",
       "transport": "usb",
       "steps": [
         {
@@ -22,7 +22,7 @@
         },
         {
           "setup": "8200000002000200",
-          "expected": "0100"
+          "expected": "0000"
         },
         {
           "in": true,
@@ -55,7 +55,7 @@
       ]
     },
     {
-      "id": "repeated-config1-preserves-halt-82",
+      "id": "repeated-config1-clears-halt-82",
       "transport": "usb",
       "steps": [
         {
@@ -76,7 +76,7 @@
         },
         {
           "setup": "8200000082000200",
-          "expected": "0100"
+          "expected": "0000"
         },
         {
           "in": true,
@@ -109,7 +109,7 @@
       ]
     },
     {
-      "id": "repeated-config1-preserves-halt-03",
+      "id": "repeated-config1-clears-halt-03",
       "transport": "usb",
       "steps": [
         {
@@ -130,7 +130,7 @@
         },
         {
           "setup": "8200000003000200",
-          "expected": "0100"
+          "expected": "0000"
         },
         {
           "in": true,
@@ -163,7 +163,7 @@
       ]
     },
     {
-      "id": "repeated-config1-preserves-halt-83",
+      "id": "repeated-config1-clears-halt-83",
       "transport": "usb",
       "steps": [
         {
@@ -184,7 +184,7 @@
         },
         {
           "setup": "8200000083000200",
-          "expected": "0100"
+          "expected": "0000"
         },
         {
           "in": true,

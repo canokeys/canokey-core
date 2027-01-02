@@ -1,7 +1,7 @@
 # Shared CCID short-APDU card contract
 
 CanoKey and vLEI use `canokey_transport::ccid::ShortApdu`, including
-card identity, slot/control-envelope validation, automatic voltage selection,
+card identity, slot/control-envelope validation, USB-ICC power handling,
 read-only parameters, success bError and logical slot activation. Their ingress
 backing and asynchronous application execution remain separate capabilities.
 Only main-loop execution may enter an application. Invalid headers must fail
@@ -9,11 +9,36 @@ before reserving its input owner. Power commands and USB reset revoke
 selection and authentication; a short APDU may activate the logical slot without
 restoring either authority.
 
+The USB interface uses the bulk short APDU descriptor from
+[USB-ICC ICCD 1.0](https://www.usb.org/sites/default/files/DWG_Smart-Card_USB-ICC_ICCD_rev10.pdf)
+Table 5.1-1. T=1, `dwFeatures=0x00020840`, IFSD 254 and a 271-byte message
+limit describe an integrated card. The legacy 5 V, 3580 kHz and 9600 bps
+fields are fixed independently of ATR timing. Table 6.1-2 specifies
+`0x01` at offset 7 of IccPowerOn. Legacy CCID hosts may also send `0x00`
+for automatic selection. Other values fail before changing slot ownership.
+Bytes 8 and 9 must be zero.
+
+For compatibility with CCID drivers the device also handles GetSlotStatus,
+GetParameters, repeated PowerOn and ABORT. It has no adjustable clock or
+data rate. USB suspend preserves the logical session.
+
 GetParameters returns `11 10 00 65 00 fe 00` (hexadecimal): Fi/Di,
 T=1 direct convention/checksum, guard time, BWI/CWI, clock stop, IFSC and NAD
 (CCID 1.1 section 6.1.8). BWI6/CWI5 and IFSC254 agree with ATR TB3/TA3.
-At the descriptor's 4 MHz clock, ISO 7816-3 gives BWT approximately 5.715 s,
+For hosts using the legacy clock, ISO 7816-3 gives BWT approximately 6.385 s,
 longer than the common 500 ms CCID time-extension interval.
+
+The USB device pairs a slot-zero control ABORT with a bulk PC_to_RDR_Abort
+using the same sequence number (CCID 1.1 sections 5.3.1 and 6.1.13).
+That number is independent of the interrupted command. The IRQ publishes
+the control request and cooperative progress stops time extensions. The
+foreground drains declared OUT bodies and rejects intervening commands with
+CMD_ABORTED. A bulk half observed first can wait up to the local 2000 ms
+receive deadline. A posted IN reply finishes on its original lease. An
+unposted APDU reply becomes a header-only error and its continuation closes.
+Only submitting a matching successful SlotStatus or resetting the interface
+clears the pending cancellation. Cancellation cannot roll back persistent
+operations that already completed.
 
 The receiver reassembles the ten-byte header and rejects bytes beyond dwLength
 with BAD_LENGTH, retaining the shared slot/control error

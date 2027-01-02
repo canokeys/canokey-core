@@ -64,6 +64,19 @@ CCID halts bulk IN so the host can synchronize the data toggle with
 `CLEAR_FEATURE(ENDPOINT_HALT)`. A new SETUP reopens EP0 after an aborted
 WebUSB fetch. Unrelated interfaces keep their sessions.
 
+Keyboard presses and neutral releases share a two-packet EP1 transfer.
+The press acknowledgement submits the release even when the foreground is
+busy. A completed WebUSB session permits keyboard service while retaining
+selection. Core still inhibits output for presence, chains and pending responses.
+GET_REPORT returns the active keyboard input or LED state. CTAPHID returns
+a neutral input report to keep messages on the interrupt pipe. Nonzero keyboard
+SET_IDLE durations use 4 ms units and restart on completion. The idle path
+never repeats CTAPHID payloads.
+
+After the last WebUSB IN packet, the foreground erases the shared buffer
+before reuse, including when CCID takes over immediately. This keeps the
+status OUT interrupt responsive to consecutive control transfers.
+
 Once a WebUSB response completes, Hold changes to Idle after more than
 2000 ms from the fetch SETUP or the latest Hold status poll. This releases
 the transport reservation while preserving card selection and authorization
@@ -86,8 +99,7 @@ a HID loan marks the retained context for revocation. Core clears its grants
 at handoff before admitting another APDU. Resetting HID releases its staging
 and native session without cancelling another interface's response.
 
-A bus reset or configuration change invalidates all class mailboxes. The
-global generation keeps class admission closed until the main loop finishes
-cleanup for that generation, including the shared Core reset. IRQs never
-enter Core. The `usb-sessions` fixture exercises cross-interface ownership,
+A bus reset or configuration change invalidates the old mailboxes.
+[Reset service](../architecture/execution.md#ccid-command-and-reset) gates
+foreground consumption of new packets until Core cleanup finishes. The `usb-sessions` fixture exercises cross-interface ownership,
 staged HID input, live responses, grant revocation and slot power.

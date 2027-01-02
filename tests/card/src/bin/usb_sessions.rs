@@ -577,11 +577,14 @@ fn main() {
         return;
     }
     assert_eq!(lifecycle_irq::operations(), 0, "boot and idle polls");
+    #[cfg(not(feature = "transport-nfc"))]
+    keyboard_after_configuration();
     explicit_selection();
     let cid = ownership_and_pending();
     preemption(cid);
     ccid_reservation_and_reply_buffers();
     interface_resets(cid);
+    ccid_abort();
     reply_deadlines();
     applet_streams(cid);
     power_and_irq(cid);
@@ -591,6 +594,36 @@ fn main() {
     startup_lifecycle(cid);
     lifecycle_irq::run();
     println!("USB shared session correctness passed");
+}
+
+#[cfg(not(feature = "transport-nfc"))]
+fn keyboard_after_configuration() {
+    use canokey_ffi::entry::keyboard;
+    const TOGGLE: &[u8] = &[0xff, 0xee, 0xff, 0xee];
+    lifecycle_irq::reconfigure(false);
+    let request = ccid_request(ccid_wire::TRANSFER, TOGGLE, next_sequence());
+    assert_eq!(out(usb_wire::EP_CCID, &request), 0);
+    loops();
+    sw(&ccid_read()[ccid_wire::HEADER..], 0x9000);
+    for web in [false, true] {
+        if web {
+            web_apdu(SELECT_ADMIN, 0x9000);
+            web_apdu(TOGGLE, 0x9000);
+            advance(IDLE_GAP_MS);
+            web_poll();
+        }
+        // SAFETY: Only the serialized fixture runs the installed foreground.
+        unsafe { keyboard::poll::<Fake>() };
+        assert!(pending(usb_wire::EP_KEYBOARD));
+        assert_eq!(packet(usb_wire::EP_KEYBOARD), [0, 0, 0, 0, 0, 0, 0, 1]);
+        complete(usb_wire::EP_KEYBOARD_IN);
+        assert_eq!(packet(usb_wire::EP_KEYBOARD), [0; 8]);
+        complete(usb_wire::EP_KEYBOARD_IN);
+        unsafe { keyboard::poll::<Fake>() };
+    }
+    web_apdu(QUERY, 0x63c3);
+    lifecycle_irq::reconfigure(false);
+    loops();
 }
 
 fn startup_lifecycle(cid: u32) {
@@ -1015,6 +1048,68 @@ fn interface_resets(cid: u32) {
     reset(CCID);
     let info = hid_read(cid, hid_wire::CBOR);
     assert!(info.len() > PACKET_BYTES && info[0] == 0);
+}
+
+fn ccid_abort() {
+    fn control(seq: u8) {
+        setup(
+            usb_wire::CLASS_INTERFACE_OUT,
+            usb_wire::CCID_ABORT,
+            u16::from_le_bytes([0, seq]),
+            2,
+            0,
+        );
+        status();
+    }
+    ccid_send(ccid_wire::POWER_ON, &[]);
+    ccid_read();
+    // ABORT bSeq pairs the two requests, independent of the affected APDU.
+    let seq = sequence().wrapping_add(3);
+    control(seq);
+    let operations = lifecycle_irq::operations();
+    ccid_send(ccid_wire::TRANSFER, SELECT_ADMIN);
+    let failed = ccid_read_result(ccid_wire::COMMAND_FAILED, ccid_wire::CMD_ABORTED);
+    assert_eq!(failed.len(), ccid_wire::HEADER);
+    assert_eq!(lifecycle_irq::operations(), operations);
+    ccid_send(ccid_wire::ABORT, &[]);
+    ccid_read_result(ccid_wire::COMMAND_FAILED, ccid_wire::CMD_ABORTED);
+    ccid_send(ccid_wire::ABORT, &[]);
+    assert_eq!(ccid_read()[0], ccid_wire::STATUS);
+    ccid_apdu(QUERY, 0x6a82);
+
+    // The asynchronous control pipe can be serviced after the bulk pipe.
+    ccid_send(ccid_wire::ABORT, &[]);
+    assert!(!pending(usb_wire::EP_CCID));
+    control(sequence());
+    assert_eq!(ccid_read()[0], ccid_wire::STATUS);
+
+    // If no IN header was posted, do not leave an aborted continuation.
+    ccid_apdu(SELECT_FIDO, 0x9000);
+    let ep = u16::from(usb_wire::EP_CCID_IN);
+    setup(usb_wire::ENDPOINT_OUT, usb_wire::SET_FEATURE, 0, ep, 0);
+    status();
+    ccid_send(ccid_wire::TRANSFER, INFO_SHORT);
+    assert!(!pending(usb_wire::EP_CCID));
+    control(sequence().wrapping_add(1));
+    setup(usb_wire::ENDPOINT_OUT, usb_wire::CLEAR_FEATURE, 0, ep, 0);
+    status();
+    ccid_read_result(ccid_wire::COMMAND_FAILED, ccid_wire::CMD_ABORTED);
+    ccid_send(ccid_wire::ABORT, &[]);
+    assert_eq!(ccid_read()[0], ccid_wire::STATUS);
+    ccid_apdu(GET_RESPONSE, 0x6986);
+
+    // A partially sent multi-packet reply retains its IN lease until complete.
+    let mut info = INFO_SHORT.to_vec();
+    *info.last_mut().unwrap() = PACKET_BYTES as u8;
+    ccid_send(ccid_wire::TRANSFER, &info);
+    assert_eq!(packet(usb_wire::EP_CCID).len(), PACKET_BYTES);
+    control(sequence().wrapping_add(1));
+    let bytes = ccid_read();
+    assert_eq!(bytes.len(), ccid_wire::HEADER + PACKET_BYTES + 2);
+    assert_eq!(bytes[bytes.len() - 2], 0x61);
+    ccid_send(ccid_wire::ABORT, &[]);
+    assert_eq!(ccid_read()[0], ccid_wire::STATUS);
+    ccid_apdu(SELECT_ADMIN, 0x9000);
 }
 
 fn reply_deadlines() {

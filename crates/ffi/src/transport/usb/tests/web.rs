@@ -267,6 +267,8 @@ pub(super) fn scenario() {
     setup(VENDOR_INTERFACE_IN, 2, 0, interface, 1);
     assert_eq!(read_control(&mut bytes), 1);
     assert_eq!(bytes[0], STATUS_HOLD);
+    #[cfg(feature = "usb-keyboard")]
+    assert!(!crate::transport::webusb::blocks_keyboard());
     let before = policy(|p| p.resets);
     // SAFETY: The fixture serializes preemption and the subsequent timeout poll.
     unsafe {
@@ -277,6 +279,12 @@ pub(super) fn scenario() {
             assert!(block_competitor());
             policy(|p| assert_eq!(p.resets, before));
             assert!(commit_ccid(&mut turn));
+            // Takeover must erase the full reply, including the unfetched tail.
+            assert!(
+                core::slice::from_raw_parts(shared, RESPONSE_LIMIT)
+                    .iter()
+                    .all(|&byte| byte == 0)
+            );
             // The previously released session must not be reset twice.
             assert!(commit_ccid(&mut turn));
             policy(|p| assert_eq!(p.resets, before + 1));
@@ -395,6 +403,7 @@ pub(super) fn scenario() {
         setup(VENDOR_INTERFACE_IN, 1, 0, interface, 2);
         assert_eq!(read_control(&mut bytes), 2);
         assert_eq!(&bytes[..2], &[0x67, 0]);
+        crate::transport::webusb::service_reset::<CallbackProvider>();
         assert_eq!(core::slice::from_raw_parts(shared, 2), &[0, 0]);
     }
     timeout_during_in(interface);

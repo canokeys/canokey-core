@@ -15,7 +15,6 @@ struct Fake {
     consumed: usize,
     available: usize,
     samples: usize,
-    cancelled: usize,
     submissions: usize,
     snapshot: Report,
 }
@@ -51,9 +50,6 @@ impl Io for Fake {
         self.now += 1;
         self.now
     }
-    fn cancel(&mut self, _: bool) {
-        self.cancelled += 1;
-    }
     fn sample(&mut self, _: bool, _: u32, ready: bool) -> Option<u8> {
         self.samples += 1;
         // Two identical keys, a shifted punctuation key, then the onscreen keyboard toggle.
@@ -74,7 +70,7 @@ impl Io for Fake {
             _ => panic!("onscreen toggle must bypass layout lookup"),
         }
     }
-    unsafe fn send(&mut self, report: *const Report, epoch: u32) -> bool {
+    fn send(&mut self, report: &Report, epoch: u32) -> bool {
         assert!(!self.busy);
         if self.reset_on_send {
             self.reset_on_send = false;
@@ -87,8 +83,7 @@ impl Io for Fake {
             self.fail = false;
             return false;
         }
-        // SAFETY: The caller supplies the live fixed-size keyboard report.
-        self.snapshot = unsafe { *report };
+        self.snapshot = *report;
         self.busy = true;
         self.submissions += 1;
         true
@@ -110,26 +105,20 @@ fn keyboard_controller_leases_retries_preemption_and_reset() {
         consumed: 0,
         available: 3,
         samples: 0,
-        cancelled: 0,
         submissions: 0,
         snapshot: [0; KEYBOARD_PACKET_BYTES],
     };
     let mut session = Session::new();
-    let mut report = [0; KEYBOARD_PACKET_BYTES];
     let mut poll = |io: &mut Fake| {
-        // SAFETY: Fake copies synchronously. The test checks the original
-        // report against that snapshot until simulated IN completion.
-        unsafe { session.poll(io, &mut report) }
-        if io.busy {
-            assert_eq!(report, io.snapshot);
-        }
+        session.synchronize(io.epoch);
+        session.poll(io);
     };
     poll(&mut io);
-    assert_eq!((io.samples, io.consumed, io.cancelled), (0, 0, 0));
+    assert_eq!(io.samples, 0);
     io.hid_busy = false;
     io.fail = true;
     poll(&mut io);
-    assert_eq!((io.consumed, io.submissions, io.cancelled), (1, 0, 1));
+    assert_eq!((io.consumed, io.submissions), (1, 0));
     io.web_busy = true;
     let before = io.samples;
     poll(&mut io);
@@ -142,45 +131,26 @@ fn keyboard_controller_leases_retries_preemption_and_reset() {
     poll(&mut io);
     assert_eq!((io.samples, io.consumed), (before + 1, 1));
     io.complete();
-    io.web_busy = true;
-    let before = io.samples;
-    io.fail = true;
+    io.hid_busy = true;
     poll(&mut io);
-    assert_eq!((io.consumed, io.submissions, io.samples), (1, 1, before));
+    assert_eq!((io.consumed, io.submissions), (1, 1));
+    io.hid_busy = false;
     poll(&mut io);
-    assert_eq!((io.consumed, io.submissions, io.samples), (1, 2, before));
-    assert_eq!(io.snapshot, [0; 8]);
-    io.web_busy = false;
-    poll(&mut io);
-    assert_eq!(io.consumed, 1);
-    io.complete();
-    poll(&mut io);
-    assert_eq!((io.consumed, io.submissions), (2, 3));
-    io.complete();
-    poll(&mut io);
+    assert_eq!((io.consumed, io.submissions), (2, 2));
     io.complete();
     io.reset_on_send = true;
     poll(&mut io);
-    assert_eq!((io.consumed, io.submissions), (3, 4));
+    assert_eq!((io.consumed, io.submissions), (3, 2));
     poll(&mut io);
-    assert_eq!((io.submissions, io.cancelled), (4, 2));
+    assert_eq!(io.submissions, 2, "reset must discard the unsent press");
     io.available = 4;
     io.fail = true;
     poll(&mut io);
-    assert_eq!((io.consumed, io.submissions), (4, 4));
+    assert_eq!((io.consumed, io.submissions), (4, 2));
     poll(&mut io);
-    assert_eq!((io.consumed, io.submissions), (4, 5));
+    assert_eq!((io.consumed, io.submissions), (4, 3));
     assert_eq!(io.snapshot, [0, 0, 0, 0, 0, 0, 0, 1]);
     io.complete();
-    io.web_busy = true;
-    poll(&mut io);
-    assert_eq!(io.submissions, 6);
-    assert_eq!(io.snapshot, [0; 8]);
-    io.complete();
-    io.web_busy = false;
-    io.epoch += 1;
-    poll(&mut io);
-    assert_eq!((io.submissions, io.cancelled), (6, 3));
     io.contactless = true;
     let before = io.samples;
     poll(&mut io);

@@ -100,7 +100,7 @@ fn interrupt() {
     reconfigure(BUS_RESET.get());
     // Valid class traffic must not enter the new generation before its own
     // cleanup. Only IRQ entrypoints run here, never a Provider/Core operation.
-    let request = ccid_request(ccid_wire::TRANSFER, SELECT_ADMIN, next_sequence());
+    let request = ccid_request(ccid_wire::TRANSFER, QUERY, next_sequence());
     assert_eq!(out(usb_wire::EP_CCID, &request), 0);
     let mut init = hid_packet(hid_wire::BROADCAST, hid_wire::INIT, NONCE.len());
     init[hid_wire::INITIAL_HEADER_BYTES..hid_wire::INITIAL_HEADER_BYTES + NONCE.len()]
@@ -186,27 +186,32 @@ pub(super) fn run() {
                 assert!(FIRED.get(), "{retained:?} wipe {at}/{wipe_count}");
                 assert!(!hw(|h| h.ready));
                 assert_eq!(hw(|h| h.receives)[1..], receives[1..]);
-                // A second serialized service clears the newer lifecycle.
+                // The interrupted cleanup must not dispatch either packet.
+                ccid_poll();
+                hid_poll();
+                assert!(!pending(usb_wire::EP_CCID) && !pending(usb_wire::EP_HID));
                 service_usb();
                 assert!(hw(|h| h.ready));
-                for ep in usb_wire::EP_KEYBOARD..=usb_wire::EP_CCID {
-                    assert_eq!(hw(|h| h.receives[endpoint(ep)]), receives[endpoint(ep)] + 1);
+                for ep in [usb_wire::EP_CCID, usb_wire::EP_HID] {
+                    assert_eq!(hw(|h| h.receives[endpoint(ep)]), receives[endpoint(ep)]);
                 }
-                let armed = hw(|h| h.receives);
-                service_usb();
-                assert_eq!(hw(|h| h.receives), armed);
+                hw(|h| h.masked = 1);
                 loops();
-                assert!(!pending(usb_wire::EP_CCID) && !pending(usb_wire::EP_HID));
+                // The first query runs only after the old selection is gone.
+                sw(&ccid_read()[ccid_wire::HEADER..], 0x6a82);
+                hid_poll();
+                assert_eq!(
+                    &hid_read(hid_wire::BROADCAST, hid_wire::INIT)[..NONCE.len()],
+                    NONCE
+                );
+                loops();
                 for ep in [usb_wire::EP_CCID, usb_wire::EP_HID] {
                     assert_eq!(
                         hw(|h| h.submissions[endpoint(ep)]),
-                        submissions[endpoint(ep)]
+                        submissions[endpoint(ep)] + 1
                     );
                 }
                 clean_scratch();
-                hw(|h| h.masked = 1);
-                // Refused injected commands neither select ADMIN nor restore
-                // the prior authorization/response source after cleanup.
                 ccid_apdu(QUERY, 0x6a82);
                 web_apdu(REST, 0x6986);
                 web_apdu(SELECT_ADMIN, 0x9000);

@@ -35,6 +35,10 @@ pub trait Policy {
 /// ownership without entering the APDU consumer or revoking the previous APDU
 /// context. Only a complete, valid short envelope may commit and reach exchange.
 pub trait Backend {
+    /// A control ABORT targets the slot, independent of the command bSeq.
+    fn abort_pending(&self) -> bool {
+        false
+    }
     /// Called once after validating a complete bounded XfrBlock header.
     /// Admission reserves a transport owner without preempting its applet state.
     fn admit(&mut self) -> bool {
@@ -190,7 +194,7 @@ impl<P: Policy> Transport<P> {
                 *error = P::validate(header, header_error);
                 store = header[0] == TRANSFER && *error == 0x00;
                 if store {
-                    *refused = !backend.admit();
+                    *refused = backend.abort_pending() || !backend.admit();
                     store = !*refused;
                 }
             }
@@ -218,6 +222,7 @@ impl<P: Policy> Transport<P> {
             && !self.refused
             && self.error == 0x00
             && is_short_apdu(&self.input[..self.frame.length() as usize])
+            && !backend.abort_pending()
             && backend.commit();
     }
     // Keep APDU dispatch and its locals off unrelated main-loop paths.
@@ -241,8 +246,12 @@ impl<P: Policy> Transport<P> {
         let mut error = P::validate(header, self.error);
         let mut unsupported = false;
         let mut length = 0;
+        if error == 0 && backend.abort_pending() {
+            error = CMD_ABORTED;
+        }
         if error == 0x00 {
             match command {
+                ABORT => error = CMD_ABORTED, // No control half by the deadline.
                 POWER_ON | POWER_OFF => {
                     if hid_busy || !backend.slot_power() {
                         error = SLOT_BUSY;
@@ -271,7 +280,11 @@ impl<P: Policy> Transport<P> {
                             length = MIN_REPLY_BYTES;
                         } else {
                             backend.arm(&extension(slot, sequence), EXTENSION_INTERVAL);
-                            let result = backend.exchange(input, &mut output[HEADER..]);
+                            let result = if backend.abort_pending() {
+                                Err(())
+                            } else {
+                                backend.exchange(input, &mut output[HEADER..])
+                            };
                             backend.disarm();
                             match result {
                                 Ok(reply_bytes)
@@ -300,6 +313,29 @@ impl<P: Policy> Transport<P> {
         self.last = backend.reply_time();
     }
 
+    /// The bulk half may be observed first. Bound the wait for EP0 so a
+    /// lone bulk command cannot block this slot indefinitely.
+    pub fn waiting_for_abort(&self, now: u32) -> bool {
+        self.queued()
+            && self.frame.header[0] == ABORT
+            && self.error == 0
+            && now.wrapping_sub(self.last) < RECEIVE_TIMEOUT_MS
+    }
+
+    /// CCID 1.1 §5.3.1. Apply the latest control request immediately before
+    /// posting the first IN packet. Already posted replies finish unchanged.
+    /// Only a successful matching SlotStatus submission consumes the request.
+    pub fn apply_abort(&mut self, sequence: u8, output: &mut [u8]) -> bool {
+        let header = &self.frame.header;
+        if self.phase != Phase::Reply || header[SLOT_OFFSET] != 0 {
+            return false;
+        }
+        let paired = header[0] == ABORT && self.error == 0 && header[SEQUENCE_OFFSET] == sequence;
+        let error = if paired { 0 } else { CMD_ABORTED };
+        self.write_header(output, 0, error, false);
+        paired
+    }
+
     /// HID progress may already hold the application. Accept only a complete
     /// slot poll and issue its control reply without any backend capability.
     pub fn queue_slot_status(
@@ -323,6 +359,10 @@ impl<P: Policy> Transport<P> {
 
     fn finish_reply(&mut self, output: &mut [u8], length: usize, error: u8, unsupported: bool) {
         self.input.fill(0x00);
+        self.write_header(output, length, error, unsupported);
+    }
+
+    fn write_header(&mut self, output: &mut [u8], length: usize, error: u8, unsupported: bool) {
         let slot = self.frame.header[SLOT_OFFSET];
         let sequence = self.frame.header[SEQUENCE_OFFSET];
         let kind = response_type(self.frame.header[0]);
@@ -484,11 +524,12 @@ impl<P: Policy> Polling<P> {
         self.last = now;
         let prefix = &mut self.prefix;
         let trailing = self.frame.feed(bytes, |fragment| {
-            if let Fragment::Body { offset, bytes } = fragment {
-                if !self.draining && offset < prefix.len() {
-                    let length = bytes.len().min(prefix.len() - offset);
-                    prefix[offset..offset + length].copy_from_slice(&bytes[..length]);
-                }
+            if let Fragment::Body { offset, bytes } = fragment
+                && !self.draining
+                && offset < prefix.len()
+            {
+                let length = bytes.len().min(prefix.len() - offset);
+                prefix[offset..offset + length].copy_from_slice(&bytes[..length]);
             }
         });
         if !self.frame.complete() {

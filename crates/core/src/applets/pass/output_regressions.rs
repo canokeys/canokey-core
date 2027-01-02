@@ -4,7 +4,7 @@ extern crate std;
 use crate::{
     applets::pass::output::Output,
     platform_api::Memory,
-    runtime::keyboard::{Keyboard, Report, ascii},
+    runtime::keyboard::{Report, ascii, press},
 };
 use std::vec::Vec;
 struct Erase;
@@ -15,7 +15,6 @@ impl Memory for Erase {
 }
 struct Harness {
     output: Output,
-    keyboard: Keyboard,
     slots: [Vec<u8>; 2],
     calls: Vec<u8>,
     reports: Vec<Report>,
@@ -24,7 +23,6 @@ impl Harness {
     fn new(short: &[u8], long: &[u8]) -> Self {
         let mut h = Self {
             output: Output::new(),
-            keyboard: Keyboard::new(),
             slots: [short.into(), long.into()],
             calls: Vec::new(),
             reports: Vec::new(),
@@ -35,26 +33,19 @@ impl Harness {
     fn poll(&mut self, pressed: bool, now: u32, idle: bool) {
         let slots = &self.slots;
         let calls = &mut self.calls;
-        let ch = self.output.sample(
-            pressed,
-            now,
-            self.keyboard.ready(idle),
-            &Erase,
-            |slot, out| {
-                calls.push(slot);
-                let bytes = &slots[usize::from(slot)];
-                out[..bytes.len()].copy_from_slice(bytes);
-                bytes.len()
-            },
-        );
+        let ch = self.output.sample(pressed, now, idle, &Erase, |slot, out| {
+            calls.push(slot);
+            let bytes = &slots[usize::from(slot)];
+            out[..bytes.len()].copy_from_slice(bytes);
+            bytes.len()
+        });
         if !idle {
             assert_eq!(ch, None);
             return;
         }
         let mut report = [0xff; 8];
-        if self.keyboard.prepare(ch, &mut report, ascii) {
+        if press(ch, &mut report, ascii) {
             self.reports.push(report);
-            self.keyboard.accepted();
         }
     }
     fn finish(&mut self, now: u32) {
@@ -62,7 +53,6 @@ impl Harness {
             self.poll(false, tick, true);
         }
         assert!(!self.output.busy());
-        assert!(self.keyboard.ready(true));
     }
     fn typed(&self) -> Vec<u8> {
         self.reports
@@ -116,21 +106,18 @@ fn full_charset_and_enter() {
         h.poll(false, 2100, true);
         h.finish(2200);
         assert_eq!(h.typed(), chunk);
-        assert_eq!(h.reports.len(), chunk.len() * 2);
-        for pair in h.reports.chunks_exact(2) {
-            assert_eq!(pair[1], [0; 8]);
-        }
+        assert_eq!(h.reports.len(), chunk.len());
     }
 }
 #[test]
-fn onscreen_toggle_replaces_text_after_releasing_the_held_key() {
+fn onscreen_toggle_replaces_remaining_text() {
     let mut h = Harness::new(b"xy", b"");
     h.poll(true, 2000, true);
     h.poll(false, 2100, true);
     h.output.eject(&Erase);
     h.finish(2101);
     assert_eq!(h.typed(), b"x");
-    assert_eq!(&h.reports[1..], &[[0; 8], [0, 0, 0, 0, 0, 0, 0, 1], [0; 8]]);
+    assert_eq!(&h.reports[1..], &[[0, 0, 0, 0, 0, 0, 0, 1]]);
 }
 #[test]
 fn touch_routing_empty_slot_and_no_touch() {
@@ -158,11 +145,8 @@ fn completed_touch_waits_for_text_and_final_key_release() {
     h.poll(false, 2300, false); // second gesture completes while first job runs
     assert_eq!(h.calls, [0]);
     assert_eq!(h.typed(), b"x");
-    h.poll(false, 2400, true); // release x
-    h.poll(false, 2401, true); // press y
-    h.poll(false, 2402, false); // delayed completion must not resolve next job
-    assert_eq!(h.calls, [0]);
-    h.poll(false, 2403, true); // release y
+    h.poll(false, 2400, true); // x released, queue y and its release together
+    h.poll(false, 2402, false); // y still owns the endpoint
     assert_eq!(h.calls, [0]);
     h.finish(2404);
     assert_eq!(h.calls, [0, 0]);
