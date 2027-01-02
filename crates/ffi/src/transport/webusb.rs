@@ -9,7 +9,7 @@
 use crate::entry::Provider;
 use crate::entry::engine::Foreground;
 #[cfg(not(test))]
-use crate::entry::engine::{can_preempt, reset as ck_core_reset};
+use crate::entry::engine::can_preempt;
 #[cfg(not(test))]
 use crate::transport::ccid::ck_ccid_idle;
 #[cfg(all(not(test), feature = "usb-hid"))]
@@ -108,16 +108,20 @@ impl WebUsbState {
     fn abort_control(&mut self) {
         use canokey_core::runtime::webusb::{STATUS_RECEIVING, STATUS_SENDING};
         if self.waiting || matches!(self.transport.status(), STATUS_SENDING | STATUS_RECEIVING) {
-            // A superseding SETUP cancels just the byte transfer. An earlier
-            // SELECT/PIN or retained command/response chain stays valid.
-            self.clear_input |= self.session != CardSession::Idle && !self.waiting;
-            if self.session == CardSession::Reserved {
-                self.session = CardSession::Idle;
-            }
-            self.waiting = false;
-            self.discard_packet();
-            self.transport.reset();
+            self.cancel_transfer();
         }
+    }
+
+    fn cancel_transfer(&mut self) {
+        // A superseding SETUP cancels just the byte transfer. An earlier
+        // SELECT/PIN or retained command/response chain stays valid.
+        self.clear_input |= self.session != CardSession::Idle && !self.waiting;
+        if self.session == CardSession::Reserved {
+            self.session = CardSession::Idle;
+        }
+        self.waiting = false;
+        self.discard_packet();
+        self.transport.reset();
     }
 
     fn setup(&mut self, setup: Setup, interface: u8, usb_ready: bool, now: u32) -> Option<Action> {
@@ -246,6 +250,10 @@ impl Bus {
         self.web().abort_control();
     }
 
+    pub(super) fn web_cancel_command(&mut self) {
+        self.web().cancel_transfer();
+    }
+
     pub(super) fn web_request(
         &mut self,
         s: Setup,
@@ -344,11 +352,12 @@ pub(super) fn allows_hid() -> bool {
     snapshot(|s| !s.reserved || s.can_yield)
 }
 
-fn ccid_claimable(bus: &mut Bus) -> Option<bool> {
+fn ccid_claimable<P: Provider>(bus: &mut Bus, _turn: &mut Foreground<'_, P>) -> Option<bool> {
     if !bus.web().apdu_reserved() {
         return Some(false);
     }
-    // SAFETY: The masked caller holds no Core or WebUSB borrow.
+    // SAFETY: The exclusive foreground turn excludes Core access and the
+    // WebUSB borrow ends before querying retained Core state.
     if !bus.web().can_yield() || !unsafe { can_preempt() } {
         return None;
     }
@@ -356,11 +365,11 @@ fn ccid_claimable(bus: &mut Bus) -> Option<bool> {
 }
 
 /// Reserve CCID reception without releasing a completed WebUSB session.
-pub(super) fn reserve_ccid() -> bool {
+pub(super) fn reserve_ccid<P: Provider>(turn: &mut Foreground<'_, P>) -> bool {
     // SAFETY: The mask keeps the reservation and Core ownership snapshots consistent.
     usb_locked(|| unsafe {
         enter(|bus| {
-            let admitted = ccid_claimable(bus).is_some();
+            let admitted = ccid_claimable(bus, turn).is_some();
             bus.web().ccid_waiting |= admitted;
             admitted
         })
@@ -377,9 +386,11 @@ pub(super) fn release_ccid() {
 /// with no retained Core workspace can be released. A free bus needs no reset.
 pub(super) fn commit_ccid<P: Provider>(turn: &mut Foreground<'_, P>) -> bool {
     let claim = |bus: &mut Bus| {
-        let release = ccid_claimable(bus)?;
+        let release = ccid_claimable(bus, turn)?;
         let reset = release && bus.web().session == CardSession::Committed;
-        let clear = release && core::mem::take(&mut bus.web().clear_reply);
+        // Superseding an uncommitted OUT can drop the reservation while a
+        // completed IN still needs erasure. Retire it before every takeover.
+        let clear = core::mem::take(&mut bus.web().clear_reply);
         if release {
             bus.web().release();
         }
@@ -396,14 +407,7 @@ pub(super) fn commit_ccid<P: Provider>(turn: &mut Foreground<'_, P>) -> bool {
     }
     if reset {
         // Both the mailbox borrow and the mask ended before reset.
-        #[cfg(not(test))]
-        turn.with_core(|core, p| core.reset(p));
-        #[cfg(test)]
-        {
-            let _ = turn;
-            // SAFETY: The fixture supplies the serialized foreground turn.
-            unsafe { ck_core_reset::<P>() };
-        }
+        reset_card(turn);
     }
     true
 }
@@ -424,14 +428,14 @@ pub(crate) unsafe fn service_reset<P: Provider>() {
     let (cleanup, clear) = usb_locked(|| unsafe { enter(Bus::service_web_reset) });
     if cleanup {
         // SAFETY: The serialized foreground holds neither Core nor the mailbox.
+        #[cfg(not(test))]
         unsafe {
-            #[cfg(not(test))]
             crate::entry::engine::with_core::<P, _>(|core, p| {
                 core.reset_apdu_interface(OWNER_WEBUSB, p)
             });
-            #[cfg(test)]
-            ck_core_reset::<P>();
         }
+        #[cfg(test)]
+        crate::transport::usb::tests::ck_core_reset();
     }
     if clear {
         // SAFETY: EP0 has stopped and only foreground admission can reuse the bytes.
@@ -506,11 +510,10 @@ pub unsafe fn poll<P: Provider>() {
         buffer[..2].copy_from_slice(&canokey_protocol::response::StatusWord::WRONG_LENGTH.bytes());
         2
     } else {
-        if prepare {
-            // SAFETY: Only a complete valid envelope commits the handoff.
-            unsafe { ck_core_reset::<P>() };
-        }
         let run = |mut turn: Foreground<'_, P>| {
+            if prepare {
+                reset_card(&mut turn);
+            }
             P::with_usb_activity(|| exchange(&mut turn, buffer, length))
         };
         // SAFETY: The installed foreground owns this command. IRQ and progress
@@ -538,10 +541,14 @@ pub(super) fn progress() -> Option<bool> {
     snapshot(|s| s.execution)
 }
 
-#[cfg(test)]
-unsafe fn ck_core_reset<P: Provider>() {
-    // SAFETY: The fixture owns the serialized foreground.
-    unsafe { crate::transport::usb::tests::ck_core_reset() }
+fn reset_card<P: Provider>(turn: &mut Foreground<'_, P>) {
+    #[cfg(not(test))]
+    turn.with_core(|core, p| core.reset(p));
+    #[cfg(test)]
+    {
+        let _ = turn;
+        crate::transport::usb::tests::ck_core_reset();
+    }
 }
 
 // Keep each platform loan local to its stage, including the abort path.

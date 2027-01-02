@@ -22,6 +22,8 @@ struct Controller {
     now: u32,
     masked: u32,
     reset_on_lock: bool,
+    reset_after_idle: bool,
+    deliver_after_unlock: bool,
     received: usize,
     resets: usize,
     sent: usize,
@@ -128,13 +130,22 @@ pub(crate) unsafe fn ck_usb_dcd_lock() -> u32 {
 }
 pub(crate) unsafe fn ck_usb_dcd_unlock(prior: u32) {
     controller(|c| c.masked = prior);
+    if prior == 0 && controller(|c| core::mem::take(&mut c.deliver_after_unlock)) {
+        // SAFETY: Simulate a local interface reset followed by a fresh OUT
+        // immediately after the foreground restores the interrupt mask.
+        unsafe { ck_hid_packet_reset() };
+        packet(&PACKET);
+    }
 }
 pub(crate) unsafe fn ck_usb_configured() -> u8 {
     1
 }
 pub(crate) unsafe fn ck_usb_tx_idle(ep: u8) -> u8 {
     assert_eq!(ep, EP_HID_IN);
-    u8::from(controller(|c| c.idle))
+    u8::from(controller(|c| {
+        c.deliver_after_unlock = core::mem::take(&mut c.reset_after_idle);
+        c.idle
+    }))
 }
 pub(crate) unsafe fn ck_usb_submit(ep: u8, out: *const u8, length: u16, zlp: u8) -> i32 {
     assert_eq!(ep, EP_HID_IN);
@@ -289,6 +300,15 @@ fn hid_link_interrupt_leases_progress_and_cancellation() {
         controller(|c| c.idle = true);
         ck_hid_packet_reset();
         poll();
+        let received = controller(|c| c.received);
+        // A reset between the idle query and header inspection must leave
+        // the first report of the new epoch for normal polling.
+        controller(|c| c.reset_after_idle = true);
+        assert_eq!(service_progress(|| unreachable!()), None);
+        assert!(!empty_mailbox());
+        poll();
+        assert!(empty_mailbox());
+        controller(|c| assert_eq!(c.received, received + 1));
         let received = controller(|c| c.received);
         let resets = controller(|c| c.resets);
         let mut competing = [0; DATA_PACKET_BYTES];

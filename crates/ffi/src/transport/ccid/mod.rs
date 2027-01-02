@@ -112,7 +112,7 @@ impl<P: Provider> Backend for Platform<'_, P> {
         }
         #[cfg(feature = "usb-webusb")]
         {
-            crate::transport::webusb::reserve_ccid()
+            crate::transport::webusb::reserve_ccid(&mut self.turn)
         }
         #[cfg(not(feature = "usb-webusb"))]
         {

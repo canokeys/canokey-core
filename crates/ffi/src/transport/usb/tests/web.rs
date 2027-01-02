@@ -41,7 +41,7 @@ pub(crate) unsafe fn ck_hid_busy() -> u8 {
 pub(crate) unsafe fn can_preempt() -> bool {
     policy(|p| p.preemptable)
 }
-pub(crate) unsafe fn ck_core_reset() {
+pub(crate) fn ck_core_reset() {
     policy(|p| p.resets += 1);
 }
 pub(crate) fn web_begin(_length: usize) {
@@ -253,6 +253,49 @@ pub(super) fn scenario() {
         policy(|p| assert_eq!(p.resets, resets));
         assert!(!block_competitor());
     }
+    // A malformed first command reserves bytes but never selects a card.
+    // Supersede the next OUT setup before the foreground services its FIFO.
+    let resets = policy(|p| p.resets);
+    send_command(interface, &[0x00]);
+    setup(VENDOR_INTERFACE_IN, 1, 0, interface, 2);
+    assert_eq!(read_control(&mut bytes), 2);
+    assert_eq!(&bytes[..2], &[0x67, 0]);
+    begin_command(interface, &SELECT);
+    setup(VENDOR_INTERFACE_IN, 2, 0, interface, 1);
+    assert_eq!(read_control(&mut bytes), 1);
+    // SAFETY: The serialized fixture hands the shared reply to CCID. Only
+    // the controller reads it from submission through the final completion.
+    unsafe {
+        Foreground::<CallbackProvider>::enter(|mut turn| {
+            assert!(commit_ccid(&mut turn));
+        });
+        assert_eq!(shared.read(), 0);
+        shared.write_bytes(0x5a, DATA_PACKET_BYTES + 1);
+        assert_eq!(
+            ck_usb_submit(
+                EP_CCID_IN,
+                shared,
+                u16::try_from(DATA_PACKET_BYTES + 1).unwrap(),
+                0
+            ),
+            1
+        );
+        crate::transport::webusb::service_reset::<CallbackProvider>();
+        complete(EP_CCID_IN);
+        controller(|c| assert_eq!(c.packets[3][0], 0x5a));
+        complete(EP_CCID_IN);
+        crate::transport::ccid::wipe_shared();
+    }
+    policy(|p| assert_eq!(p.resets, resets));
+
+    // A rejected OUT status packet must not dispatch the queued APDU.
+    controller(|c| c.fail = true);
+    send_command(interface, &SELECT);
+    policy(|p| {
+        assert_eq!(p.exchanges, 0);
+        assert_eq!(p.resets, resets);
+    });
+    controller(|c| assert!(c.halted[0] && c.halted[1]));
     send_command(interface, &SELECT);
     policy(|p| assert_eq!(p.exchanges, 1));
     setup(VENDOR_INTERFACE_IN, 2, 0, interface, 1);

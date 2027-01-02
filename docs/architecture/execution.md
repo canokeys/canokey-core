@@ -176,6 +176,12 @@ reservation under the mask. Outside the mask, reset Core only for a
 committed WebUSB session. Refused CCID replies use the independent control
 buffer. Execution, timeout and reset release CCID RX.
 
+A completed WebUSB IN leaves a pending wipe, even if a superseding SETUP
+drops an uncommitted reservation. Every successful CCID takeover consumes
+that wipe before writing the reply. Later WebUSB service must leave all
+CCID IN packets intact. If the driver refuses the OUT status packet, cancel
+the queued transfer before dispatch and keep any previous card selection.
+
 A **mailbox epoch** advances when a class resets. It identifies the
 controller state that admitted a command. The CCID poll keeps the epoch it
 validated in `synchronize`. Substituting a newer one after a reset could make

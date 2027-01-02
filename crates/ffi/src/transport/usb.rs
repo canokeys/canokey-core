@@ -844,6 +844,11 @@ impl Bus {
         }
         if complete {
             self.status(Phase::StatusIn);
+            if self.state().phase == Phase::Idle {
+                // The driver refused the status ZLP. Cancel the queued OUT
+                // before the foreground can execute an unacknowledged APDU.
+                self.web_cancel_command();
+            }
         }
         self.rearm(Pipe::Control);
     }

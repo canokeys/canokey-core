@@ -133,8 +133,9 @@ pub unsafe fn keepalive(waiting: bool) {
 /// Service exactly one owner, without entering command processing.
 ///
 /// # Safety
-/// The serialized owner has no outstanding link or CCID borrow. The slot
-/// callback can answer status only and must leave the HID command untouched.
+/// The serialized owner holds no link borrow. Only HID execution can invoke
+/// the slot callback, with no outstanding CCID borrow. It may answer slot
+/// status only and must leave the HID command untouched.
 #[cfg(any(feature = "usb-device", test))]
 #[cfg_attr(all(test, feature = "usb-device"), allow(dead_code))]
 pub(crate) unsafe fn service_progress(slot_status: impl FnOnce()) -> Option<u8> {
@@ -154,10 +155,11 @@ pub(crate) unsafe fn service_progress(slot_status: impl FnOnce()) -> Option<u8> 
 
 #[cfg(any(feature = "usb-device", test))]
 fn foreign_progress(turn: &mut Turn) {
+    // A reset during either query can replace the mailbox before inspection.
+    let epoch = turn.epoch();
     if !turn.ready() || !turn.idle() {
         return;
     }
-    let epoch = turn.epoch();
     let Some((cid, command, _)) = super::io::peek_header(epoch) else {
         return;
     };
