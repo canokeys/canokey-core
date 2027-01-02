@@ -16,7 +16,7 @@ use crate::sys::ck_nfc_io_select;
 use crate::sys::ck_nfc_io_unlock;
 use crate::sys::ck_nfc_io_write;
 #[cfg(feature = "usb-ccid")]
-use crate::transport::ccid::ck_ccid_response_buffer as response_buffer;
+use crate::transport::ccid::{Shared as ApduStorage, response_buffer};
 #[cfg(all(not(test), feature = "usb-device"))]
 use crate::transport::usb::deinit;
 use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -24,14 +24,15 @@ use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 // NFC-only devices have no CCID allocation to borrow. Requests and replies
 // use the same short APDU storage, owned solely by the foreground poller.
 #[cfg(not(feature = "usb-ccid"))]
-fn response_buffer() -> *mut u8 {
+fn response_buffer() -> *mut ApduStorage {
     static mut FRAME: Apdu = [0; apdu::SHORT_FRAME_BYTES];
-    core::ptr::addr_of_mut!(FRAME).cast()
+    core::ptr::addr_of_mut!(FRAME)
 }
 type Apdu = [u8; apdu::SHORT_FRAME_BYTES];
 const _: () = assert!(apdu::SHORT_FRAME_BYTES >= apdu::SHORT_REPLY_BYTES);
-#[cfg(feature = "usb-ccid")]
-const _: () = assert!(crate::transport::ccid::SHARED_IO_BYTES >= apdu::SHORT_FRAME_BYTES);
+#[cfg(not(feature = "usb-ccid"))]
+type ApduStorage = Apdu;
+const _: () = assert!(size_of::<ApduStorage>() >= apdu::SHORT_FRAME_BYTES);
 const _: () = assert!(apdu::SHORT_REPLY_BYTES <= u16::MAX as usize);
 use canokey_core::runtime::nfc::request::{Backend as ReceiveBackend, Rejection, Request};
 use canokey_core::runtime::{
@@ -365,23 +366,16 @@ mod state {
         result
     }
 
-    pub(super) struct ApduAccess(PhantomData<*mut ()>);
+    pub(super) struct ApduAccess<'a>(&'a mut ApduStorage);
 
-    impl ApduAccess {
+    impl ApduAccess<'_> {
         pub(super) fn frame(&mut self) -> &mut Apdu {
-            // SAFETY: NFC owns the complete allocation while this token is
-            // live. The exclusive reborrow prevents a concurrent wipe or loan.
-            unsafe { &mut *response_buffer().cast::<Apdu>() }
+            self.0.first_chunk_mut().unwrap()
         }
 
         pub(super) fn clear(&mut self) {
-            #[cfg(feature = "usb-ccid")]
-            // SAFETY: No loan through this token is live. Also wipe the USB tail.
-            unsafe {
-                crate::transport::ccid::wipe_shared()
-            }
-            #[cfg(not(feature = "usb-ccid"))]
-            canokey_platform_api::MemoryBackend.wipe(self.frame());
+            // Reset also clears the tail used only by the USB transports.
+            canokey_platform_api::MemoryBackend.wipe(self.0);
         }
     }
 
@@ -390,12 +384,15 @@ mod state {
     /// after USB and its endpoint loans have stopped. No nested session entry.
     #[inline]
     pub(super) unsafe fn with_session<R>(
-        run: impl FnOnce(&mut Session, &mut ApduAccess) -> R,
+        run: impl FnOnce(&mut Session, &mut ApduAccess<'_>) -> R,
     ) -> R {
         // SAFETY: No IRQ, WTX timer or Core callback accesses SESSION or the
         // shared APDU. Neither reborrow can escape the callback.
         let session = unsafe { &mut *core::ptr::addr_of_mut!(SESSION) };
-        run(session, &mut ApduAccess(PhantomData))
+        // SAFETY: USB has relinquished the entire allocation. The RF frame
+        // belongs to a distinct receiver and no IRQ can borrow these bytes.
+        let bytes = unsafe { &mut *response_buffer() };
+        run(session, &mut ApduAccess(bytes))
     }
 
     /// # Safety
@@ -491,7 +488,7 @@ pub unsafe fn init<P: Provider>() {
     unsafe {
         deinit()
     };
-    let start = |session: &mut Session, apdu: &mut ApduAccess| {
+    let start = |session: &mut Session, apdu: &mut ApduAccess<'_>| {
         session.access.with(|io, chip| {
             chip.schedule_wtx(false);
             ACTIVE.store(true, Relaxed);
@@ -523,7 +520,7 @@ pub unsafe fn init<P: Provider>() {
 // foreground with the installed Provider, while USB and its endpoint loans
 // are inactive. No IRQ or Core callback can borrow this state or the APDU.
 impl Session {
-    fn reset_link<P: Provider>(&mut self, apdu: &mut ApduAccess) {
+    fn reset_link<P: Provider>(&mut self, apdu: &mut ApduAccess<'_>) {
         self.link.reset();
         apdu.clear();
         self.pending = false;
@@ -560,7 +557,7 @@ impl Session {
         });
     }
 
-    fn execute<P: Provider>(&mut self, apdu: &mut ApduAccess, continuation: Option<&[u8]>) {
+    fn execute<P: Provider>(&mut self, apdu: &mut ApduAccess<'_>, continuation: Option<&[u8]>) {
         let started = self.access.with(|io, chip| {
             if io.generation() != self.generation || !io.begin_execution() {
                 return false;
@@ -618,7 +615,7 @@ impl Session {
         self.pending = true;
     }
 
-    fn next_response<P: Provider>(&mut self, apdu: &mut ApduAccess) {
+    fn next_response<P: Provider>(&mut self, apdu: &mut ApduAccess<'_>) {
         if self.sent == usize::from(self.length) && self.more {
             // The existing engine owns response sources and offsets.
             let command = self.budget.continuation();
@@ -628,7 +625,7 @@ impl Session {
         self.send_response(apdu, None);
     }
 
-    fn send_response(&mut self, apdu: &mut ApduAccess, retry: Option<Response>) {
+    fn send_response(&mut self, apdu: &mut ApduAccess<'_>, retry: Option<Response>) {
         let send = |io: &mut Io, chip: &mut Hardware| {
             if io.generation() != self.generation {
                 return;
@@ -659,7 +656,7 @@ impl Session {
     #[inline(never)]
     fn receive<P: Provider>(
         &mut self,
-        apdu: &mut ApduAccess,
+        apdu: &mut ApduAccess<'_>,
     ) -> Option<Result<Event, canokey_core::runtime::nfc::Error>> {
         // Taking the frame removes the only backing reference from
         // Io before the IRQ mask is lifted. No Io borrow spans staging.
@@ -687,7 +684,7 @@ impl Session {
             .then_some(event)
     }
 
-    fn poll<P: Provider>(&mut self, apdu: &mut ApduAccess) {
+    fn poll<P: Provider>(&mut self, apdu: &mut ApduAccess<'_>) {
         let dirty = self.link.dirty() || self.pending;
         let step = |io: &mut Io, chip: &mut Hardware| {
             let now = chip.now();

@@ -293,7 +293,7 @@ pub(super) unsafe fn exchange(
 ) -> i32 {
     controller(|c| assert_eq!(c.masked, 0));
     assert_eq!(owner, canokey_core::runtime::owners::OWNER_NFC);
-    assert_eq!(buffer.as_mut_ptr(), response_buffer());
+    assert_eq!(buffer.as_mut_ptr(), response_buffer().cast());
     assert_eq!(
         buffer.len(),
         if separate.is_some() && length <= apdu::SHORT_FRAME_BYTES {
@@ -568,20 +568,15 @@ fn nfc_link_chaining_wtx_reset_and_fido_aggregation() {
     });
     poll();
     controller(|c| assert_eq!(c.resets, 1));
-    #[cfg(feature = "usb-ccid")]
-    const ALLOCATION: usize = crate::transport::ccid::SHARED_IO_BYTES;
-    #[cfg(not(feature = "usb-ccid"))]
-    const ALLOCATION: usize = apdu::SHORT_FRAME_BYTES;
     // SAFETY: The serialized NFC fixture exclusively owns the shared allocation.
     unsafe {
-        core::slice::from_raw_parts_mut(response_buffer(), ALLOCATION)[apdu::SHORT_FRAME_BYTES..]
-            .fill(0xa5);
+        (&mut *response_buffer())[apdu::SHORT_FRAME_BYTES..].fill(0xa5);
     }
     activate();
     poll();
     controller(|c| assert_eq!(c.resets, 2));
     // SAFETY: The serialized fixture still owns the allocation after reset.
-    let released = unsafe { core::slice::from_raw_parts(response_buffer(), ALLOCATION) };
+    let released = unsafe { &*response_buffer() };
     assert!(released.iter().all(|&byte| byte == 0));
     controller(|c| c.waiting_in_core = true);
     frame(&COMMAND);

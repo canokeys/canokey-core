@@ -223,7 +223,7 @@ pub(super) fn scenario() {
     });
     // A superseding SETUP cancels an admitted, partially copied command.
     let fragment = [0xA5; EP0_PACKET_BYTES];
-    let shared = crate::transport::ccid::ck_ccid_response_buffer();
+    let shared = crate::transport::ccid::response_buffer().cast::<u8>();
     setup(VENDOR_INTERFACE_OUT, 0, 0, interface, 32);
     queue_packet(&fragment);
     // SAFETY: The fixture owns the shared bytes between polls and holds no slice across a new SETUP.
@@ -514,7 +514,7 @@ fn timeout_during_in(interface: u16) {
     unsafe {
         poll::<CallbackProvider>();
         assert!(!block_competitor());
-        let shared = crate::transport::ccid::ck_ccid_response_buffer();
+        let shared = crate::transport::ccid::response_buffer().cast::<u8>();
         assert!(
             core::slice::from_raw_parts(shared, RESPONSE_LIMIT)
                 .iter()

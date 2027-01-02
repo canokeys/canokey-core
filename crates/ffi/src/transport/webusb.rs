@@ -12,6 +12,7 @@ use crate::entry::engine::Foreground;
 use crate::entry::engine::can_preempt;
 #[cfg(not(test))]
 use crate::transport::ccid::ck_ccid_idle;
+use crate::transport::ccid::{Shared, response_buffer};
 #[cfg(all(not(test), feature = "usb-hid"))]
 use crate::transport::hid::link::ck_hid_busy;
 #[cfg(all(test, feature = "usb-hid"))]
@@ -61,7 +62,6 @@ static mut WEBUSB: WebUsbState = WebUsbState {
     session: CardSession::Idle,
     ccid_waiting: false,
 };
-type Shared = [u8; crate::transport::ccid::SHARED_IO_BYTES];
 
 pub enum Action {
     Receive,
@@ -428,7 +428,7 @@ pub(crate) unsafe fn assert_packet_erased() {
     assert_eq!(packet, [0; EP0_PACKET_BYTES]);
 }
 pub fn pointer(offset: usize) -> *const u8 {
-    crate::transport::ccid::ck_ccid_response_buffer().wrapping_add(offset)
+    response_buffer().cast::<u8>().wrapping_add(offset)
 }
 
 /// Consume an IRQ-published lifecycle event without admitting another command.
@@ -485,8 +485,7 @@ unsafe fn take_command(bus: &mut Bus) -> Option<(usize, bool)> {
         Packet::Copy(offset) => {
             // SAFETY: Only an admitted RX packet reaches this point. No IN
             // lease or other class can own the shared bytes while receiving.
-            let buffer =
-                unsafe { &mut *crate::transport::ccid::ck_ccid_response_buffer().cast::<Shared>() };
+            let buffer = unsafe { &mut *response_buffer() };
             let complete = bus.web().copy_packet(buffer, offset);
             bus.web_admission(true, complete);
         }
@@ -511,8 +510,7 @@ pub unsafe fn poll<P: Provider>() {
     };
     // SAFETY: Execution leases the shared allocation until finish. An IRQ can
     // cancel the command but only the main loop may clear its input.
-    let buffer =
-        unsafe { &mut *crate::transport::ccid::ck_ccid_response_buffer().cast::<Shared>() };
+    let buffer = unsafe { &mut *response_buffer() };
     let malformed = canokey_protocol::apdu::parse(&buffer[..length]).is_err();
     let n = if malformed {
         // Malformed input must not cancel an earlier FIDO chain.

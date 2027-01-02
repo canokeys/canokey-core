@@ -73,11 +73,19 @@ const RESPONSE_BYTES: usize = HEADER + canokey_core::runtime::ccid::REPLY;
 // With WebUSB, its 288-byte command limit covers both its envelope and the
 // smaller CCID header plus short APDU reply. Otherwise only that reply fits.
 #[cfg(feature = "usb-webusb")]
-pub(crate) const SHARED_IO_BYTES: usize = canokey_core::runtime::webusb::COMMAND_LIMIT;
+const SHARED_IO_BYTES: usize = canokey_core::runtime::webusb::COMMAND_LIMIT;
 #[cfg(not(feature = "usb-webusb"))]
-pub(crate) const SHARED_IO_BYTES: usize = RESPONSE_BYTES;
+const SHARED_IO_BYTES: usize = RESPONSE_BYTES;
 const _: () = assert!(SHARED_IO_BYTES >= RESPONSE_BYTES);
-static mut RESPONSE: [u8; SHARED_IO_BYTES] = [0; SHARED_IO_BYTES];
+pub(super) type Shared = [u8; SHARED_IO_BYTES];
+
+/// Preserve the allocation size across transports. Only the admitted owner
+/// may dereference this pointer. NFC takes over after USB stops.
+pub(super) fn response_buffer() -> *mut Shared {
+    static mut RESPONSE: Shared = [0; SHARED_IO_BYTES];
+    core::ptr::addr_of_mut!(RESPONSE)
+}
+
 // Passive status/parameter replies and refused commands remain live while
 // WebUSB owns RESPONSE. Endpoint completion protects this small TX lease too.
 static mut CONTROL_RESPONSE: [u8; canokey_core::runtime::ccid::CONTROL_REPLY] =
@@ -224,7 +232,7 @@ fn receive_packet<P: Provider>(
 /// Only the serialized owner can release this buffer, after hardware TX ends.
 pub(super) unsafe fn wipe_shared() {
     // SAFETY: The owner has released the entire initialized allocation.
-    let bytes = unsafe { &mut *core::ptr::addr_of_mut!(RESPONSE) };
+    let bytes = unsafe { &mut *response_buffer() };
     canokey_platform_api::MemoryBackend.wipe(bytes);
 }
 
@@ -303,7 +311,7 @@ impl<P: Provider> Platform<'_, P> {
         // XfrBlock owns the short APDU window until IN completion or reset.
         let output: &mut [u8] = if transport.needs_apdu_buffer() {
             // SAFETY: No endpoint or foreign transport holds this APDU lease.
-            let shared = unsafe { &mut *core::ptr::addr_of_mut!(RESPONSE) };
+            let shared = unsafe { &mut *response_buffer() };
             &mut shared[..RESPONSE_BYTES]
         } else {
             // SAFETY: No endpoint owns this receiver's control buffer.
@@ -343,13 +351,6 @@ pub unsafe fn poll<P: Provider>() {
         // SAFETY: Both the receiver loan and foreground turn have ended.
         unsafe { service_reset::<P>() };
     }
-}
-
-#[cfg(any(feature = "usb-webusb", feature = "nfc"))]
-/// CCID and WebUSB share this buffer. WebUSB admits commands when CCID is
-/// idle, and a busy WebUSB session rejects CCID through `reserve_ccid`.
-pub fn ck_ccid_response_buffer() -> *mut u8 {
-    core::ptr::addr_of_mut!(RESPONSE).cast()
 }
 
 /// Called only from HID execution, when no CCID borrow is outstanding.

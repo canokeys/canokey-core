@@ -367,8 +367,15 @@ before invoking the command. The output buffer has an independent IN lease.
 
 On a dual-interface product, NFC startup stops USB before reusing the CCID
 receiver for the RF frame and the shared response allocation for the APDU.
-The two buffers have different lifetimes. A contactless-only build provides
-separate backing for each.
+The two buffers have different lifetimes. The chip may receive another
+frame while the previous APDU reply is still needed for retransmission.
+A contactless-only build provides separate backing for each.
+
+`with_session` borrows the entire APDU allocation once per foreground turn.
+The decoder can reborrow only its short frame. Reset wipes the full
+allocation, including any tail used by CCID or WebUSB. The borrow ends when
+the turn returns. The bytes remain reserved for NFC until the boot selector
+releases the RF binding with both controllers stopped.
 
 ```mermaid
 sequenceDiagram

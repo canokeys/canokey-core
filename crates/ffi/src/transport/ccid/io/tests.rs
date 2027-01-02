@@ -303,7 +303,7 @@ fn presence_only_services_status() {
     // A rejected IN must retry the same control reply. Keep the next power
     // command queued even after completion and leave foreign APDU bytes alone.
     // SAFETY: The previous reset released all endpoint loans.
-    unsafe { super::super::RESPONSE[0] = 0xa5 };
+    unsafe { (*super::super::response_buffer())[0] = 0xa5 };
     packet(&status);
     controller(|c| c.fail = true);
     progress();
@@ -322,7 +322,7 @@ fn presence_only_services_status() {
     progress();
     assert_eq!(ck_ccid_io_pending(), 1);
     // SAFETY: Progress used only the independent control buffer.
-    assert_eq!(unsafe { super::super::RESPONSE[0] }, 0xa5);
+    assert_eq!(unsafe { (*super::super::response_buffer())[0] }, 0xa5);
     configure();
 }
 
@@ -399,26 +399,26 @@ fn ccid_controller_leases_timer_reset_and_fragmentation() {
     complete();
     poll();
     // SAFETY: Hardware has completed IN and the foreground retired the lease.
-    let released = unsafe { core::ptr::addr_of!(super::super::RESPONSE).read() };
+    let released = unsafe { super::super::response_buffer().read() };
     assert!(released.iter().all(|&b| b == 0));
 
     // A queued OUT packet has no claim on a foreign shared response.
     // SAFETY: The simulated foreign owner has the idle allocation.
-    unsafe { super::super::RESPONSE[0] = 0xa5 };
+    unsafe { (*super::super::response_buffer())[0] = 0xa5 };
     packet(&verify);
     configure();
     // SAFETY: Reconfiguration stopped both endpoints before clearing RX.
     let cleared = unsafe { core::ptr::addr_of!(RX).read() };
     assert_eq!(cleared, [0; DATA_PACKET_BYTES]);
     // SAFETY: No CCID IN has started since reset.
-    assert_eq!(unsafe { super::super::RESPONSE[0] }, 0xa5);
+    assert_eq!(unsafe { (*super::super::response_buffer())[0] }, 0xa5);
     // In contrast, a reset must revoke CCID's own in-flight reply.
     packet(&verify);
     poll();
     controller(|c| assert!(c.busy));
     configure();
     // SAFETY: Reconfiguration released the old IN lease.
-    assert_eq!(unsafe { super::super::RESPONSE[0] }, 0);
+    assert_eq!(unsafe { (*super::super::response_buffer())[0] }, 0);
     packet(&[]);
     poll();
     extension_and_completion();
