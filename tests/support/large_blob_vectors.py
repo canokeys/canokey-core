@@ -24,8 +24,7 @@ def sw(remaining):
     return bytes([0x61, min(remaining, 255)]) if remaining else SUCCESS
 
 
-def hid_reports(command, body):
-    cid = bytes.fromhex("12345678")
+def hid_reports(command, body, cid=bytes.fromhex("12345678")):
     reports = [cid + bytes([command]) + len(body).to_bytes(2, "big") + body[:57].ljust(57, b"\0")]
     for sequence, offset in enumerate(range(57, len(body), 59)):
         reports.append(cid + bytes([sequence]) + body[offset:offset + 59].ljust(59, b"\0"))

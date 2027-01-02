@@ -1,14 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 #![cfg(feature = "ctap")]
-use canokey_core::{Core, applets::ctap::Request};
+use canokey_core::Core;
 mod support;
 
 fn reply(parts: &[&[u8]]) -> Vec<u8> {
-    let mut request = Request::new();
-    for bytes in parts {
-        request.consume(bytes);
-    }
-    support::execute(&mut Core::new(), request.finish())
+    support::with_platform(&mut support::Backend::default(), |p| {
+        support::execute(&mut Core::new(), parts, p)
+    })
 }
 
 #[test]
@@ -78,12 +76,14 @@ fn agreement_survives_response_cleanup_but_not_session_reset() {
     let mut core = Core::new();
     let mut crypto = support::Backend::default();
     support::with_platform(&mut crypto, |p| {
+        let agreement = [0x06, 0xa2, 0x01, 0x01, 0x02, 0x02];
         for _ in 0..2 {
-            core.begin_ctap(p);
-            let n = core.execute_ctap(Ok(canokey_core::applets::ctap::Command::GetKeyAgreement), p);
+            let lease = core.begin_ctap(p).unwrap();
+            core.consume_hid_request(&lease, &agreement).unwrap();
+            let n = core.finish_hid_request(&lease, p).unwrap();
             let mut bytes = vec![0; n];
             for (index, chunk) in bytes.chunks_mut(13).enumerate() {
-                core.read_ctap(index * 13, chunk, p).unwrap();
+                core.read_ctap(&lease, index * 13, chunk, p).unwrap();
             }
             assert_eq!(
                 &bytes[..16],
@@ -92,11 +92,10 @@ fn agreement_survives_response_cleanup_but_not_session_reset() {
                 ]
             );
             assert_eq!(n, 81);
-            core.close_ctap(p);
+            core.close_ctap(lease, p);
         }
         core.reset(p);
-        core.begin_ctap(p);
-        core.execute_ctap(Ok(canokey_core::applets::ctap::Command::GetKeyAgreement), p);
+        assert_eq!(support::execute(&mut core, &[&agreement], p)[0], 0);
     });
     assert_eq!(crypto.generated, 2);
 }
@@ -140,7 +139,7 @@ fn unknown_integer_keys_keep_full_width_order_across_fragments() {
 
 #[test]
 fn pin_read_failures_never_advertise_unconfigured_state_or_reset_retries() {
-    use canokey_core::{applets::ctap::Command, platform_api::*};
+    use canokey_core::platform_api::*;
     struct PinStore {
         result: Result<usize, StorageError>,
         retries: u8,
@@ -178,20 +177,17 @@ fn pin_read_failures_never_advertise_unconfigured_state_or_reset_retries() {
             device: &mut support::Backend::default(),
             memory: &support::Backend::default(),
         };
-        for command in [Command::GetInfo, Command::GetPinRetries] {
-            core.begin_ctap(&mut p);
-            let is_info = matches!(command, Command::GetInfo);
-            let n = core.execute_ctap(Ok(command), &mut p);
-            let mut response = vec![0; n];
-            core.read_ctap(0, &mut response, &mut p).unwrap();
+        let info = &[0x04][..];
+        let retries = &[0x06, 0xa1, 0x02, 0x01][..];
+        for request in [info, retries] {
+            let response = support::execute(&mut core, &[request], &mut p);
             if failed {
                 assert_eq!(response, [0x7f]);
-            } else if is_info {
-                assert!(n > 256 && response[0] == 0);
+            } else if request == info {
+                assert!(response.len() > 256 && response[0] == 0);
             } else {
                 assert_eq!(response, [0, 0xa1, 3, 6]);
             }
-            core.close_ctap(&mut p);
         }
     }
 }

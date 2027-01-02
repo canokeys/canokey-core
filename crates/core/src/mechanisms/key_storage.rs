@@ -47,8 +47,8 @@ pub fn commit(
     key: &[u8; layout::SIZE],
     metadata: &[u8],
 ) -> Result<(), StorageError> {
-    let result = stage(storage, record, rsa, width, key, metadata)
-        .and_then(|()| storage.stage_commit(record));
+    stage(storage, record, rsa, width, key, metadata)?;
+    let result = storage.stage_commit(record);
     if result.is_err() {
         storage.stage_abort();
     }

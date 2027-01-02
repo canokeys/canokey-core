@@ -93,7 +93,7 @@ pub struct Scratch {
     // Zero input still requires an explicit clear after the last write.
     cleared: bool,
     pub owner: u8,
-    // A second transport can request the same owner without opening a new lease.
+    // Every successful request owns exactly one clear/release pair.
     pub attempts: usize,
     pub leases: usize,
     pub clears: usize,
@@ -120,12 +120,8 @@ impl Staging for Scratch {
         SCRATCH.with(|scratch| {
             let mut scratch = scratch.borrow_mut();
             scratch.attempts += 1;
-            if owner == 0 {
+            if owner == 0 || scratch.owner != 0 {
                 return false;
-            }
-            // CIU has one owner and no reference count.
-            if scratch.owner != 0 {
-                return scratch.owner == owner;
             }
             scratch.owner = owner;
             scratch.cleared = false;
@@ -136,7 +132,7 @@ impl Staging for Scratch {
     fn clear() -> bool {
         SCRATCH.with(|scratch| {
             let mut scratch = scratch.borrow_mut();
-            if scratch.owner == 0 {
+            if scratch.owner == 0 || scratch.cleared {
                 return false;
             }
             scratch.bytes.fill(0);
@@ -159,7 +155,7 @@ impl Staging for Scratch {
     fn read(offset: usize, out: &mut [u8]) -> bool {
         SCRATCH.with(|scratch| {
             let scratch = scratch.borrow();
-            if scratch.owner == 0 {
+            if scratch.owner == 0 || scratch.cleared {
                 return false;
             }
             let Some(bytes) = offset
@@ -175,7 +171,7 @@ impl Staging for Scratch {
     fn write(offset: usize, input: &[u8]) -> bool {
         SCRATCH.with(|scratch| {
             let mut scratch = scratch.borrow_mut();
-            if scratch.owner == 0 {
+            if scratch.owner == 0 || scratch.cleared {
                 return false;
             }
             let Some(bytes) = offset

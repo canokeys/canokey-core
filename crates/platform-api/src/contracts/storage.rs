@@ -25,18 +25,19 @@ pub const RECORD_ABSENT: u32 = u32::MAX;
 /// CanoKey record service. Path-based engines and other products need not use
 /// this record namespace or its resident-credential capacity.
 pub trait Storage {
-    /// Replace the unpublished staged object with borrowed pieces in one call.
+    /// Reserve a new stage and copy borrowed pieces in one call. On failure
+    /// retire only a stage acquired here. The caller owns nothing on error.
     /// The input borrows end on return. The stage still needs publication.
     #[cfg(any(feature = "openpgp", feature = "piv", feature = "ctap"))]
     fn stage_parts(&mut self, record: Record, parts: &[&[u8]]) -> Result<(), StorageError> {
+        let total = parts
+            .iter()
+            .try_fold(0u32, |total, part| {
+                total.checked_add(u32::try_from(part.len()).ok()?)
+            })
+            .ok_or(StorageError::Unavailable)?;
+        self.stage_begin()?;
         let result = (|| {
-            let total = parts
-                .iter()
-                .try_fold(0u32, |total, part| {
-                    total.checked_add(u32::try_from(part.len()).ok()?)
-                })
-                .ok_or(StorageError::Unavailable)?;
-            self.stage_begin()?;
             self.stage_target(record, Some(total))?;
             for part in parts {
                 self.stage_append(part)?;
@@ -63,6 +64,7 @@ pub trait Storage {
         Err(StorageError::Unavailable)
     }
     /// A single session-scoped staged object, separate from record replacements.
+    /// A rejected reservation confers no right to abort an existing stage.
     /// Publication is atomic; abort/disconnect must discard unpublished bytes.
     /// Appends need not be durable before publication. A backend may lease its
     /// shared file cache until commit/abort or another storage operation needs it.

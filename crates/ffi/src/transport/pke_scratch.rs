@@ -20,7 +20,7 @@ impl PkeLease {
     }
     #[inline(always)]
     pub fn acquire<P: Provider>(&mut self) -> bool {
-        if !P::Staging::acquire(PKE_LEASE_CTAP) {
+        if self.active || !P::Staging::acquire(PKE_LEASE_CTAP) {
             return false;
         }
         self.active = true;

@@ -2,52 +2,86 @@
 # SPDX-License-Identifier: Apache-2.0
 """Verify retained applet state across USB session yields."""
 import argparse
+import hashlib
 import json
 from pathlib import Path
 
 from fido2 import cbor
+from fido2.ctap2.pin import PinProtocolV2
 
 from auth_response import ROOT, Usb
 from wire_replay import digest
-from large_blob_vectors import hid_reports
 from card_test import fields, tlv
 from piv_normal import Piv, KEY, aes
 import piv_sm2 as sm2
 
 
-class Session(Usb):
-    def hid(self, command, body, staged_refusal=False):
-        frames = hid_reports(command, body)
-        reports = bytearray()
-        # A rejected initial staged header must not be followed by its payload.
-        for frame in frames[:1] if staged_refusal else frames:
-            event = self.event('HID', frame)
-            assert not event['WIRE'] and not event['BULK'], event
-            reports.extend(event['HID'])
-        payload, tag, total, sequence = bytearray(), None, None, 0
-        offset = 0
-        while offset < len(reports) or (total is not None and len(payload) < total):
-            if offset == len(reports):
-                event = self.event("POLL")
-                assert event["HID"] and not event["WIRE"] and not event["BULK"], event
-                reports.extend(event["HID"])
-            packet = reports[offset:offset + 64]
-            offset += 64
-            assert len(packet) == 64 and packet[:4] == bytes.fromhex('12345678')
-            if packet[4] == 0xbb:
-                assert packet[5:8] in (b'\0\x01\x01', b'\0\x01\x02')
-                continue
-            if tag is None:
-                tag = packet[4]
-                total = int.from_bytes(packet[5:7], 'big')
-                start = 7
-            else:
-                assert packet[4] == sequence
-                sequence += 1
-                start = 5
-            payload.extend(packet[start:start + min(64 - start, total - len(payload))])
-        assert tag is not None and len(payload) == total, reports.hex()
-        return tag, bytes(payload)
+def authorization(wire, check):
+    """Card commands keep HID authorization. FIDO use over APDU replaces it."""
+    protocol, pin = PinProtocolV2(), b'12345678'
+    chuid = bytes.fromhex('00cb3fff055c035fc10200')
+    select_piv = bytes.fromhex('00a4040005a000000308')
+    select_oath = bytes.fromhex('00a4040007a0000005272101')
+    select_fido = bytes.fromhex('00a4040008f043414e4f464944')
+    get_agreement = b'\x06' + cbor.encode({1: 2, 2: 2})
+    fido_agreement = bytes([0x80, 0x10, 0, 0, len(get_agreement)]) + get_agreement + b'\0'
+    unrelated = dict(read=[select_piv, chuid], switch=[select_oath], probe=[select_fido, select_piv])
+    foreign = dict(fido=[select_fido, fido_agreement])
+
+    def ctap(command, parameters):
+        tag, reply = wire.hid(0x90, bytes([command]) + cbor.encode(parameters))
+        assert tag == 0x90, (tag, reply)
+        return reply[0], cbor.decode(reply[1:]) if len(reply) > 1 else None
+
+    def agree():
+        status, reply = ctap(6, {1: 2, 2: 2})
+        assert status == 0, status
+        return protocol.encapsulate(reply[1])
+
+    def send(apdus):
+        for apdu in apdus:
+            wire.transmit(apdu)
+
+    def retries():
+        return ctap(6, {2: 1})[1][3]
+
+    def token(disturb=()):
+        public, shared = agree()
+        send(disturb)
+        proof = protocol.encrypt(shared, hashlib.sha256(pin).digest()[:16])
+        status, reply = ctap(6, {1: 2, 2: 9, 3: public, 6: proof, 9: 4})
+        return status, protocol.decrypt(shared, reply[2]) if status == 0 else None
+
+    def use(value):
+        return ctap(0x0a, {1: 1, 3: 2, 4: protocol.authenticate(value, b'\x01')})[0]
+
+    # An unfinished upload must not block card writes or resume after them.
+    fragment = bytes(20)
+    check('blob-start', ctap(0x0c, {2: fragment, 3: 0, 4: 40})[0], 0)
+    piv = Piv(wire)
+    piv.select()
+    piv.auth()
+    piv.cmd('blob-card-write', 0xdb, 0x3f, 0xff,
+            tlv(0x5c, bytes.fromhex('5fc105')) + tlv(0x53, b'after upload'), le=None)
+    check('blob-resume-rejected', ctap(0x0c, {2: fragment, 3: 20})[0], 0x04)
+
+    public, shared = agree()
+    encrypted = protocol.encrypt(shared, pin.ljust(64, b'\0'))
+    status, _ = ctap(6, {1: 2, 2: 3, 3: public,
+                         4: protocol.authenticate(shared, encrypted), 5: encrypted})
+    check('pin-set', status, 0)
+    for label, apdus in unrelated.items():
+        status, value = token(apdus)
+        check(label + '-before-token', (status, retries()), (0, 8))
+        send(apdus)
+        check(label + '-before-use', use(value), 0)
+    for label, apdus in foreign.items():
+        # The lost agreement is rejected without charging the correct PIN.
+        check(label + '-before-token', (token(apdus)[0], retries()), (0x33, 8))
+        status, value = token()
+        check(label + '-recovers', status, 0)
+        send(apdus)
+        check(label + '-before-use', use(value), 0x33)
 
 
 def suite(wire, entry):
@@ -176,6 +210,7 @@ def suite(wire, entry):
     check('openpgp-cert-bytes', first + rest, value)
     get_info('openpgp-cert-released')
     pgp.cmd('openpgp-admin-survives', 0x20, 0, 0x83, le=None)
+    authorization(wire, check)
     piv.report['passed'] = True
     pgp.report['passed'] = True
     entry['openpgp_checks'] = pgp.report
@@ -192,10 +227,11 @@ def main():
     report = dict(schema=1, scope='Retained applet scratch and USB borrowing; independent assertions, not byte equality',
                   fixtures=[dict(path=str(p.relative_to(ROOT)), sha256=digest(p)) for p in (
                       Path(__file__), ROOT / 'tests/support/auth_response.py',
+                      ROOT / 'tests/support/large_blob_vectors.py',
                       ROOT / 'tests/integration/piv_sm2.py')], results=[])
     try:
         for kind in ('ccid', 'webusb'):
-            wire = Session(runner, kind)
+            wire = Usb(runner, kind)
             entry = dict(transport=kind, runner=str(runner), runner_sha256=digest(runner), passed=False)
             report['results'].append(entry)
             try:

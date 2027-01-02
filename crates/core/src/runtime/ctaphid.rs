@@ -1,16 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 //! CanoKey input ownership and parsing over the shared CTAPHID session.
+use super::engine::HidLease;
 use canokey_platform_api::RequestLimits;
 use canokey_protocol::ctaphid::{self as wire, Error, REPORT_SIZE};
 use canokey_transport::ctaphid::{Backend, Completion, Profile, Response, Session};
 
 pub use canokey_transport::ctaphid::preserves_context;
-// Larger requests use PKE staging; context-preserving controls stay inline.
 const INLINE: usize = canokey_transport::ctaphid::INLINE_CONTROL_BYTES;
-/// One exclusive applet session, acquired before touching request scratch.
-/// begin must reject other active transports and retain yielded card context.
-/// close releases request storage, not the transport transaction. The caller
-/// must exclude all other core/crypto entrypoints while Transport::active().
+/// Staging lasts from begin to close. A complete CBOR frame also borrows
+/// Core from begin_request until response completion or abort. Control
+/// traffic such as a long PING uses only the staging loan.
 pub trait Scratch {
     type Limits: RequestLimits;
     fn webauthn_enabled(&mut self) -> bool {
@@ -24,14 +23,19 @@ pub trait Scratch {
     fn read(&mut self, offset: usize, bytes: &mut [u8]) -> Result<(), Error>;
     fn close(&mut self);
     /// Parser storage aliases the core's existing session workspace.
-    fn begin_request(&mut self);
-    fn consume_request(&mut self, bytes: &[u8]);
+    fn begin_request(&mut self) -> Result<HidLease, Error>;
+    fn consume_request(&mut self, lease: &HidLease, bytes: &[u8]) -> Result<(), Error>;
     /// Source is closed before execution; response reads never reexecute crypto.
-    fn finish_request(&mut self, cid: u32) -> usize;
+    fn finish_request(&mut self, lease: &HidLease, cid: u32) -> Result<usize, Error>;
     /// Trigger the indication without parsing a command over retained output.
     fn wink(&mut self, cid: u32);
-    fn read_response(&mut self, offset: usize, out: &mut [u8]) -> Result<(), Error>;
-    fn close_response(&mut self);
+    fn read_response(
+        &mut self,
+        lease: &HidLease,
+        offset: usize,
+        out: &mut [u8],
+    ) -> Result<(), Error>;
+    fn close_response(&mut self, lease: HidLease);
 }
 
 pub struct CanoKey;
@@ -52,14 +56,14 @@ enum Storage {
 struct Input {
     storage: Storage,
     inline: [u8; INLINE],
-    response: bool,
+    lease: Option<HidLease>,
 }
 impl Input {
     const fn new() -> Self {
         Self {
             storage: Storage::Released,
             inline: [0x00; INLINE],
-            response: false,
+            lease: None,
         }
     }
     #[inline(never)]
@@ -145,16 +149,15 @@ impl Transport {
         )
     }
 }
-struct Adapter<'a, S> {
+struct Adapter<'a, S: Scratch> {
     input: &'a mut Input,
     scratch: &'a mut S,
 }
 impl<S: Scratch> Backend for Adapter<'_, S> {
     fn reset(&mut self) {
         self.input.close_request(self.scratch);
-        if self.input.response {
-            self.scratch.close_response();
-            self.input.response = false;
+        if let Some(lease) = self.input.lease.take() {
+            self.scratch.close_response(lease);
         }
     }
 
@@ -204,19 +207,18 @@ impl<S: Scratch> Backend for Adapter<'_, S> {
                 return Err(Error::Length);
             }
             // Also close parser state if a staged read fails.
-            self.input.response = true;
-            scratch.begin_request();
+            let lease = self.input.lease.insert(scratch.begin_request()?);
             if self.input.storage == Storage::Pke {
                 for offset in (0..total).step_by(INLINE) {
                     let n = INLINE.min(total - offset);
                     scratch.read(offset, &mut self.input.inline[..n])?;
-                    scratch.consume_request(&self.input.inline[..n]);
+                    scratch.consume_request(lease, &self.input.inline[..n])?;
                 }
             } else {
-                scratch.consume_request(&self.input.inline[..total]);
+                scratch.consume_request(lease, &self.input.inline[..total])?;
             }
             self.input.close_request(scratch);
-            total = scratch.finish_request(cid);
+            total = scratch.finish_request(self.input.lease.as_ref().ok_or(Error::Other)?, cid)?;
         }
         Ok(total)
     }
@@ -224,8 +226,8 @@ impl<S: Scratch> Backend for Adapter<'_, S> {
 
 impl<S: Scratch> Response for Adapter<'_, S> {
     fn read(&mut self, offset: usize, output: &mut [u8]) -> Result<(), Error> {
-        if self.input.response {
-            self.scratch.read_response(offset, output)
+        if let Some(lease) = &self.input.lease {
+            self.scratch.read_response(lease, offset, output)
         } else if self.input.storage == Storage::Pke {
             self.scratch.read(offset, output)
         } else {

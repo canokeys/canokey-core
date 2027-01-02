@@ -94,14 +94,13 @@ fn clear_classic(
     }
     memory.wipe(input);
 }
+#[cfg(feature = "piv")]
 macro_rules! workspace_view {
-    ($(#[$attr:meta])* $with:ident, $plain:ident, $variant:ident, $ty:ty, $reuse:expr) => {
+    ($(#[$attr:meta])* $with:ident, $plain:ident, $variant:ident, $ty:ty) => {
         $(#[$attr])*
         pub fn $with(&mut self, memory: &(impl crate::platform_api::Memory + ?Sized)) -> &mut $ty {
-            if !$reuse || !matches!(self, Self::$variant(_)) {
-                self.wipe_active(memory);
-                *self = Self::$variant(<$ty>::new());
-            }
+            self.wipe_active(memory);
+            *self = Self::$variant(<$ty>::new());
             let Self::$variant(view) = self else { unreachable!() };
             view
         }
@@ -233,6 +232,16 @@ impl SessionWorkspace {
         }
     }
     #[cfg(feature = "ctap")]
+    pub(crate) fn ctap_response(&self) -> Option<(&[u8], &[u8])> {
+        match self {
+            Self::Working(Working {
+                primitive: Primitive::Classic(classic),
+                framing,
+            }) => Some((&classic.input, &framing.bytes)),
+            _ => None,
+        }
+    }
+    #[cfg(feature = "ctap")]
     pub(crate) fn ctap_framing(&mut self) -> Option<&mut [u8]> {
         match self {
             Self::Working(Working {
@@ -254,38 +263,27 @@ impl SessionWorkspace {
             None
         }
     }
-    workspace_view!(
-        #[cfg(feature = "ctap")]
-        ctap_request_with,
-        ctap_request,
-        CtapRequest,
-        crate::applets::ctap::Request,
-        true
-    );
     #[cfg(feature = "ctap")]
     pub fn cancel_ctap_request(&mut self) {
         if let Self::CtapRequest(request) = self {
             let memory = canokey_platform_api::default_memory();
             request.clear(&memory);
-            *request = crate::applets::ctap::Request::new();
         }
     }
+    #[cfg(feature = "piv")]
     workspace_view!(
-        #[cfg(feature = "piv")]
         #[inline(never)]
         stream_with,
         stream,
         Stream,
-        crate::platform_api::CryptoScratch,
-        false
+        crate::platform_api::CryptoScratch
     );
+    #[cfg(feature = "piv")]
     workspace_view!(
-        #[cfg(feature = "piv")]
         #[inline(never)]
         attestation_with,
         attestation,
         Attestation,
-        crate::applets::piv::attestation::Attestation,
-        false
+        crate::applets::piv::attestation::Attestation
     );
 }

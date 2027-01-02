@@ -1027,9 +1027,18 @@ fn interface_resets(cid: u32) {
     web_apdu(SELECT_ADMIN, 0x9000);
     web_apdu(QUERY, 0x63c3);
 
-    // A borrowed card context can be revoked while HID still owns PKE.
+    // A class reset cannot revoke another applet's grant, whether its
+    // card context is suspended or already restored.
     ccid_apdu(SELECT_ADMIN, 0x9000);
     ccid_apdu(VERIFY, 0x9000);
+    hid_send(cid, hid_wire::CBOR, &[0x04]);
+    reset(HID);
+    ccid_apdu(QUERY, 0x9000);
+    reset(HID);
+    ccid_apdu(QUERY, 0x9000);
+
+    // A staged control has no security-domain handoff. Resetting CCID
+    // still revokes its selection without releasing the HID staging lease.
     let first = hid_packet(cid, hid_wire::PING, 193);
     assert_eq!(out(usb_wire::EP_HID, &first), 0);
     hid_poll();

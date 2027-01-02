@@ -163,7 +163,6 @@ impl Piv {
                 .map_err(|_| Sw::UNABLE_TO_PROCESS)?;
             // Keep the previous slot untouched until the final public chunk.
             // Only the compact metadata/seed record is staged, never the public key.
-            self.pending_commit = Some(id as u8);
             crate::mechanisms::key_storage::stage(
                 p.storage,
                 repo::KEYS[id],
@@ -173,6 +172,7 @@ impl Piv {
                 repo::footer(&m),
             )
             .map_err(repo::space)?;
+            self.pending_commit = Some(id as u8);
             self.pending_public = Some(PendingPublicKey {
                 slot_index: id,
                 include_metadata: false,

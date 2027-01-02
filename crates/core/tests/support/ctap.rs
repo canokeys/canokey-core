@@ -90,14 +90,14 @@ pub fn with_platform<T>(
         },
     )
 }
-pub fn execute(
-    core: &mut Core,
-    command: Result<canokey_core::applets::ctap::Command, canokey_core::applets::ctap::Status>,
-) -> Vec<u8> {
-    with_platform(&mut Backend::default(), |p| {
-        let n = core.execute_ctap(command, p);
-        let mut out = vec![0; n];
-        core.read_ctap(0, &mut out, p).unwrap();
-        out
-    })
+pub fn execute(core: &mut Core, parts: &[&[u8]], p: &mut Platform<'_, impl Backends>) -> Vec<u8> {
+    let lease = core.begin_ctap(p).unwrap();
+    for part in parts {
+        core.consume_hid_request(&lease, part).unwrap();
+    }
+    let n = core.finish_hid_request(&lease, p).unwrap();
+    let mut out = vec![0; n];
+    core.read_ctap(&lease, 0, &mut out, p).unwrap();
+    core.close_ctap(lease, p);
+    out
 }

@@ -213,8 +213,8 @@ impl<S: Storage + ?Sized, M: Memory + ?Sized> Store<'_, S, M> {
         let mut chunk = [0; COPY_CHUNK_BYTES];
         let mut bytes = [0; MAX_ENTRY_BYTES as usize];
         let length = value.map_or(0, |value| encode(id, value, &mut bytes));
-        let result = (|| {
-            self.storage.stage_begin()?;
+        let acquired = self.storage.stage_begin();
+        let result = acquired.and_then(|()| {
             let total = size - (entry.end - entry.offset) + length as u32;
             self.storage
                 .stage_target(Record::OathRecords, Some(total))?;
@@ -240,8 +240,8 @@ impl<S: Storage + ?Sized, M: Memory + ?Sized> Store<'_, S, M> {
                 from += n as u32;
             }
             self.storage.stage_commit(Record::OathRecords)
-        })();
-        if result.is_err() {
+        });
+        if acquired.is_ok() && result.is_err() {
             self.storage.stage_abort();
         }
         if result != Err(StorageError::NoSpace) {

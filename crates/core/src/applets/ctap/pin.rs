@@ -351,11 +351,12 @@ pub(super) fn decapsulate(
     w: &mut Workspace,
     p: &mut Platform<'_, impl crate::platform_api::Backends>,
 ) -> Result<(), Status> {
-    // ECDH validates the peer point in the primitive backend. Generating
-    // our private key does not require exporting a public response first.
+    // The peer derived its secret from a key that is gone. A replacement key
+    // cannot match, and would charge a PIN retry even for the correct PIN.
     if !owner.agreement_ready() {
-        w.clear(p.memory);
+        return Err(Status::PinAuthInvalid);
     }
+    // ECDH validates the peer point in the primitive backend.
     establish_agreement(owner, w, p)?;
     let (mac_key, aes_key) = shared.split_at_mut(shared_pin::KEY_BYTES);
     agreement::decapsulate(

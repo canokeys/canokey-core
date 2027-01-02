@@ -40,6 +40,20 @@ macro_rules! dispatch_applet {
     };
 }
 
+#[cfg(feature = "ctap")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum NativePhase {
+    Free,
+    Parsing,
+    Response,
+}
+
+#[cfg(feature = "ctap")]
+pub(super) struct NativeWorkspace {
+    pub generation: u32,
+    pub phase: NativePhase,
+}
+
 // APDU entries are ordered by AID precedence and selected-state discriminant.
 // Owned state is emitted in two groups to preserve the Thumb-1 field layout.
 macro_rules! applets {
@@ -52,7 +66,8 @@ macro_rules! applets {
             #[$gate:meta] $variant:ident {
                 $(apdu: $selected:ident $(($ignore:tt => $state:ty = $make:expr))?,
                   aids: [$($aid:expr),* $(,)?],
-                  limit: $limit:expr,)?
+                  limit: $limit:expr,
+                  retained$(($yield_binding:ident))?: $retained:expr,)?
                 $(transport_aid: $transport_aid:expr,)?
                 $(mask: $mask:expr,)?
                 $(primary: [$($primary:ident: $primary_ty:ty = $primary_init:expr),+ $(,)?],)?
@@ -62,7 +77,6 @@ macro_rules! applets {
                 $(reset_owned: $reset_owned:expr,)?
                 $(reset_selected($reset_binding:ident): $reset_selected:expr,)?
                 $(presence($presence_binding:ident): $presence:expr,)?
-                $(can_yield($yield_binding:ident): $can_yield:expr,)?
                 $(keep_selection_when_disabled: $keep_selection:expr,)?
                 $(zero_le: $zero_le:expr,)?
                 $(retain_nfc_input: $retain_nfc_input:expr,)?
@@ -165,6 +179,8 @@ macro_rules! applets {
         // Frequently accessed session controls precede the shared workspace.
         #[repr(C)]
         pub struct Registry {
+            #[cfg(feature = "ctap")]
+            pub(super) native: NativeWorkspace,
             $($($(#[$gate] $primary: $primary_ty,)*)?)*
             $($($(#[$gate] $secondary: $secondary_ty,)*)?)*
             applet: AppletState,
@@ -185,6 +201,8 @@ macro_rules! applets {
         impl Registry {
             pub const fn new() -> Self {
                 Self {
+                    #[cfg(feature = "ctap")]
+                    native: NativeWorkspace { generation: 0, phase: NativePhase::Free },
                     applet: AppletState::None,
                     $($($(#[$gate] $primary: $primary_init,)*)?)*
                     $($($(#[$gate] $secondary: $secondary_init,)*)?)*
@@ -207,11 +225,16 @@ macro_rules! applets {
         }
 
         impl Router for Registry {
+            #[cfg(feature = "ctap")]
+            fn native_pending(&$this) -> bool {
+                $this.native.phase != NativePhase::Free
+            }
             fn can_yield(&$this) -> bool {
-                dispatch_applet!(
-                    &$this.applet, _ => true;
-                    $($(#[$gate] AppletState::$variant($yield_binding) => $can_yield,)?)*
-                )
+                // Every selected applet declares its post-response reservation.
+                !match &$this.applet {
+                    AppletState::None => false,
+                    $($(#[$gate] AppletState::$variant$(($yield_binding))? => $retained, )?)*
+                }
             }
             fn absent_le(&$this, info: canokey_protocol::apdu::CommandInfo) -> u32 {
                 if info.lc == 0 {
@@ -305,6 +328,14 @@ macro_rules! applets {
 
             #[inline(never)]
             fn reset(&mut $this, $io: &mut Platform<'_, impl crate::platform_api::Backends>) {
+                #[cfg(feature = "ctap")]
+                $this.ctap.revoke($io);
+                $this.clear_selection($io);
+            }
+
+            /// Drop the card selection without ending a HID CTAP session.
+            #[inline(never)]
+            fn clear_selection(&mut $this, $io: &mut Platform<'_, impl crate::platform_api::Backends>) {
                 #[cfg(feature = "pass")]
                 $this.output.inhibit(true, $io.memory);
                 $this.reset_sessions($io);
@@ -534,6 +565,7 @@ applets! {
         aids: [crate::applets::ndef::AID],
         // The C NDEF handler dispatches by INS without restricting CLA.
         limit: (0, crate::applets::ndef::FILE_LIMIT as u32),
+        retained(_state): false,
         mask: config::NDEF,
         install: crate::applets::ndef::Applet::install(false, platform),
         keep_selection_when_disabled: true,
@@ -594,6 +626,7 @@ applets! {
             }
             (h.cla, admin::COMMAND_CAPACITY as u32)
         },
+        retained: false,
         primary: [admin: admin::Admin = admin::Admin::new()],
         secondary: [grants: admin::Grants = admin::Grants { admin: false }],
         install_first: self.admin.install(platform),
@@ -631,11 +664,12 @@ applets! {
             if h.cla == 0 { 0 } else { h.unchained().cla ^ canokey_protocol::apdu::CLA_FIDO },
             ctap::MAX_REQUEST as u32,
         ),
+        retained: false,
         transport_aid: transport.fido_aid(),
         mask: config::WEBAUTHN,
         primary: [ctap: ctap::Applet = ctap::Applet::new()],
         install_first: self.ctap.install(platform),
-        reset_owned: self.ctap.reset(self.workspace, platform),
+        reset_owned: self.ctap.deselect(self.workspace, platform),
         zero_le: 0,
         retain_nfc_input: false,
         owned_presence: self.ctap.take_presence_attempt(),
@@ -671,6 +705,7 @@ applets! {
         apdu: Oath(_ => crate::applets::oath::protocol::Oath = crate::applets::oath::protocol::Oath::new()),
         aids: [crate::applets::oath::protocol::AID],
         limit: (h.unchained().cla, crate::applets::oath::protocol::CAPACITY as u32),
+        retained(_state): false,
         install: crate::applets::oath::protocol::Oath::new().install(platform),
         reset_selected(s): s.reset(platform),
         presence(s): s.take_presence_attempt(),
@@ -696,6 +731,7 @@ applets! {
             },
             crate::applets::openpgp::protocol::OpenPgp::limit(h),
         ),
+        retained(_state): false,
         mask: if p.device.contactless() { config::OPENPGP_NFC } else { config::OPENPGP_USB },
         install: crate::applets::openpgp::protocol::OpenPgp::new().install(platform),
         reset_selected(s): s.abort_transaction(platform),
@@ -744,11 +780,11 @@ applets! {
             if h.chained() && !Piv::supports_chaining(h.ins) { h.cla } else { h.unchained().cla },
             Piv::limit(h),
         ),
+        retained(s): s.retains_workspace(),
         mask: if p.device.contactless() { config::PIV_NFC } else { config::PIV_USB },
         install: Piv::initialize(platform),
         reset_selected(s): s.deselect(&mut self.workspace, platform),
         presence(s): s.take_presence_attempt(),
-        can_yield(s): s.can_yield(),
         zero_le: 0,
         allows_extended: false,
         enter(s): s.install(p),
@@ -774,33 +810,27 @@ impl Registry {
         }
         super::config::enabled(storage, super::config::WEBAUTHN)
     }
-    // Drop parser-construction temporaries before the HID caller runs crypto.
-    #[inline(never)]
-    pub fn begin_hid_request(&mut self, p: &mut Platform<'_, impl crate::platform_api::Backends>) {
-        use super::workspace::SessionWorkspace;
-        self.ctap.close(&mut self.workspace, p);
-        self.workspace.wipe_active(p.memory);
-        self.workspace = SessionWorkspace::CtapRequest(ctap::Request::new());
+    pub(super) fn begin_hid_request(
+        &mut self,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
+    ) {
+        self.ctap.begin_request(&mut self.workspace, p);
     }
-    pub fn consume_hid_request(&mut self, bytes: &[u8]) {
-        self.workspace.ctap_request().consume(bytes);
+    pub(super) fn consume_hid_request(&mut self, bytes: &[u8]) -> Result<(), Sw> {
+        self.ctap.consume(bytes, &mut self.workspace)
+    }
+    pub(super) fn has_hid_request(&self) -> bool {
+        ctap::Applet::has_request(&self.workspace)
     }
     #[inline(never)]
-    pub fn finish_hid_request(
+    pub(super) fn finish_hid_request(
         &mut self,
         p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) -> usize {
-        self.ctap.finish_hid(&mut self.workspace, p)
+        self.ctap
+            .finish_request(ctap::Link::Hid, &mut self.workspace, p)
     }
-    pub fn execute_ctap(
-        &mut self,
-        command: Result<ctap::Command, ctap::Status>,
-        p: &mut Platform<'_, impl crate::platform_api::Backends>,
-    ) -> usize {
-        let mut command = command;
-        self.ctap.execute(&mut command, &mut self.workspace, p)
-    }
-    pub fn read_ctap(
+    pub(super) fn read_ctap(
         &mut self,
         offset: usize,
         out: &mut [u8],
@@ -808,13 +838,13 @@ impl Registry {
     ) -> Result<(), Sw> {
         self.ctap.read(offset, out, &mut self.workspace, p)
     }
-    pub(super) fn reset_ctap(&mut self, p: &mut Platform<'_, impl crate::platform_api::Backends>) {
-        self.ctap.reset(&mut self.workspace, p);
-        self.workspace.wipe_active(p.memory);
+    pub(super) fn revoke_ctap(&mut self, p: &mut Platform<'_, impl crate::platform_api::Backends>) {
+        self.ctap.revoke(p);
     }
-    pub fn close_ctap(&mut self, p: &mut Platform<'_, impl crate::platform_api::Backends>) {
+    pub(super) fn close_ctap(&mut self, p: &mut Platform<'_, impl crate::platform_api::Backends>) {
         self.ctap.close(&mut self.workspace, p);
-        self.workspace.classic_with(p.memory).clear(p.memory);
+        self.workspace.wipe_active(p.memory);
+        self.native.phase = NativePhase::Free;
     }
 }
 
@@ -860,13 +890,17 @@ impl<B: crate::platform_api::Backends> canokey_transport::engine::Dispatch<Platf
 {
     #[cfg(feature = "ctap")]
     fn yield_native(&mut self, p: &mut Platform<'_, B>) {
-        self.close_ctap(p);
+        self.ctap.release_shared(p);
     }
     fn install(&mut self, platform: &mut Platform<'_, B>) -> Result<(), Sw> {
         self.view().install(platform)
     }
     fn reset(&mut self, p: &mut Platform<'_, B>) {
-        self.view().reset(p)
+        self.view().reset(p);
+        #[cfg(feature = "ctap")]
+        {
+            self.native.phase = NativePhase::Free;
+        }
     }
     fn select(
         &mut self,
@@ -885,7 +919,7 @@ impl<B: crate::platform_api::Backends> canokey_transport::engine::Dispatch<Platf
         if transport == canokey_protocol::apdu::Transport::Usb
             && matches!(self.applet, AppletState::Ctap)
         {
-            self.view().reset(p);
+            self.view().clear_selection(p);
         }
         let _ = (transport, p);
     }

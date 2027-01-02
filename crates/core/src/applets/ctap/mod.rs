@@ -18,6 +18,7 @@ mod adapter;
 mod agreement;
 mod applet;
 pub use applet::Applet;
+pub(crate) use applet::Link;
 pub mod apdu;
 mod attestation;
 mod authentication;
@@ -57,8 +58,8 @@ const GET_INFO: u8 = canokey_ctap::config::Command::GetInfo as u8;
 const CLIENT_PIN: u8 = canokey_ctap::config::Command::ClientPin as u8;
 const CONFIG: u8 = canokey_ctap::config::Command::Config as u8;
 pub const MAX_REQUEST: usize = crate::config::CTAP_MAX_REQUEST;
-// C's source-backed APDU output uses250 bytes, independently of the short
-// buffer's256-byte capacity. Native HID can send a complete source directly.
+// ISO response sources use 250-byte windows. A buffered short APDU can
+// return 256 bytes. HID frames the source independently.
 const APDU_STREAM_CHUNK: usize = 250;
 const APDU_BUFFER_BYTES: usize = 256;
 /// Response bytes are either immutable or in the sole session workspace.
@@ -99,7 +100,7 @@ impl Response {
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
-    // Share this decision across ISO/native output; outlining saves product ROM.
+    // Only ISO output applies the smaller source window.
     #[inline(never)]
     fn source_backed(&self) -> bool {
         // Ordinary CBOR becomes a memory source above the short buffer limit.
@@ -125,19 +126,26 @@ impl Response {
     }
     pub fn read(
         &self,
-        backing: &mut crate::runtime::workspace::SessionWorkspace,
+        backing: &crate::runtime::workspace::SessionWorkspace,
         offset: usize,
         out: &mut [u8],
         storage: &mut (impl crate::platform_api::Storage + ?Sized),
-        memory: &(impl crate::platform_api::Memory + ?Sized),
     ) -> Result<(), canokey_protocol::response::StatusWord> {
+        use crate::applets::read_response_chunk;
         use canokey_protocol::response::StatusWord as Sw;
-        if let Self::MemoryStream(n) = *self {
-            let bytes = backing.ctap_framing().ok_or(Sw::UNABLE_TO_PROCESS)?;
-            let bytes = bytes.get(..n).ok_or(Sw::WRONG_LENGTH)?;
-            return crate::applets::read_response_chunk(bytes, n, offset, out);
+        // Reading must never construct a replacement view or erase an
+        // unrelated parser/primitive. Status and SELECT have no RAM backing.
+        match self {
+            Self::Error(error) => return read_response_chunk(&[*error as u8], 1, offset, out),
+            Self::Constant(bytes) => return read_response_chunk(bytes, bytes.len(), offset, out),
+            _ => {}
         }
-        let workspace = backing.classic_with(memory);
+        let (input, framing) = backing.ctap_response().ok_or(Sw::UNABLE_TO_PROCESS)?;
+        let output = &framing[..crate::runtime::workspace::OUTPUT_BYTES];
+        if let Self::MemoryStream(n) = *self {
+            let bytes = framing.get(..n).ok_or(Sw::WRONG_LENGTH)?;
+            return read_response_chunk(bytes, n, offset, out);
+        }
         if let Self::Authentication {
             prefix,
             auth,
@@ -152,11 +160,11 @@ impl Response {
             let output_len = total - auth - cert_len;
             let split = certificate.map_or(output_len, |(at, _)| at);
             let segments = [
-                &workspace.output[..prefix],
-                &workspace.input[..auth],
-                &workspace.output[prefix..split],
+                &output[..prefix],
+                &input[..auth],
+                &output[prefix..split],
                 &[],
-                &workspace.output[split..output_len],
+                &output[split..output_len],
             ];
             let mut window = canokey_protocol::response::ReadWindow::new(offset, out);
             for (index, segment) in segments.iter().enumerate() {
@@ -188,7 +196,7 @@ impl Response {
             }
             let head = out.len().min(prefix.saturating_sub(offset));
             if head != 0 {
-                out[..head].copy_from_slice(&workspace.output[offset..offset + head]);
+                out[..head].copy_from_slice(&output[offset..offset + head]);
             }
             if head < out.len() {
                 storage
@@ -201,21 +209,10 @@ impl Response {
             }
             return Ok(());
         }
-        let status;
-        let bytes = match self {
-            Self::Error(error) => {
-                status = [*error as u8];
-                &status[..]
-            }
-            Self::Constant(bytes) => bytes,
-            Self::Prepared(n) => &workspace.output[..*n],
-            Self::MemoryStream(_)
-            | Self::Blob { .. }
-            | Self::Authentication { .. }
-            | Self::Pending(_)
-            | Self::Stream(_) => unreachable!(),
-        };
-        crate::applets::read_response_chunk(bytes, bytes.len(), offset, out)
+        if let Self::Prepared(n) = *self {
+            return read_response_chunk(output, n, offset, out);
+        }
+        Err(Sw::UNABLE_TO_PROCESS)
     }
 }
 
@@ -256,11 +253,17 @@ impl Session {
             assertion: resident::Assertion::new(),
         }
     }
+    /// The only way to end an authorization session. It erases every state
+    /// a later command could resume, so no generation check is needed on use.
     #[inline(never)]
-    pub fn reset(&mut self, memory: &(impl crate::platform_api::Memory + ?Sized)) {
-        self.assertion.clear(memory);
+    pub(super) fn revoke(
+        &mut self,
+        p: &mut crate::platform_api::Platform<'_, impl crate::platform_api::Backends>,
+    ) {
+        self.assertion.clear(p.memory);
         self.management = management::Cursor::new();
-        self.pin.clear(|bytes| memory.wipe(bytes));
+        self.pin.clear(|bytes| p.memory.wipe(bytes));
+        self.abort_blob(p);
     }
     pub fn execute(
         &mut self,
@@ -300,16 +303,12 @@ impl Session {
             match settings::load(p) {
                 Ok(config) => self.sm2 = config,
                 Err(error) => {
-                    self.reset(p.memory);
+                    self.revoke(p);
                     return Response::Error(error);
                 }
             }
         }
         let result = match &mut *command {
-            Ok(Command::Wink) => {
-                p.device.wink();
-                Ok(0)
-            }
             Ok(Command::NextAssertion) => self.credential(None, workspace, p),
             Ok(cmd @ (Command::Reset | Command::Selection)) => {
                 let result = if matches!(cmd, Command::Reset) {
@@ -343,7 +342,7 @@ impl Session {
             .as_ref()
             .is_err_and(|status| canokey_ctap::session::reset_on_error(*status as u8))
         {
-            self.reset(p.memory);
+            self.revoke(p);
         }
         match result {
             Ok(n) => {
@@ -379,8 +378,7 @@ impl Session {
         p: &mut crate::platform_api::Platform<'_, impl crate::platform_api::Backends>,
     ) -> Result<(), Status> {
         self.pending_registration.abort(p.storage);
-        self.abort_blob(p);
-        self.reset(p.memory);
+        self.revoke(p);
         // CTAP-only reset retains attestation material and SM2 identifiers.
         for record in [
             crate::platform_api::Record::CtapMaster,
@@ -467,7 +465,7 @@ impl Session {
         p.memory.wipe(&mut w.key.bytes);
         p.memory.wipe(w.input);
         if result.is_err() {
-            self.reset(p.memory);
+            self.revoke(p);
             p.memory.wipe(w.output);
         }
         result
@@ -477,7 +475,6 @@ impl Session {
 // Commands share one fixed reservation. Boxing a variant would require a heap.
 #[allow(clippy::large_enum_variant)]
 pub enum Command {
-    Wink,
     LargeBlob(large_blob::Parameters),
     NextAssertion,
     Reset,

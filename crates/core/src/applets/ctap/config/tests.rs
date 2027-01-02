@@ -201,15 +201,7 @@ fn run(
         },
     );
     let mut status = [0];
-    response
-        .read(
-            &mut backing,
-            0,
-            &mut status,
-            store,
-            &canokey_platform_api::default_memory(),
-        )
-        .unwrap();
+    response.read(&backing, 0, &mut status, store).unwrap();
     status[0]
 }
 #[test]

@@ -75,9 +75,10 @@ sequence checks, response splitting and final endpoint completion. Static
 profiles retain channel registration/wrap, CANCEL and timeout boundary policy.
 `Backend` borrows the product input owner synchronously; `Response` and
 `Completion` are separate capabilities so transmit and final acknowledgement
-cannot acquire an application or request parser. CanoKey keeps its existing
-192-byte inline/PKE staging and native continuation owner; vLEI borrows its
-existing request/response arrays. No payload storage is allocated by Session.
+cannot acquire an application or request parser. CanoKey stages input inline
+up to 192 bytes or in PKE. A [native workspace lease](../../docs/architecture/execution.md#authorization-and-resource-lifetime)
+covers parsing and response reads. vLEI borrows its request and response
+arrays. Session allocates no payload storage.
 `preserves_context` shares CanoKey's 192-byte inline control bound and command
 classification. Product command support is checked independently. INIT needs no
 payload loan; vLEI PING borrows only the free existing array, retains it through

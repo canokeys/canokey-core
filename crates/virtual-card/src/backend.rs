@@ -138,8 +138,8 @@ impl Storage for Records {
         if parts.len() > MAX_STAGE_PARTS {
             return Err(StorageError::Unavailable);
         }
+        self.stage_begin()?;
         let result = (|| {
-            self.stage_begin()?;
             for part in parts {
                 self.stage_append(part)?;
             }
@@ -235,7 +235,7 @@ impl Staging for Scratch {
     }
     fn acquire(owner: u8) -> bool {
         host(|h| {
-            if owner == 0 || (h.owner != 0 && h.owner != owner) {
+            if owner == 0 || h.owner != 0 {
                 return false;
             }
             h.owner = owner;
@@ -244,22 +244,27 @@ impl Staging for Scratch {
     }
     fn clear() -> bool {
         host(|h| {
+            if h.owner == 0 || h.pke_cleared {
+                return false;
+            }
             h.pke.fill(0);
+            h.pke_cleared = true;
             true
         })
     }
     fn release(owner: u8) -> bool {
         host(|h| {
-            if owner == 0 || h.owner != owner {
+            if owner == 0 || h.owner != owner || !h.pke_cleared {
                 return false;
             }
             h.owner = 0;
+            h.pke_cleared = false;
             true
         })
     }
     fn read(offset: usize, out: &mut [u8]) -> bool {
         host(|h| {
-            if h.owner == 0 {
+            if h.owner == 0 || h.pke_cleared {
                 return false;
             }
             let Some(bytes) = offset
@@ -274,7 +279,7 @@ impl Staging for Scratch {
     }
     fn write(offset: usize, input: &[u8]) -> bool {
         host(|h| {
-            if h.owner == 0 {
+            if h.owner == 0 || h.pke_cleared {
                 return false;
             }
             let Some(bytes) = offset
@@ -301,15 +306,20 @@ mod tests {
         let mut out = vec![0; PKE_BYTES];
         assert!(!Scratch::acquire(0));
         assert!(Scratch::acquire(3));
-        assert!(Scratch::acquire(3));
+        assert!(!Scratch::acquire(3));
         assert!(!Scratch::acquire(2));
         assert!(Scratch::write(0, &payload));
+        assert!(Scratch::read(0, &mut out));
+        assert_eq!(out, payload);
+        assert!(!Scratch::release(3));
+        assert!(Scratch::clear());
+        assert!(!Scratch::write(0, &payload));
         assert!(!Scratch::release(2));
         assert!(Scratch::release(3));
         assert!(!Scratch::read(0, &mut out));
         assert!(Scratch::acquire(2));
         assert!(Scratch::read(0, &mut out));
-        assert_eq!(out, payload);
+        assert!(out.iter().all(|b| *b == 0));
         for offset in [PKE_BYTES, PKE_BYTES + 1, usize::MAX] {
             assert!(!Scratch::read(offset, &mut [0]));
             assert!(!Scratch::write(offset, &[0]));
@@ -317,8 +327,7 @@ mod tests {
         assert!(!Scratch::read(PKE_BYTES + 1, &mut []));
         assert!(!Scratch::write(PKE_BYTES + 1, &[]));
         assert!(Scratch::clear());
-        assert!(Scratch::read(0, &mut out));
-        assert!(out.iter().all(|b| *b == 0));
+        assert!(!Scratch::read(0, &mut out));
         assert!(Scratch::release(2));
         super::super::HOST.lock().unwrap().take();
         std::fs::remove_file(path).unwrap();

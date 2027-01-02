@@ -121,8 +121,13 @@ and HID output where applicable.
   frames after WTX and the deferred deselect echo.
 - Authentication and storage-fault tests verify signatures, response windows,
   failed and short file reads, stale-source rejection, and recovery across
-  CCID, WebUSB, HID and NFC. The session-yield suite checks ownership of
-  retained PIV and OpenPGP operations.
+  CCID, WebUSB, HID and NFC. The [auth-response-wire cases](../../tests/support/auth_response.py)
+  check the [transition table](../architecture/execution.md#authorization-and-resource-lifetime)
+  using signed assertions with credBlob and largeBlobKey, management cursors,
+  PIN tokens and staged uploads. They distinguish a retained GET RESPONSE
+  from a revoked continuation. The session-yield suite checks ownership of
+  retained PIV and OpenPGP operations. It also interleaves card commands with
+  a HID PIN exchange and checks the retry counter and token.
 - The largeBlobs vectors check deterministic upload, clipped reads, response
   chunks and retransmission. Regenerate them with
   `python3 tests/support/large_blob_vectors.py`.

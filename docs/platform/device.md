@@ -91,15 +91,17 @@ allocation; malformed, refused and busy CCID replies use independent control
 storage. Completion, timeout and interface reset release the CCID reservation.
 Slot-status polling, keyboard traffic and HID INIT/CANCEL do not take over.
 
-Native HID can borrow the workspace while preserving an idle card context.
-Inline control reports need no workspace loan. A USB `SET_INTERFACE` resets
-only the selected interface, so other endpoints still receive completions
-while the main loop processes the reset. Resetting the APDU owner during
-a HID loan marks the retained context for revocation. Core clears its grants
-at handoff before admitting another APDU. Resetting HID releases its staging
-and native session without cancelling another interface's response.
+HID can borrow the workspace while retaining idle APDU selection and
+other applets' grants. Inline control reports need no loan. A USB
+`SET_INTERFACE` resets only the selected endpoint set. Resetting the APDU
+owner during a HID loan marks the retained context for reset before the
+next APDU. Resetting HID revokes CTAP authorization across interfaces
+while preserving another interface's reply. See the
+[handoff rules](../architecture/execution.md#authorization-and-resource-lifetime).
 
 A bus reset or configuration change invalidates the old mailboxes.
 [Reset service](../architecture/execution.md#ccid-command-and-reset) gates
-foreground consumption of new packets until Core cleanup finishes. The `usb-sessions` fixture exercises cross-interface ownership,
+foreground consumption of new packets until Core cleanup finishes. During
+enumeration the same handlers retire stale work without dispatching applet
+commands. The `usb-sessions` fixture exercises cross-interface ownership,
 staged HID input, live responses, grant revocation and slot power.

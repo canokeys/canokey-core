@@ -11,6 +11,7 @@ const READ_FAULT_POISON: u8 = 0xa5;
 pub struct Records {
     files: [Option<Vec<u8>>; Record::COUNT],
     stage: Vec<u8>,
+    stage_active: bool,
     config: [u8; 512],
     pub fail_read: Option<Record>,
     pub fail_write: Option<Record>,
@@ -23,6 +24,7 @@ impl Records {
         Self {
             files: std::array::from_fn(|_| None),
             stage: Vec::with_capacity(STAGE_BYTES),
+            stage_active: false,
             config: [0xff; 512],
             fail_read: None,
             fail_write: None,
@@ -245,7 +247,8 @@ impl Storage for Records {
         feature = "ndef"
     ))]
     fn stage_begin(&mut self) -> Result<(), StorageError> {
-        self.stage_abort();
+        assert!(!self.stage_active, "overlapping record stages");
+        self.stage_active = true;
         Ok(())
     }
     #[cfg(any(
@@ -256,6 +259,7 @@ impl Storage for Records {
         feature = "ndef"
     ))]
     fn stage_append(&mut self, bytes: &[u8]) -> Result<(), StorageError> {
+        assert!(self.stage_active, "append without a reservation");
         assert!(self.stage.len() + bytes.len() <= STAGE_BYTES);
         self.stage.extend_from_slice(bytes);
         Ok(())
@@ -268,6 +272,8 @@ impl Storage for Records {
         feature = "ndef"
     ))]
     fn stage_commit(&mut self, record: Record) -> Result<(), StorageError> {
+        assert!(self.stage_active, "publish without a reservation");
+        self.stage_active = false;
         let mut bytes = std::mem::take(&mut self.stage);
         let result = self.replace(record, &bytes);
         bytes.fill(0);
@@ -281,6 +287,7 @@ impl Storage for Records {
         feature = "ndef"
     ))]
     fn stage_abort(&mut self) {
+        self.stage_active = false;
         self.stage.fill(0);
         self.stage.clear();
     }

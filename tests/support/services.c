@@ -125,11 +125,16 @@ void ck_platform_led(uint8_t on) { (void)on; }
 #ifndef CK_TEST_LITTLEFS
 static uint8_t stage[8192];
 static size_t stage_size;
+static int stage_active;
 int32_t ck_platform_stage_parts(const struct ck_storage_part *parts, size_t count) {
   assert(count <= 8);
-  ck_platform_stage(CK_STAGE_BEGIN, 0, NULL, 0);
-  for (size_t i = 0; i < count; ++i)
-    ck_platform_stage(CK_STAGE_APPEND, 0, parts[i].data, parts[i].length);
+  if (ck_platform_stage(CK_STAGE_BEGIN, 0, NULL, 0) != 0) return -2;
+  for (size_t i = 0; i < count; ++i) {
+    if (ck_platform_stage(CK_STAGE_APPEND, 0, parts[i].data, parts[i].length) != 0) {
+      ck_platform_stage(CK_STAGE_ABORT, 0, NULL, 0);
+      return -2;
+    }
+  }
   return 0;
 }
 int32_t ck_platform_stage(uint8_t operation, uint8_t id, const uint8_t *b, size_t n) {
@@ -154,18 +159,22 @@ int32_t ck_platform_stage(uint8_t operation, uint8_t id, const uint8_t *b, size_
     sizes[id] = -1;
     return 0;
   }
-  if (operation == 0 || operation == 3) {
+  if (operation == CK_STAGE_BEGIN || operation == CK_STAGE_ABORT) {
+    if (operation == CK_STAGE_BEGIN && stage_active) return -2;
+    stage_active = operation == CK_STAGE_BEGIN;
     memset(stage, 0, sizeof(stage));
     stage_size = 0;
     return 0;
   }
-  if (operation == 1) {
-    assert(stage_size + n <= sizeof(stage));
+  if (!stage_active) return -2;
+  if (operation == CK_STAGE_APPEND) {
+    if (n > sizeof(stage) - stage_size) return -2;
     memcpy(stage + stage_size, b, n);
     stage_size += n;
     return 0;
   }
-  assert(operation == 2);
+  assert(operation == CK_STAGE_PUBLISH);
+  stage_active = 0;
   int32_t result = ck_platform_write(id, stage, stage_size);
   memset(stage, 0, sizeof(stage));
   stage_size = 0;

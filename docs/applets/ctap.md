@@ -292,8 +292,10 @@ private agreement is wiped, while the existing standard token, RP binding and
 issuance/use clocks survive. After three mismatches, token authorization is
 blocked too. A fresh getKeyAgreement or session reset does not restore the
 power-cycle allowance. An early blocked ClientPIN request does not invalidate
-an agreement obtained while blocked. Decapsulation regenerates a missing key
-lazily; generation/primitive uncertainty revokes the complete session.
+an agreement obtained while blocked. Only getKeyAgreement generates a key.
+Decapsulation without a live key returns `PIN_AUTH_INVALID` before reading the
+encrypted PIN or charging a retry, because the host secret cannot match any
+replacement. Generation or primitive uncertainty revokes the complete session.
 
 Standard command error teardown consumes `canokey_ctap::session::reset_on_error`.
 Internal (`0x7f`) revokes the complete authorization session because a primitive
@@ -303,7 +305,18 @@ expired or consumed. Error cursor/output cleanup is separate and mandatory;
 transport generation invalidation still revokes authorization. Product-only
 storage/integrity errors must map to Internal or revoke in their adapter.
 
-HID commands share a CTAP session. APDU preemption clears its authorization.
+HID CIDs share one CTAP session. Other card commands, including SELECT,
+preserve its PIN token, key agreement, assertion window and management cursor.
+An unfinished largeBlob upload holds the shared storage stage and digest, so
+the first APDU after HID aborts it. The host must restart from offset zero.
+
+HID and APDU clients never share a session. The first CTAP command on the
+other link revokes the previous session before it executes. Leaving the FIDO
+card applet ends an APDU session. A HID `SET_INTERFACE` or a Core reset,
+including CCID slot power, ends either one.
+The [transition table](../architecture/execution.md#authorization-and-resource-lifetime)
+covers rejected handoffs, control traffic and pending responses.
+
 Core keeps token permissions and RP binding in RAM. The issuing transport fixes
 the initial and rolling use limits at 19.8 seconds for NFC and 30 seconds for USB
 ([CTAP 2.3 §6.5.2.1](https://fidoalliance.org/specs/fido-v2.3-ps-20260226/fido-client-to-authenticator-protocol-v2.3-ps-20260226.html#authnrClientPin-globalState-puat)).
@@ -342,16 +355,10 @@ input. An interrupt during an empty poll leaves the report for the next poll.
 Short requests use a 192-byte inline buffer. Larger ones use a single PKE
 lease up to the 1296-byte request limit.
 
-HID follows the [USB ownership rules](../platform/device.md#usb-ownership-and-resets)
-for each new workspace request. Active APDU chains, unread continuations
-and pending CCID or WebUSB replies retain their owner. Rejected requests,
-INIT/CANCEL and passive polling preserve card selection and PIN grants.
-
-CCID slot discovery and power requests remain responsive as permitted by
-execution/ownership state; slot power revokes APDU context. Active HID execution
-still excludes general CCID dispatch until its borrowed Core state returns;
-presence progress services only the permitted mailbox operations. USB IRQs never
-borrow Core. These entrypoint gates, together with lease cleanup, protect PKE.
+Active APDU chains, unread responses and pending CCID or WebUSB replies
+block a native workspace loan. During HID execution, presence progress
+can service slot status but cannot dispatch a general APDU. See
+[USB ownership and resets](../platform/device.md#usb-ownership-and-resets).
 
 GetInfo consumes its command byte and releases request storage before preparing
 the response. Parsers copy needed semantic fields and close the
@@ -499,11 +506,6 @@ USB/RF lifecycle resets close request/response leases and invalidate stale work.
 
 The host wire tests cover the APDU boundaries described here. Physical RF
 acceptance remains open.
-
-During initial USB enumeration, `entry::usb::service` consumes deferred
-CCID/HID/WebUSB reset events on the serialized main loop. It closes leases and
-revokes stale authorization without dispatching queued application commands.
-Normal transport polls share those reset handlers after boot self-checks.
 
 Unknown CBOR values have an independent four-map/array skip budget. Known
 schema parents and strings consume none of this budget. The incremental decoder retains its separate eight-container

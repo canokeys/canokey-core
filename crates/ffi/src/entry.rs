@@ -128,9 +128,9 @@ pub trait FirmwareProvider: Provider {
     unsafe fn sample_presence();
 }
 
-/// Serialized CTAP request staging for HID and NFC. Callers must clear the
-/// lease before releasing it. No backend may expose a hardware slice or
-/// release another owner's lease.
+/// Serialized CTAP staging for HID and NFC. Acquisition is exclusive even
+/// for the same owner. Clear ends data access and permits one matching
+/// release. No backend may expose a hardware slice.
 #[cfg(feature = "ctap")]
 pub trait Staging {
     fn capacity() -> usize;

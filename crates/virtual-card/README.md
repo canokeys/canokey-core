@@ -151,10 +151,9 @@ isolated reader configuration and refuses to operate on the system daemon path:
 The live-daemon test covers GetInfo, resident credential creation and assertion
 verification, including the client's default NFC polling hint (`P1 = 0x80`).
 
-The RAM PKE buffer treats repeated acquisition by the same owner as one lease. Competing
-owners and mismatched releases fail. Reads/writes require an active owner and
-validate offsets and lengths before accessing slices. Release preserves bytes;
-the core explicitly clears transient data before handing off the shared buffer.
+The RAM PKE buffer rejects a second acquisition, including by the current
+owner. Reads and writes require an active reservation and validated bounds.
+Clearing ends data access. Only the matching owner can then release the buffer.
 `virtual-storage` checks this contract through the host's Rust staging trait.
 
 

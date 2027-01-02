@@ -70,6 +70,7 @@ struct Host {
     reboot: bool,
     pke: [u8; PKE_BYTES],
     owner: u8,
+    pke_cleared: bool,
 }
 // Entry serialization is separate from callback data. Never hold HOST across
 // a core call: a callback may lock HOST, but never recursively lock ENTRY.
@@ -364,6 +365,7 @@ fn initialize_storage(
         reboot: false,
         pke: [0; PKE_BYTES],
         owner: 0,
+        pke_cleared: false,
     });
     if touch_file && (host(|h| h.socket.is_some()) || !Path::new("/tmp/canokey-test-up").exists()) {
         std::fs::write("/tmp/canokey-test-up", "0\n")?;

@@ -5,7 +5,10 @@ use crate::entry::{Provider, engine::Foreground};
 #[cfg(feature = "usb-ccid")]
 use crate::transport::ccid::ck_ccid_idle;
 use crate::transport::pke_scratch::{self as pke, PkeLease};
-use canokey_core::runtime::ctaphid::{Scratch, Transport};
+use canokey_core::runtime::{
+    ctaphid::{Scratch, Transport},
+    engine::HidLease,
+};
 use canokey_platform_api::Device;
 use canokey_protocol::ctaphid::Error;
 
@@ -86,7 +89,6 @@ impl<P: Provider> Scratch for RequestScratch<'_, P> {
         if !available {
             return Err(Error::Busy);
         }
-        self.turn.with_core(|core, p| core.begin_ctap(p));
         if use_pke && !self.lease.acquire::<P>() {
             return Err(Error::Busy);
         }
@@ -106,31 +108,40 @@ impl<P: Provider> Scratch for RequestScratch<'_, P> {
             Err(Error::Other)
         }
     }
-    fn begin_request(&mut self) {
-        self.turn.with_core(|core, p| core.begin_hid_request(p));
-    }
-    fn consume_request(&mut self, bytes: &[u8]) {
+    fn begin_request(&mut self) -> Result<HidLease, Error> {
         self.turn
-            .with_core(|core, _| core.consume_hid_request(bytes));
+            .with_core(|core, p| core.begin_ctap(p))
+            .ok_or(Error::Busy)
     }
-    fn finish_request(&mut self, cid: u32) -> usize {
+    fn consume_request(&mut self, lease: &HidLease, bytes: &[u8]) -> Result<(), Error> {
+        self.turn
+            .with_core(|core, _| core.consume_hid_request(lease, bytes))
+            .map_err(|_| Error::Other)
+    }
+    fn finish_request(&mut self, lease: &HidLease, cid: u32) -> Result<usize, Error> {
         self.executing(cid, |turn| {
-            P::with_usb_activity(|| turn.with_core(|core, p| core.finish_hid_request(p)))
+            P::with_usb_activity(|| turn.with_core(|core, p| core.finish_hid_request(lease, p)))
         })
+        .map_err(|_| Error::Other)
     }
     #[inline(never)]
     fn wink(&mut self, cid: u32) {
         self.executing(cid, |_| P::with_platform(|p| p.device.wink()));
     }
-    fn read_response(&mut self, offset: usize, out: &mut [u8]) -> Result<(), Error> {
+    fn read_response(
+        &mut self,
+        lease: &HidLease,
+        offset: usize,
+        out: &mut [u8],
+    ) -> Result<(), Error> {
         P::with_usb_activity(|| {
             self.turn
-                .with_core(|core, p| core.read_ctap(offset, out, p))
+                .with_core(|core, p| core.read_ctap(lease, offset, out, p))
                 .map_err(|_| Error::Other)
         })
     }
-    fn close_response(&mut self) {
-        self.turn.with_core(|core, p| core.close_ctap(p));
+    fn close_response(&mut self, lease: HidLease) {
+        self.turn.with_core(|core, p| core.close_ctap(lease, p));
     }
     fn close(&mut self) {
         self.lease.close::<P>();
@@ -170,11 +181,11 @@ pub unsafe fn reset<P: Provider>() {
 #[inline(never)]
 pub(super) fn reset_hid<P: Provider>(turn: &mut Turn<P>) {
     turn.with_command(|hid, scratch| {
-        hid.reset(scratch);
         #[cfg(feature = "usb-device")]
         scratch.turn.with_core(|core, p| core.reset_hid(p));
         #[cfg(not(feature = "usb-device"))]
         scratch.turn.with_core(|core, p| core.reset(p));
+        hid.reset(scratch);
     });
 }
 

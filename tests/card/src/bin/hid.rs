@@ -253,7 +253,7 @@ fn staging_contract() {
     assert!(Scratch::write(last, &[0xa5]));
     assert!(!Scratch::write(last, &[0; 2]));
     assert!(!Scratch::read(last, &mut [0; 2]));
-    assert!(Scratch::acquire(PKE_LEASE_CTAP));
+    assert!(!Scratch::acquire(PKE_LEASE_CTAP));
     assert!(!Scratch::acquire(OTHER_OWNER));
     let mut byte = [0];
     assert!(Scratch::read(last, &mut byte));
@@ -264,10 +264,11 @@ fn staging_contract() {
     transport::scratch(|s| assert_eq!((s.owner, s.leases), (0, leases + 1)));
 
     assert!(Scratch::acquire(OTHER_OWNER));
-    assert!(Scratch::clear());
     assert!(Scratch::write(0, &[0]));
     assert!(!Scratch::release(OTHER_OWNER));
     assert!(Scratch::clear());
+    assert!(!Scratch::write(0, &[0]));
+    assert!(!Scratch::read(0, &mut byte));
     assert!(Scratch::release(OTHER_OWNER));
 }
 fn main() {

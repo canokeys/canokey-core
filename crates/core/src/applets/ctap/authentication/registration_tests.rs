@@ -421,7 +421,7 @@ fn abandoning_deferred_registration_discards_staging_and_seed_once() {
     // Each action interrupts the real command/response boundary. PQ primitives
     // have not started; repeated close must never publish or double-abort.
     for (algorithm, action) in [-7, -49, -48].into_iter().flat_map(|algorithm| {
-        ["close", "reset", "replace"]
+        ["close", "deselect", "replace"]
             .into_iter()
             .map(move |action| (algorithm, action))
     }) {
@@ -464,7 +464,7 @@ fn abandoning_deferred_registration_discards_staging_and_seed_once() {
         );
         match action {
             "close" => applet.close(&mut workspace, &mut platform),
-            "reset" => applet.reset(&mut workspace, &mut platform),
+            "deselect" => applet.deselect(&mut workspace, &mut platform),
             "replace" => applet.dispatch(
                 &mut Err(Status::InvalidCommand),
                 &mut workspace,

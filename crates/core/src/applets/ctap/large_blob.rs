@@ -79,6 +79,12 @@ impl Upload {
         }
     }
 
+    fn retire(&mut self, memory: &(impl crate::platform_api::Memory + ?Sized)) {
+        memory.wipe(&mut self.hash.bytes);
+        memory.wipe(&mut self.checksum);
+        self.state = UploadState::Idle;
+    }
+
     pub(super) fn token_bound(&self) -> bool {
         self.state == UploadState::TokenBound
     }
@@ -90,7 +96,7 @@ impl Session {
                 .crypto
                 .digest(DigestOperation::Abort, &mut self.upload.hash, &[], &mut []);
             p.storage.stage_abort();
-            self.upload.state = UploadState::Idle;
+            self.upload.retire(p.memory);
         }
     }
     #[inline(never)]
@@ -250,7 +256,7 @@ impl Session {
             p.storage
                 .stage_commit(Record::CtapLargeBlob)
                 .map_err(stage_status)?;
-            self.upload.state = UploadState::Idle;
+            self.upload.retire(p.memory);
         }
         w.output[0] = 0;
         Ok(1)
@@ -536,7 +542,7 @@ mod tests {
         );
         assert!(session.upload.token_bound());
         assert_eq!(session.upload.next, 3);
-        assert_eq!(storage.stage, b"abc");
+        assert_eq!(p.storage.stage, b"abc");
     }
 }
 

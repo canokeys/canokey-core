@@ -233,7 +233,7 @@ impl Storage {
         }
         match op {
             stage::BEGIN => {
-                if data.len() > MAX_RECORD {
+                if self.stage.is_some() || data.len() > MAX_RECORD {
                     return Err(-2);
                 }
                 self.stage = Some(data.to_vec());
@@ -387,6 +387,7 @@ mod tests {
         let image = Image::new();
         let mut store = image.open();
         store.stage(0, 7, b"unpublished").unwrap();
+        assert_eq!(store.stage(stage::BEGIN, 7, b"replacement"), Err(-2));
         assert_eq!(image.open().size(7), Err(-1));
         store.stage(1, 7, b" tail").unwrap();
         store.stage(2, 7, &[]).unwrap();

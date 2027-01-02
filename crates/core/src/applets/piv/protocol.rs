@@ -153,10 +153,10 @@ pub struct Piv {
     sm2_id_used: usize,
 }
 impl Piv {
-    pub(crate) fn can_yield(&self) -> bool {
+    pub(crate) fn retains_workspace(&self) -> bool {
         // Management challenges live in Piv; only SM2 retains shared scratch
         // after the response is consumed. Other streams hold engine leases.
-        self.agreement.is_none()
+        self.agreement.is_some()
     }
     #[cfg(feature = "pass")]
     pub fn take_presence_attempt(&mut self) -> bool {

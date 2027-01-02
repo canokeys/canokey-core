@@ -269,6 +269,7 @@ fn change_refunds_before_new_pin_policy_and_stops_at_each_uncertain_write() {
             session
                 .pin
                 .start_token(PERMISSION_CONFIG, session.pin.token().issued());
+            negotiate(&mut session);
             let mut backing = SessionWorkspace::new();
             backing.classic_with(&memory).output.fill(0xee);
             let mut command = Ok(super::super::Command::ClientPin(Parameters {
@@ -423,7 +424,7 @@ impl Memory for Backend {
 }
 
 #[test]
-fn lazy_decapsulation_generates_once_without_exporting_a_response() {
+fn decapsulation_reuses_the_live_key_without_exporting_a_response() {
     let mut session = Session::new();
     let mut backing = SessionWorkspace::new();
     let mut crypto = Backend::default();
@@ -436,6 +437,7 @@ fn lazy_decapsulation_generates_once_without_exporting_a_response() {
     };
     let mut w = backing.classic_with(&memory);
     let mut shared = [0; 64];
+    session.agreement_key(&mut w, &mut p).unwrap();
     for _ in 0..2 {
         session
             .decapsulate(1, &[5; 64], &mut shared, &mut w, &mut p)
@@ -458,70 +460,93 @@ fn lazy_decapsulation_generates_once_without_exporting_a_response() {
 
     assert!(w.key.bytes.iter().chain(w.input.iter()).all(|&b| b == 0));
     assert_eq!(session.pin.with_private(|private| *private), [7; 32]);
-    session.reset(&memory);
+    session.revoke(&mut p);
     session.key_agreement(&mut w, &mut p).unwrap();
     drop(p);
     assert_eq!((crypto.generated, crypto.exported), (2, 2));
 }
 
+/// Model a completed getKeyAgreement without counting its primitives.
+fn negotiate(session: &mut Session) {
+    session.pin.with_private_mut(|private| private.fill(0x07));
+    session.pin.commit_agreement();
+}
+
 #[test]
-fn failed_lazy_key_generation_clears_command_workspace_and_authorization() {
-    let mut session = Session::new();
-    session
-        .pin
-        .with_token_secret_mut(|secret| secret.fill(0x55));
-    session.pin.start_token(0x20, session.pin.token().issued());
-    let mut backing = SessionWorkspace::new();
-    let memory = Backend::default();
-    let mut p = Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
-        storage: &mut Backend::default(),
-        crypto: &mut Backend {
-            fail_generate: true,
-            ..Backend::default()
-        },
-        device: &mut Backend::default(),
-        memory: &memory,
-    };
-    let w = backing.classic_with(&memory);
-    w.output.fill(0xee);
-    let mut command = Ok(super::super::Command::ClientPin(Parameters {
-        protocol: 1,
-        subcommand: 3,
-        agreement: [5; 64],
-        auth: [0x3a; 32],
-        new_pin: [0xaa; 80],
-        pin_hash: [0xbb; 32],
-        permissions: 0,
-        rp: [0; 254],
-        rp_len: 0,
-    }));
-    assert!(matches!(
-        session.execute(&mut command, &mut backing, &mut p),
-        super::super::Response::Error(Status::Other)
-    ));
-    let w = backing.classic_with(&memory);
-    assert!(!session.pin.agreement_ready());
-    assert_eq!(session.pin.with_private(|private| *private), [0; 32]);
-    assert_eq!(session.pin.token().with_secret(|secret| *secret), [0; 32]);
-    assert_eq!(session.pin.token().permissions(), 0);
-    assert!(
-        w.key
-            .bytes
-            .iter()
-            .chain(w.input.iter())
-            .chain(w.output.iter())
-            .all(|&b| b == 0)
-    );
-    let Ok(super::super::Command::ClientPin(cp)) = command else {
-        panic!()
-    };
-    assert!(
-        cp.auth
-            .iter()
-            .chain(cp.new_pin.iter())
-            .chain(cp.pin_hash.iter())
-            .all(|&b| b == 0)
-    );
+fn a_lost_agreement_is_rejected_before_any_pin_charge_or_mutation() {
+    use shared_pin::request::Command as Pin;
+    for protocol in [wire::V1, wire::V2] {
+        for subcommand in [Pin::Set, Pin::Change, Pin::Token, Pin::TokenPermissions] {
+            let mut record = vec![0x42; RP_HASHES];
+            record[RETRIES..RP_HASHES].copy_from_slice(&[6, 4, 4, 0x00]);
+            let mut storage = Backend {
+                record: (subcommand != Pin::Set).then_some(record),
+                ..Backend::default()
+            };
+            let before = storage.record.clone();
+            let memory = Backend::default();
+            let mut p = Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
+                storage: &mut storage,
+                crypto: &mut Backend::default(),
+                device: &mut Backend::default(),
+                memory: &memory,
+            };
+            let mut session = Session::new();
+            session.pin_attempts.rejected(7);
+            session.pin_attempts.rejected(6);
+            let attempts = session.pin_attempts.remaining();
+            negotiate(&mut session);
+            session.revoke(&mut p);
+            // A grant issued later is unrelated to the lost key.
+            session
+                .pin
+                .with_token_secret_mut(|secret| secret.fill(0x99));
+            session.pin.start_token(PERMISSION_CONFIG, 0);
+            let mut backing = SessionWorkspace::new();
+            let mut command = Ok(super::super::Command::ClientPin(Parameters {
+                protocol,
+                subcommand: subcommand as u8,
+                agreement: [0x05; 64],
+                auth: [0x3a; 32],
+                new_pin: [0xaa; 80],
+                pin_hash: [0xbb; 32],
+                permissions: wire::PERMISSION_CREDENTIALS,
+                rp: [0x00; 254],
+                rp_len: 0,
+            }));
+            let response = session.execute(&mut command, &mut backing, &mut p);
+            assert!(matches!(
+                response,
+                super::super::Response::Error(Status::PinAuthInvalid)
+            ));
+            assert!(!session.pin.agreement_ready());
+            assert_eq!(session.pin_attempts.remaining(), attempts);
+            assert_eq!(session.pin.token().permissions(), PERMISSION_CONFIG);
+            assert_eq!((p.crypto.generated, p.crypto.agreed), (0, 0));
+            assert_eq!(p.crypto.decrypt_calls, 0);
+            let w = backing.classic_with(&memory);
+            assert!(
+                w.key
+                    .bytes
+                    .iter()
+                    .chain(w.input.iter())
+                    .chain(w.output.iter())
+                    .all(|&byte| byte == 0x00)
+            );
+            let Ok(super::super::Command::ClientPin(cp)) = command else {
+                panic!()
+            };
+            assert!(
+                cp.auth
+                    .iter()
+                    .chain(cp.new_pin.iter())
+                    .chain(cp.pin_hash.iter())
+                    .all(|&byte| byte == 0x00)
+            );
+            assert!(storage.retries_written.is_empty() && storage.replacements.is_empty());
+            assert_eq!(storage.record, before);
+        }
+    }
 }
 
 #[test]
@@ -691,6 +716,7 @@ fn cbc_and_rng_failures_preserve_durable_charge_and_erase_session_outputs() {
             session
                 .pin
                 .start_token(PERMISSION_CONFIG, session.pin.token().issued());
+            negotiate(&mut session);
             let mut backing = SessionWorkspace::new();
             let w = backing.classic_with(&memory);
             w.output.fill(0xee);
@@ -1001,6 +1027,7 @@ fn ecdh_failure_and_short_output_precede_internal_protocol_admission_and_kdf() {
             session
                 .pin
                 .start_token(PERMISSION_CONFIG, session.pin.token().issued());
+            negotiate(&mut session);
             let mut backing = SessionWorkspace::new();
             let workspace = backing.classic_with(&memory);
             workspace.output.fill(0xee);
@@ -1063,7 +1090,7 @@ fn ecdh_failure_and_short_output_precede_internal_protocol_admission_and_kdf() {
                     .chain(parameters.pin_hash.iter())
                     .all(|byte| *byte == 0x00)
             );
-            assert_eq!(crypto.generated, 1);
+            assert_eq!(crypto.generated, 0);
             assert_eq!(crypto.agreed, 1);
             assert_eq!(crypto.exported, 0);
             assert_eq!(crypto.sha_calls, 0);
@@ -1211,6 +1238,7 @@ fn wrong_pin_retains_standard_token_but_third_mismatch_blocks_its_use() {
                 memory: &memory,
             };
             for attempt in 1..=3 {
+                negotiate(&mut session);
                 let mut command = Ok(super::super::Command::ClientPin(Parameters {
                     protocol,
                     subcommand: wire::GET_TOKEN_PERMISSIONS,
@@ -1252,7 +1280,7 @@ fn wrong_pin_retains_standard_token_but_third_mismatch_blocks_its_use() {
                     ),
                     (0, 0)
                 );
-                assert_eq!(platform.crypto.generated, usize::from(attempt));
+                assert_eq!(platform.crypto.agreed, usize::from(attempt));
                 let result = session.authorize(
                     protocol,
                     &[0x3a; 32][..wire::auth_bytes(protocol)],
@@ -1308,7 +1336,7 @@ fn wrong_pin_retains_standard_token_but_third_mismatch_blocks_its_use() {
 
             // Connection cleanup erases both secrets without refunding the
             // power-cycle allowance held outside the shared connection owner.
-            session.reset(&memory);
+            session.revoke(&mut platform);
             assert!(session.pin_attempts.blocked());
             assert!(!session.pin.agreement_ready());
             assert_eq!(session.pin.with_private(|private| *private), [0x00; 32]);
@@ -1356,17 +1384,14 @@ fn reset_window_stays_closed_after_tick_wrap_and_session_reset() {
     // rejection before any PIN policy read, without performing a reset.
     for now in [10_000, 10_001, 1u64 << 32, (1u64 << 32) + 1] {
         device.now = now;
-        session.reset(&memory);
-        let response = session.execute(
-            &mut Ok(Command::Reset),
-            &mut workspace,
-            &mut Platform::<canokey_platform_api::BackendTypes<_, _, _, _>>::new(
-                &mut storage,
-                &mut crypto,
-                &mut device,
-                &memory,
-            ),
+        let mut platform = Platform::<canokey_platform_api::BackendTypes<_, _, _, _>>::new(
+            &mut storage,
+            &mut crypto,
+            &mut device,
+            &memory,
         );
+        session.revoke(&mut platform);
+        let response = session.execute(&mut Ok(Command::Reset), &mut workspace, &mut platform);
         let expected = if now == 10_000 {
             Status::Cancelled
         } else {

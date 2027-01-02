@@ -96,6 +96,8 @@ impl RegistryView<'_> {
                 if !crate::runtime::presence::strong(p.device) {
                     return Err(Sw::SECURITY_STATUS_NOT_SATISFIED);
                 }
+                #[cfg(feature = "ctap")]
+                self.ctap.revoke(p);
                 self.reset_sessions(p);
                 #[cfg(feature = "piv")]
                 crate::applets::piv::Piv::check_factory_reset(p)?;

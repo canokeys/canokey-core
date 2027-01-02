@@ -181,8 +181,8 @@ changing wire framing. CCID still accepts only short APDUs with chaining.
 
 HID and standalone extended FIDO over NFC also check the staging provider's
 capacity before acquiring scratch. On CIU both use `PKE_LEASE_CTAP`. Acquiring
-again as the same owner retains one lease. The caller must clear it before
-a single matching release. Response and native-message limits are independent.
+again fails even for the same owner. Clearing ends data access and permits
+one matching release. Response and native-message limits are independent.
 
 The owned parser reserves one algorithm slot per conservative 20 wire bytes.
 A minimal complete public-key parameter map is 22 bytes, so that capacity cannot

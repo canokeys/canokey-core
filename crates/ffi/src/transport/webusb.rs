@@ -23,6 +23,14 @@ use crate::transport::usb_locked;
 use canokey_core::runtime::owners::OWNER_WEBUSB;
 use canokey_core::runtime::webusb::{RESPONSE_LIMIT, Request, STATUS_PROCESSING, Transport};
 use canokey_protocol::usb::{EP0_PACKET_BYTES, Setup};
+// A malformed first command owns the error reply but cannot replace the card.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CardSession {
+    Idle,
+    Reserved,
+    Committed,
+}
+
 // Shared by EP0 IRQ and the main loop under the USB mask. Core runs with the
 // mask released and without a borrow of this structure.
 struct WebUsbState {
@@ -37,9 +45,7 @@ struct WebUsbState {
     // Completed IN bytes may yield immediately. The next foreground
     // service or CCID takeover must erase them before reusing the buffer.
     clear_reply: bool,
-    // The main loop reserves the session and publishes ownership changes.
-    session: bool,
-    prepare: bool,
+    session: CardSession,
     // A CCID header reserves RX until completion, timeout or reset.
     ccid_waiting: bool,
 }
@@ -52,8 +58,7 @@ static mut WEBUSB: WebUsbState = WebUsbState {
     cleanup: false,
     clear_input: false,
     clear_reply: false,
-    session: false,
-    prepare: false,
+    session: CardSession::Idle,
     ccid_waiting: false,
 };
 type Shared = [u8; crate::transport::ccid::SHARED_IO_BYTES];
@@ -80,16 +85,17 @@ impl WebUsbState {
 
     #[inline(always)]
     fn release(&mut self) {
-        self.session = false;
-        self.prepare = false;
+        self.session = CardSession::Idle;
         self.transport.reset();
     }
 
     fn invalidate(&mut self, deferred: bool) {
         // A reset can interrupt unrelated Core work. Only the foreground may
         // clear shared bytes and reset the applet session.
-        self.cleanup |= deferred || self.session || (!self.waiting && self.transport.busy());
-        self.clear_input |= self.session;
+        self.cleanup |= deferred
+            || self.session != CardSession::Idle
+            || (!self.waiting && self.transport.busy());
+        self.clear_input |= self.session != CardSession::Idle;
         self.waiting = false;
         self.discard_packet();
         // Keep the visible status until lifecycle cleanup, but cancel a live
@@ -104,10 +110,9 @@ impl WebUsbState {
         if self.waiting || matches!(self.transport.status(), STATUS_SENDING | STATUS_RECEIVING) {
             // A superseding SETUP cancels just the byte transfer. An earlier
             // SELECT/PIN or retained command/response chain stays valid.
-            self.clear_input |= self.session && !self.waiting;
-            if self.prepare {
-                self.session = false;
-                self.prepare = false;
+            self.clear_input |= self.session != CardSession::Idle && !self.waiting;
+            if self.session == CardSession::Reserved {
+                self.session = CardSession::Idle;
             }
             self.waiting = false;
             self.discard_packet();
@@ -136,7 +141,10 @@ impl WebUsbState {
     }
 
     fn apdu_reserved(&self) -> bool {
-        self.cleanup || self.clear_input || self.session || self.transport.busy()
+        self.cleanup
+            || self.clear_input
+            || self.session != CardSession::Idle
+            || self.transport.busy()
     }
 
     #[cfg(any(feature = "ctap", test))]
@@ -148,7 +156,7 @@ impl WebUsbState {
         !self.cleanup
             && !self.clear_input
             && !self.waiting
-            && self.session
+            && self.session != CardSession::Idle
             && self.transport.completed_transaction()
     }
 
@@ -169,10 +177,11 @@ impl WebUsbState {
                 self.transport.reset();
                 return Packet::Reject;
             }
-            self.prepare |= !self.session;
-            self.session = true;
+            if self.session == CardSession::Idle {
+                self.session = CardSession::Reserved;
+            }
         }
-        if !self.session {
+        if self.session == CardSession::Idle {
             return Packet::None;
         }
         if self.packet_length == 0 {
@@ -201,11 +210,11 @@ impl WebUsbState {
     // Keep admission temporaries off the stack during the subsequent Core call.
     #[inline(never)]
     fn command(&mut self) -> Option<(usize, bool)> {
-        if !self.session {
+        if self.session == CardSession::Idle {
             return None;
         }
         let length = self.transport.execute()?;
-        Some((length, core::mem::take(&mut self.prepare)))
+        Some((length, self.session == CardSession::Reserved))
     }
 
     fn publish(&mut self, n: usize, now: u32) {
@@ -329,7 +338,7 @@ pub(super) fn blocks_keyboard() -> bool {
     })
 }
 
-/// HID can use a free bus or borrow a completed session without revoking grants.
+/// HID may borrow a completed card session. Core decides which grants survive.
 #[cfg(any(feature = "ctap", test))]
 pub(super) fn allows_hid() -> bool {
     snapshot(|s| !s.reserved || s.can_yield)
@@ -368,9 +377,10 @@ pub(super) fn release_ccid() {
 /// with no retained Core workspace can be released. A free bus needs no reset.
 pub(super) fn commit_ccid<P: Provider>(turn: &mut Foreground<'_, P>) -> bool {
     let claim = |bus: &mut Bus| {
-        let reset = ccid_claimable(bus)?;
-        let clear = reset && core::mem::take(&mut bus.web().clear_reply);
-        if reset {
+        let release = ccid_claimable(bus)?;
+        let reset = release && bus.web().session == CardSession::Committed;
+        let clear = release && core::mem::take(&mut bus.web().clear_reply);
+        if release {
             bus.web().release();
         }
         Some((reset, clear))
@@ -446,7 +456,7 @@ unsafe fn take_command(bus: &mut Bus) -> Option<(usize, bool)> {
     let admission = waiting.then(|| {
         // SAFETY: Release WebUSB before asking CCID, which can query Core or
         // take a nested USB snapshot. The serialized foreground owns all classes.
-        let idle = session || unsafe { ck_ccid_idle() != 0 };
+        let idle = session != CardSession::Idle || unsafe { ck_ccid_idle() != 0 };
         #[cfg(feature = "usb-hid")]
         // SAFETY: No HID link borrow is live during foreground admission.
         let idle = idle && unsafe { ck_hid_busy() == 0 };
@@ -486,19 +496,20 @@ pub unsafe fn poll<P: Provider>() {
     let Some((length, prepare)) = usb_locked(|| unsafe { enter(|bus| take_command(bus)) }) else {
         return;
     };
-    if prepare {
-        // SAFETY: This session now owns the foreground, with no Core borrow.
-        unsafe { ck_core_reset::<P>() };
-    }
     // SAFETY: Execution leases the shared allocation until finish. An IRQ can
     // cancel the command but only the main loop may clear its input.
     let buffer =
         unsafe { &mut *crate::transport::ccid::ck_ccid_response_buffer().cast::<Shared>() };
-    let n = if canokey_protocol::apdu::parse(&buffer[..length]).is_err() {
+    let malformed = canokey_protocol::apdu::parse(&buffer[..length]).is_err();
+    let n = if malformed {
         // Malformed input must not cancel an earlier FIDO chain.
         buffer[..2].copy_from_slice(&canokey_protocol::response::StatusWord::WRONG_LENGTH.bytes());
         2
     } else {
+        if prepare {
+            // SAFETY: Only a complete valid envelope commits the handoff.
+            unsafe { ck_core_reset::<P>() };
+        }
         let run = |mut turn: Foreground<'_, P>| {
             P::with_usb_activity(|| exchange(&mut turn, buffer, length))
         };
@@ -514,6 +525,9 @@ pub unsafe fn poll<P: Provider>() {
     canokey_platform_api::MemoryBackend.wipe(&mut buffer[n..]);
     let publish = |bus: &mut Bus| {
         let now = bus.web_now();
+        if !malformed {
+            bus.web().session = CardSession::Committed;
+        }
         bus.web().publish(n, now);
     };
     // SAFETY: The shared buffer borrow ended before masked publication.

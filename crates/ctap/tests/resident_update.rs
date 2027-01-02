@@ -220,7 +220,8 @@ fn faults<const BUFFERED: bool>() {
             Err(Error::Mutation)
         );
         assert_eq!(store.published, old);
-        assert_eq!(store.aborts, usize::from(BUFFERED));
+        // Failed stage_begin did not grant a lease.
+        assert_eq!(store.aborts, usize::from(BUFFERED && fault > 1));
     }
     for fault in 1..=successful.reads {
         let mut store = Store::<BUFFERED>::new(old.clone());
@@ -413,7 +414,8 @@ fn stage_faults<const BUFFERED: bool>() {
         );
         assert_eq!(store.published, old);
         assert_eq!(store.mutations, fault, "failed staging must not retry");
-        assert_eq!(store.aborts, usize::from(BUFFERED));
+        // Failed stage_begin did not grant a lease.
+        assert_eq!(store.aborts, usize::from(BUFFERED && fault > 1));
         store.stage_abort();
         assert!(store.staged.is_empty());
         assert!(!store.leased);

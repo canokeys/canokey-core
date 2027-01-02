@@ -67,7 +67,9 @@ a buffer. Submission checks the mailbox generation under the mask again.
 Reset and WebUSB queries copy flags under the USB mask and release the
 controller borrow before reading the snapshot. The HID poller can finish a
 reply and start a new command in one turn. Before the new command borrows
-the workspace, `Scratch::begin` checks WebUSB, CCID and Core under one mask.
+staging, `Scratch::begin` checks WebUSB and CCID under one USB mask.
+Only a complete CBOR message requests the Core workspace. A long PING
+can use PKE without borrowing that workspace.
 CCID checks and releases a completed WebUSB session in one masked operation.
 
 A relaxed atomic load answers a single question such as "is a packet queued?"
@@ -79,6 +81,72 @@ arriving after an empty snapshot waits for the next poll.
 and a full-width start tick. Only the foreground updates or samples them.
 An off interval still belongs to WINK. At expiry the foreground returns the LED
 to idle policy once. A touch clears WINK before the board samples presence.
+
+## Authorization and resource lifetime
+
+The [runtime owner](../../crates/core/src/runtime/engine.rs) routes commands.
+It cannot establish whether a token is valid or a buffer is free. Check each
+lifetime separately.
+
+- The CTAP applet holds one authorization session and the link, HID or APDU,
+  that established it. `Session::revoke` ends it by erasing every state that a
+  later command could resume. Use needs no generation check. Only the
+  foreground revokes.
+- A native `HidLease` identifies one loan of the shared workspace. The parser
+  reserves a free generation after checking chains, replies, PASS output and
+  each applet's `retained` policy. A failed staging read closes that loan.
+  Successful parsing of the transport frame releases PKE before committing
+  the handoff and executing CTAP, including CTAP command errors. A response
+  can be read only in the response phase. Closing consumes the matching lease.
+- An endpoint generation identifies the hardware transfer. An IRQ can
+  invalidate it while Core is busy. Block new work until foreground reset
+  service has retired the affected state. Keep IN bytes until completion or
+  controller cancellation even if the authorization has expired.
+
+| Foreground event | CTAP authorization and cursors | Workspace and response | Other APDU grants |
+| --- | --- | --- | --- |
+| Same-link CTAP command | Check command rules and deadlines | Acquire for this command | Follow selected applet policy |
+| New HID CID, INIT or control traffic | Preserve | Apply framing rules. Long PING or WINK may need staging only | Preserve |
+| APDU to native HID commit | Revoke an APDU session before CTAP execution. Preserve a HID session | Use reserved parser, then response lease | Retain idle card context |
+| Native HID to APDU commit | Preserve, but abort an unfinished largeBlob upload | Require native lease closed | Restore retained context unless revoked |
+| CTAP command over APDU | Revoke a HID session before CTAP execution | Acquire for this command | Follow selected applet policy |
+| SELECT of another applet | Revoke an APDU session. Preserve a HID session | Close the old applet and wipe | Reset the old applet |
+| Busy, foreign owner or refused reservation | Preserve | Preserve current chain, source and loan | Preserve |
+| HID `SET_INTERFACE` with any owner | Revoke even after APDU restoration | Close native loan only. Preserve APDU GET RESPONSE | Preserve |
+| Reset of retained APDU interface during HID | Keep current native session until handoff | Finish native loan first | Mark revoked now, reset before next APDU |
+| USB bus reset or reconfiguration | Revoke | Cancel affected endpoint transfers and reset Core | Reset |
+| Accepted CCID slot power change or new NFC activation | Revoke with card session | Retire old card input and reply | Reset |
+
+An APDU GET RESPONSE drains a result already authorized for that APDU.
+GetNextAssertion and enumeration instead request **new** results. A HID
+reset must block these operations even when the APDU result remains readable.
+See [CTAP session rules](../applets/ctap.md#ownership-and-streaming).
+
+### Long-lived RAM and resource inventory
+
+Update this table and the [registry](../../crates/core/src/runtime/registry.rs)
+when adding state that survives an entry point. An applet must declare any
+shared backing retained after its last response byte. See [buffer owners](#what-a-borrow-protects)
+for the separate lifetime of endpoint buffers and NFC retransmissions.
+
+| State and creator | Check before use | Retirement and cleanup |
+| --- | --- | --- |
+| ClientPIN agreement, token, RP binding and clocks | A live key for decapsulation. Token lifetime, permissions, scope and MAC | `Session::revoke` wipes the private owner. Expiry and consumption apply the token rules |
+| GetAssertion candidates, client hash and prepared hmac-secret | `IdleWindow` checks inactivity. Check remaining count and UV token lifetime | `Assertion::clear` on abandonment, error or revocation. Refresh after successful signing |
+| Credential Management RP and credential cursors | Check token expiry before cursor mode | Replace `Cursor` on incompatible command, expiry, failure or revocation |
+| largeBlob upload, digest and checksum | Offset zero acquires a storage stage. Check token if required, offset and length | Commit after checksum validation. `abort_blob` aborts digest and stage on failure, revocation or the next APDU handoff. Both paths wipe upload secrets |
+| makeCredential pending resident registration and signing seed | Only the executing command may publish after preparation and cancellation checks | `pending_registration.finish` commits or aborts before first output. `Applet::close` aborts unpublished work and closes the stream |
+| PIN failure counts and presence attempts | ClientPIN checks durable and power-cycle limits. Applets consume presence for the current operation | Transport resets never replenish retries. Successful verification restores retries. Consume the attempt before PASS output |
+| ADMIN PIN grant and transaction | ADMIN verification sets the grant. Check it on privileged commands | Registry session reset clears the grant and aborts the transaction. A native loan preserves it |
+| PIV PIN, management challenge, management grant and touch cache | VERIFY and GENERAL AUTHENTICATE set state. Check mode, key policy and time | `auth_clear`, PIN policy and deselection retire state |
+| PIV SM2 agreement and pending key stream | Check slot and phase. Agreement retains workspace even after reply. Stream holds input or response | `clear_agreement`, `close_external` and deselection wipe backing and retire pending publication |
+| OpenPGP VERIFY grants, touch cache, import and certificate position | Check key role, touch policy, selected occurrence and active chain or response | `abort_transaction` closes staging. Reset or selection loss retires grants and touch state |
+| OATH SELECT challenge, verification, page and cursor | Check validation and current operation before continuing | `Oath::reset` wipes command and resets authentication and response state |
+| NDEF selected file and write offset | SELECT and UPDATE establish file, permissions and bounds | Abort write on chain failure. Poweroff or selection loss drops the selector |
+| PASS queued keyboard output | Touch flow checks configuration, presence and busy state | Drain on delivery. Inhibit and erase on reset |
+| APDU chain, parser, response source and shared crypto backing | Engine checks owner, active frame, remaining bytes and backing variant | Abort input and close source on replacement, failure or reset. Release primitives before wiping shared memory |
+| HID or NFC staged PKE bytes | Exclusive acquisition even for the same owner. Only a live staging loan permits access | Clear before matching release on completion or abort. Clear ends access |
+| Unpublished storage stage | Only successful begin or batch reservation permits append, commit or abort | Commit or abort before reuse. A refused acquisition leaves the original stage intact |
 
 ## USB endpoint ownership
 
@@ -96,19 +164,19 @@ can be rearmed by the class receive entry point. EP0 belongs to control traffic.
 
 ## CCID command and reset
 
-[WebUSB admission](../../crates/ffi/src/transport/webusb.rs) distinguishes borrowing
-a completed session from replacing it. HID can borrow without revoking selection.
-For a CCID transfer header, the foreground reserves CCID RX under the USB mask
-without releasing the previous owner; new WebUSB commands wait until that
-reservation ends. A complete short APDU or power request repeats the ownership
-check before commit. A free bus needs no reset. A completed session can yield
-only if Core has no retained workspace. Release the old WebUSB reservation under
-the same mask, then drop the mask and reset Core. Otherwise reject the request
-as busy. APDU preparation finishes before reply storage selection: only a
-committed transfer uses the shared allocation, while other replies use the
-independent control buffer. Execution, timeout and reset release CCID RX.
+[WebUSB admission](../../crates/ffi/src/transport/webusb.rs) tracks three
+states. The first accepted OUT packet reserves the shared buffer. Only a
+valid APDU commits the session. A malformed first command may return an
+error but cannot replace the previous card context.
 
-An **epoch** is a counter incremented when a class resets. It identifies the
+A complete CCID header reserves RX under the USB mask and blocks new
+WebUSB commands. A valid short APDU or power request checks ownership
+again before commit. If Core can yield, release the completed WebUSB
+reservation under the mask. Outside the mask, reset Core only for a
+committed WebUSB session. Refused CCID replies use the independent control
+buffer. Execution, timeout and reset release CCID RX.
+
+A **mailbox epoch** advances when a class resets. It identifies the
 controller state that admitted a command. The CCID poll keeps the epoch it
 validated in `synchronize`. Substituting a newer one after a reset could make
 an old reply appear current.

@@ -24,14 +24,15 @@ pub trait Backend {
     fn stage_begin(&mut self) -> Result<(), Self::Error>;
     fn stage_append(&mut self, value: &[u8]) -> Result<(), Self::Error>;
     fn stage_commit(&mut self) -> Result<(), Self::Error>;
-    /// Buffered publication calls this after stage_parts or commit failure.
+    /// Buffered publication aborts only after successful stage acquisition.
     /// Streamed owners must close handles on every IO return themselves.
     fn stage_abort(&mut self);
 
     fn stage_parts(&mut self, parts: &[&[u8]]) -> Result<(), Self::Error> {
         self.stage_begin()?;
         for part in parts {
-            self.stage_append(part)?;
+            self.stage_append(part)
+                .inspect_err(|_| self.stage_abort())?;
         }
         Ok(())
     }
@@ -127,12 +128,7 @@ fn update<B: Backend>(
         let before = replacement.offset - HEADER_BYTES;
         Replacement::set_length(&mut header, member, value.len());
         backend.prepare(replacement.total_bytes)?;
-        let result =
-            backend.stage_parts(&[&header, &scratch[..before], value, &scratch[before..used]]);
-        if result.is_err() {
-            backend.stage_abort();
-        }
-        result
+        backend.stage_parts(&[&header, &scratch[..before], value, &scratch[before..used]])
     } else {
         let lengths: [usize; MEMBERS] = core::array::from_fn(|peer| member_length(&header, peer));
         Replacement::set_length(&mut header, member, value.len());

@@ -108,16 +108,16 @@ pub trait OwnerPolicy {
 /// Optional product handoff metadata; () allocates no state or behavior.
 pub trait Handoff {
     const INITIAL: Self;
-    fn recover<C, R: Dispatch<C>>(
-        &mut self,
-        owner: &mut Option<u8>,
-        router: &mut R,
-        context: &mut C,
-    );
+    /// Evaluate the prospective owner without releasing any current resources.
+    fn recovered_owner(&self, owner: Option<u8>) -> Option<u8> {
+        owner
+    }
+    /// Apply side effects only after owner and envelope admission.
+    fn recover<C, R: Dispatch<C>>(&mut self, owner: Option<u8>, router: &mut R, context: &mut C);
 }
 impl Handoff for () {
     const INITIAL: Self = ();
-    fn recover<C, R: Dispatch<C>>(&mut self, _: &mut Option<u8>, _: &mut R, _: &mut C) {}
+    fn recover<C, R: Dispatch<C>>(&mut self, _: Option<u8>, _: &mut R, _: &mut C) {}
 }
 
 struct RoutedSource<'a, R, C>(&'a mut R, &'a mut C);
@@ -312,7 +312,9 @@ impl<R: Dispatch<C>, P: OwnerPolicy, H: Handoff, C> crate::nfc::request::Admissi
     for NfcAdmission<'_, R, P, H, C>
 {
     fn begin(&mut self, header: Header) -> Result<(), Sw> {
-        if self.runtime.owner.is_some_and(|owner| owner != P::NFC) {
+        if self.runtime.router.native_pending()
+            || self.runtime.owner.is_some_and(|owner| owner != P::NFC)
+        {
             return Err(Sw::CONDITIONS_NOT_SATISFIED);
         }
         if !header.is_get_response() {
@@ -429,13 +431,16 @@ impl<R: Router, P: OwnerPolicy, H: Handoff> Runtime<R, P, H> {
         self.close_response(p);
         self.abort_input(p);
     }
-    // Share the generic cleanup path across transport reset and CTAP preemption.
     #[inline(never)]
     pub fn reset<C>(&mut self, p: &mut C)
     where
         R: Dispatch<C>,
     {
-        self.close_and_abort(p);
+        // A native reservation excludes both APDU input and response. Its
+        // stream must be retired before any applet can change workspace views.
+        if !self.router.native_pending() {
+            self.close_and_abort(p);
+        }
         self.router.reset(p);
         self.owner = None;
         self.handoff = H::INITIAL;
@@ -452,27 +457,31 @@ impl<R: Router, P: OwnerPolicy, H: Handoff> Runtime<R, P, H> {
     where
         R: Dispatch<C>,
     {
-        // Native HID execution yields the shared workspace, retaining the
-        // APDU selection and authorization held before it borrowed the Core.
-        self.handoff.recover(&mut self.owner, &mut self.router, p);
-        if owner == P::INVALID || self.owner.is_some_and(|current| current != owner) {
+        // Check the prospective owner before applying product-specific
+        // revocation or restoring a suspended card session.
+        if owner == P::INVALID
+            || self.router.native_pending()
+            || self
+                .handoff
+                .recovered_owner(self.owner)
+                .is_some_and(|current| current != owner)
+        {
             return Err(Sw::CONDITIONS_NOT_SATISFIED);
         }
+        let Ok(frame) = apdu::FrameDecoder::new(total) else {
+            if self.owner == Some(owner) {
+                self.close_and_abort(p);
+            }
+            return Err(Sw::WRONG_LENGTH);
+        };
+        self.handoff.recover(self.owner, &mut self.router, p);
         self.owner = Some(owner);
         if self.frame.is_some() {
             self.abort_input(p);
         }
         self.route = FrameRoute::None;
-        match apdu::FrameDecoder::new(total) {
-            Ok(frame) => {
-                self.frame = Some(frame);
-                Ok(())
-            }
-            Err(_) => {
-                self.close_and_abort(p);
-                Err(Sw::WRONG_LENGTH)
-            }
-        }
+        self.frame = Some(frame);
+        Ok(())
     }
     /// Reject an envelope without dispatching it. NFC clears FIDO input and
     /// output, but leaves other applets' command cursors untouched.
@@ -480,7 +489,7 @@ impl<R: Router, P: OwnerPolicy, H: Handoff> Runtime<R, P, H> {
     where
         R: Dispatch<C>,
     {
-        if self.owner.is_none_or(|current| current == owner) {
+        if !self.router.native_pending() && self.owner.is_none_or(|current| current == owner) {
             if owner == P::NFC && self.router.retain_nfc_input() {
                 self.close_response(p);
             } else {
@@ -588,12 +597,14 @@ impl<R: Router, P: OwnerPolicy, H: Handoff> Runtime<R, P, H> {
     where
         R: Dispatch<C>,
     {
-        let info = match self.frame.as_ref().and_then(|frame| frame.finish().ok()) {
-            Some(info) => info,
-            None => {
-                self.close_and_abort(p);
-                return Reply::Status(Sw::WRONG_LENGTH);
-            }
+        // A rejected or already retired frame owns no input to abort. Its
+        // workspace may have been lent to a native parser in the meantime.
+        let Some(frame) = self.frame.as_ref() else {
+            return Reply::Status(Sw::WRONG_LENGTH);
+        };
+        let Ok(info) = frame.finish() else {
+            self.close_and_abort(p);
+            return Reply::Status(Sw::WRONG_LENGTH);
         };
         self.frame = None;
         let route = core::mem::replace(&mut self.route, FrameRoute::None);
@@ -644,8 +655,12 @@ impl<R: Router, P: OwnerPolicy, H: Handoff> Runtime<R, P, H> {
     where
         R: Dispatch<C>,
     {
+        if let Err(sw) = self.begin_frame(owner, total, p) {
+            // A rejected source must still close, without inspecting or
+            // cancelling the frame that blocked admission.
+            return (Reply::Status(source.close().err().unwrap_or(sw)), None);
+        }
         let result = (|| {
-            self.begin_frame(owner, total, p)?;
             // Bounded streaming chunk; independent of APDU length and applet buffers.
             let mut window = [0; 64];
             let mut remaining = total;
@@ -674,8 +689,8 @@ impl<R: Router, P: OwnerPolicy, H: Handoff> Runtime<R, P, H> {
         let reply = match result {
             Ok(()) => self.end_frame(p),
             Err(sw) => {
-                // A rejected foreign owner must not abort the current owner's work.
-                if self.owner == Some(owner) {
+                // feed_frame already closes its own failed input.
+                if self.frame.is_some() {
                     self.close_and_abort(p);
                 }
                 Reply::Status(sw)
@@ -730,7 +745,10 @@ impl<R: Router, P: OwnerPolicy, H: Handoff> Runtime<R, P, H> {
             pressed,
             now,
             ready,
-            self.frame.is_some() || self.chain.active() || self.response.active(),
+            self.frame.is_some()
+                || self.chain.active()
+                || self.response.active()
+                || self.router.native_pending(),
             p,
         )
     }

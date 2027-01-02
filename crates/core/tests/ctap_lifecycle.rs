@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #![cfg(feature = "ctap")]
-use canokey_core::{Core, applets::ctap::Request, platform_api::*};
+use canokey_core::{Core, platform_api::*};
 #[allow(dead_code)]
 mod support;
 
@@ -99,8 +99,6 @@ impl Storage for Store {
     }
 }
 fn run(core: &mut Core, request: &[u8], device: &mut DeviceState, storage: &mut Store) -> u8 {
-    let mut parser = Request::new();
-    parser.consume(request);
     let mut crypto = support::Backend::default();
     let mut p = Platform::<canokey_platform_api::BackendTypes<_, _, _, _>> {
         device,
@@ -108,9 +106,8 @@ fn run(core: &mut Core, request: &[u8], device: &mut DeviceState, storage: &mut 
         crypto: &mut crypto,
         memory: &support::Backend::default(),
     };
-    assert_eq!(core.execute_ctap(parser.finish(), &mut p), 1);
-    let mut status = [0];
-    core.read_ctap(0, &mut status, &mut p).unwrap();
+    let status = support::execute(core, &[request], &mut p);
+    assert_eq!(status.len(), 1);
     assert_eq!(device.led, device.idle_led);
     assert!(!device.waiting);
     status[0]
@@ -269,12 +266,9 @@ fn credential_scan_errors_do_not_publish_or_cache_capacity() {
             device: &mut support::Backend::default(),
             memory: &support::Backend::default(),
         };
-        core.begin_ctap(&mut p);
-        let n = core.execute_ctap(Ok(canokey_core::applets::ctap::Command::GetInfo), &mut p);
-        let mut response = vec![0; n];
-        core.read_ctap(0, &mut response, &mut p).unwrap();
+        let response = support::execute(&mut core, &[&[0x04]], &mut p);
         if matches!(result, Err(StorageError::Missing)) {
-            assert!(n > 256 && response[0] == 0);
+            assert!(response.len() > 256 && response[0] == 0);
             if baseline.is_empty() {
                 baseline = response;
             } else {
@@ -283,6 +277,116 @@ fn credential_scan_errors_do_not_publish_or_cache_capacity() {
         } else {
             assert_eq!(response, [0x7f]);
         }
-        core.close_ctap(&mut p);
+    }
+}
+
+#[test]
+fn stale_native_lease_cannot_touch_a_replacement_or_preempt_its_response() {
+    use canokey_core::runtime::owners::{OWNER_CCID, OWNER_INVALID, OWNER_WEBUSB};
+    let mut core = Core::new();
+    support::with_platform(&mut support::Backend::default(), |p| {
+        // Retain the FIDO APDU applet so that a stray end_frame would
+        // otherwise cancel the native CBOR parser in the same workspace.
+        let select = core.receive(OWNER_CCID, b"\x00\xa4\x04\x00\x08\xf0CANOFID\x00", p);
+        assert_eq!(core.transmit(select, &mut [0; 10], p).unwrap(), 10);
+        core.begin_frame(OWNER_CCID, 4, p).unwrap();
+        assert!(core.begin_ctap(p).is_none());
+        core.abort_request(OWNER_CCID, p);
+        let old = core.begin_ctap(p).unwrap();
+        assert!(core.finish_hid_request(&old, p).is_err());
+        core.consume_hid_request(&old, &[0x04]).unwrap();
+        assert!(core.begin_ctap(p).is_none());
+        assert!(core.begin_frame(OWNER_CCID, 4, p).is_err());
+        assert_eq!(core.owner(), Some(OWNER_CCID));
+        core.reset_hid(p);
+
+        let current = core.begin_ctap(p).unwrap();
+        assert!(core.consume_hid_request(&old, &[0x08]).is_err());
+        core.consume_hid_request(&current, &[0x04]).unwrap();
+        assert!(core.begin_frame(OWNER_CCID, 4, p).is_err());
+        core.end_frame(p);
+        assert!(core.finish_hid_request(&old, p).is_err());
+        assert!(core.finish_hid_request(&current, p).unwrap() > 256);
+        assert!(core.finish_hid_request(&current, p).is_err());
+        let mut byte = [0xff];
+        assert!(core.read_ctap(&old, 0, &mut byte, p).is_err());
+        assert_eq!(byte, [0xff]);
+        core.close_ctap(old, p);
+        assert!(core.begin_frame(OWNER_CCID, 4, p).is_err());
+        core.read_ctap(&current, 0, &mut byte, p).unwrap();
+        assert_eq!(byte, [0]);
+        core.close_ctap(current, p);
+
+        let native = core.owner();
+        for (owner, length) in [(OWNER_INVALID, 4), (OWNER_WEBUSB, 4), (OWNER_CCID, 0)] {
+            assert!(core.begin_frame(owner, length, p).is_err());
+            assert_eq!(core.owner(), native);
+        }
+        core.begin_frame(OWNER_CCID, 4, p).unwrap();
+        assert_eq!(core.owner(), Some(OWNER_CCID));
+    });
+}
+
+#[test]
+fn hid_agreement_survives_card_commands_but_not_apdu_fido_or_reset() {
+    use canokey_core::runtime::owners::OWNER_CCID;
+    // ClientPIN protocol 2 getKeyAgreement, native and in a FIDO APDU.
+    const AGREEMENT: &[u8] = &[0x06, 0xa2, 0x01, 0x02, 0x02, 0x02];
+    const AGREEMENT_APDU: &[u8] = b"\x80\x10\x00\x00\x06\x06\xa2\x01\x02\x02\x02\x00";
+    const SELECT_FIDO: &[u8] = b"\x00\xa4\x04\x00\x08\xf0CANOFID\x00";
+    const SELECT_UNKNOWN: &[u8] = b"\x00\xa4\x04\x00\x05\xa1\x02\x03\x04\x05";
+    const SELECT_OATH: &[u8] = b"\x00\xa4\x04\x00\x07\xa0\x00\x00\x05\x27\x21\x01";
+    const GET_DATA: &[u8] = b"\x00\xca\x00\x00\x00";
+    fn card(core: &mut Core, apdu: &[u8], p: &mut Platform<'_, impl Backends>) {
+        let mut reply = core.receive(OWNER_CCID, apdu, p);
+        let mut out = [0; 258];
+        loop {
+            let n = core.transmit(reply, &mut out, p).unwrap();
+            if out[n - 2] != 0x61 {
+                break;
+            }
+            reply = core.receive(OWNER_CCID, b"\x00\xc0\x00\x00\x00", p);
+        }
+    }
+    // Each new private key proves that the previous session was revoked.
+    for (apdus, keys) in [
+        (&[][..], 1),
+        (&[GET_DATA][..], 1),
+        (&[SELECT_UNKNOWN], 1),
+        (&[SELECT_OATH, GET_DATA], 1),
+        (&[SELECT_FIDO], 1),
+        (&[SELECT_FIDO, SELECT_UNKNOWN], 1),
+        (&[SELECT_FIDO, SELECT_OATH], 1),
+        // The card client and the next HID client each need their own key.
+        (&[SELECT_FIDO, AGREEMENT_APDU], 3),
+        (&[SELECT_FIDO, AGREEMENT_APDU, AGREEMENT_APDU], 3),
+        (&[SELECT_FIDO, AGREEMENT_APDU, SELECT_OATH], 3),
+    ] {
+        let mut backend = support::Backend::default();
+        support::with_platform(&mut backend, |p| {
+            let mut core = Core::new();
+            assert_eq!(support::execute(&mut core, &[AGREEMENT], p)[0], 0);
+            for apdu in apdus {
+                card(&mut core, apdu, p);
+            }
+            assert_eq!(support::execute(&mut core, &[AGREEMENT], p)[0], 0);
+        });
+        assert_eq!(backend.generated, keys, "{apdus:02x?}");
+    }
+    type Reset = fn(&mut Core);
+    let resets: [Reset; 2] = [
+        |core| support::with_platform(&mut support::Backend::default(), |p| core.reset_hid(p)),
+        |core| support::with_platform(&mut support::Backend::default(), |p| core.reset(p)),
+    ];
+    for reset in resets {
+        let mut backend = support::Backend::default();
+        let mut core = Core::new();
+        support::with_platform(&mut backend, |p| {
+            support::execute(&mut core, &[AGREEMENT], p);
+            card(&mut core, GET_DATA, p);
+            reset(&mut core);
+            support::execute(&mut core, &[AGREEMENT], p);
+        });
+        assert_eq!(backend.generated, 2);
     }
 }

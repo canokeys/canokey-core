@@ -5,15 +5,24 @@ use crate::{platform_api::Platform, runtime::workspace::SessionWorkspace};
 use canokey_platform_api::Device as _;
 use canokey_protocol::response::StatusWord as Sw;
 
+/// The link whose commands established the current authorization session.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Link {
+    Hid,
+    Apdu,
+}
+
 pub struct Applet {
     pub(super) response: Response,
     pub(super) session: Session,
+    link: Link,
 }
 impl Applet {
     pub const fn new() -> Self {
         Self {
             response: Response::Constant(&[]),
             session: Session::new(),
+            link: Link::Hid,
         }
     }
     #[cfg(feature = "pass")]
@@ -36,34 +45,83 @@ impl Applet {
         self.session.install();
         Ok(())
     }
-    pub fn reset(
+    /// Leaving the FIDO card applet ends an APDU session. A HID session does
+    /// not depend on card selection and survives.
+    pub(crate) fn deselect(
         &mut self,
         w: &mut SessionWorkspace,
         p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) {
-        self.session.abort_blob(p);
-        self.session.reset(p.memory);
+        if self.link == Link::Apdu {
+            self.revoke(p);
+        }
         self.close(w, p);
+    }
+    /// Card commands may use the storage stage and digest held by an
+    /// unfinished largeBlob upload. Release both, but keep the authorization.
+    pub(crate) fn release_shared(
+        &mut self,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
+    ) {
+        self.session.abort_blob(p);
+    }
+    // Never borrow the response or the shared workspace here. An APDU
+    // may still be reading a prepared result during a HID class reset.
+    pub(crate) fn revoke(&mut self, p: &mut Platform<'_, impl crate::platform_api::Backends>) {
+        self.session.revoke(p);
     }
     pub fn cancel_command(&mut self, w: &mut SessionWorkspace) {
         // GET RESPONSE abandons input chaining while retaining response backing.
         w.cancel_ctap_request();
     }
-    pub(crate) fn finish_hid(
-        &mut self,
-        w: &mut SessionWorkspace,
-        p: &mut Platform<'_, impl crate::platform_api::Backends>,
-    ) -> usize {
-        self.finish_hid_command(w, p);
-        self.complete(w, p)
-    }
     #[inline(never)]
-    fn finish_hid_command(
+    pub(crate) fn begin_request(
         &mut self,
         w: &mut SessionWorkspace,
         p: &mut Platform<'_, impl crate::platform_api::Backends>,
     ) {
-        let mut command = w.ctap_request_with(p.memory).finish();
+        self.close(w, p);
+        w.wipe_active(p.memory);
+        *w = SessionWorkspace::CtapRequest(super::Request::new());
+    }
+    #[inline(never)]
+    pub fn consume(&mut self, bytes: &[u8], w: &mut SessionWorkspace) -> Result<(), Sw> {
+        let SessionWorkspace::CtapRequest(request) = w else {
+            return Err(Sw::CONDITIONS_NOT_SATISFIED);
+        };
+        request.consume(bytes);
+        Ok(())
+    }
+    // Both transports must validate the parser before committing a handoff.
+    pub(crate) fn has_request(w: &SessionWorkspace) -> bool {
+        matches!(w, SessionWorkspace::CtapRequest(request) if request.command.is_some())
+    }
+    #[inline(always)]
+    pub(crate) fn finish_request(
+        &mut self,
+        link: Link,
+        w: &mut SessionWorkspace,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
+    ) -> usize {
+        // HID and APDU clients never share tokens, agreements or cursors.
+        if self.link != link {
+            self.revoke(p);
+            self.link = link;
+        }
+        self.finish_command(w, p);
+        self.complete(w, p)
+    }
+    // Drop the decoded command before allocating the PQ initialization frame.
+    #[inline(never)]
+    fn finish_command(
+        &mut self,
+        w: &mut SessionWorkspace,
+        p: &mut Platform<'_, impl crate::platform_api::Backends>,
+    ) {
+        let SessionWorkspace::CtapRequest(request) = w else {
+            unreachable!() // Both callers checked has_request before committing.
+        };
+        let mut command = request.finish();
         self.dispatch(&mut command, w, p);
     }
     pub(super) fn dispatch(
@@ -74,15 +132,8 @@ impl Applet {
     ) {
         self.response = self.session.execute(command, w, p);
     }
-    pub fn execute(
-        &mut self,
-        command: &mut Result<super::Command, super::Status>,
-        w: &mut SessionWorkspace,
-        p: &mut Platform<'_, impl crate::platform_api::Backends>,
-    ) -> usize {
-        self.dispatch(command, w, p);
-        self.complete(w, p)
-    }
+    // Keep response preparation scratch off the command execution path.
+    #[inline(never)]
     pub(super) fn complete(
         &mut self,
         w: &mut SessionWorkspace,
@@ -90,15 +141,6 @@ impl Applet {
     ) -> usize {
         self.prepare(w, p);
         self.response.len()
-    }
-    pub fn read(
-        &mut self,
-        offset: usize,
-        output: &mut [u8],
-        w: &mut SessionWorkspace,
-        p: &mut Platform<'_, impl crate::platform_api::Backends>,
-    ) -> Result<(), Sw> {
-        self.read_payload(offset, output, w, p)
     }
     pub fn read_apdu(
         &mut self,
@@ -111,7 +153,7 @@ impl Applet {
         self.read(offset, &mut output[..n], w, p)?;
         Ok(n)
     }
-    fn read_payload(
+    pub fn read(
         &mut self,
         offset: usize,
         output: &mut [u8],
@@ -124,7 +166,7 @@ impl Applet {
             };
             stream.read(offset, output, p)
         } else {
-            self.response.read(w, offset, output, p.storage, p.memory)
+            self.response.read(w, offset, output, p.storage)
         }
     }
     fn prepare(
@@ -152,7 +194,7 @@ impl Applet {
         {
             self.close(w, p);
             w.wipe_active(p.memory);
-            self.session.reset(p.memory);
+            self.session.revoke(p);
             self.response = Response::Error(error);
         } else if self.session.assertion.remaining != 0 {
             // Signing time is not client inactivity. Leave token clocks untouched.

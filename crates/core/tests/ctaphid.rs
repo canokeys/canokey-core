@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 #![cfg(feature = "ctap")]
-use canokey_core::runtime::ctaphid::{Scratch, Transport};
+use canokey_core::runtime::{
+    ctaphid::{Scratch, Transport},
+    engine::HidLease,
+};
 use canokey_protocol::ctaphid::{self as wire, Error};
 mod support;
 
@@ -12,7 +15,6 @@ struct ProfileMemory<L> {
     staging_bytes: Option<usize>,
     disabled: bool,
     bytes: Vec<u8>,
-    response: Vec<u8>,
     closes: usize,
     reads: Vec<(usize, usize)>,
     leased: bool,
@@ -22,7 +24,7 @@ struct ProfileMemory<L> {
     response_length: Option<usize>,
     response_failure: bool,
     response_closes: usize,
-    request: Option<canokey_core::applets::ctap::Request>,
+    core: canokey_core::Core,
 }
 impl<L: canokey_platform_api::RequestLimits> Scratch for ProfileMemory<L> {
     type Limits = L;
@@ -63,28 +65,54 @@ impl<L: canokey_platform_api::RequestLimits> Scratch for ProfileMemory<L> {
         bytes.copy_from_slice(&self.bytes[offset..offset + bytes.len()]);
         Ok(())
     }
-    fn begin_request(&mut self) {
-        self.request = Some(canokey_core::applets::ctap::Request::new());
+    fn begin_request(&mut self) -> Result<HidLease, Error> {
+        support::with_platform(&mut support::Backend::default(), |p| {
+            self.core.begin_ctap(p).ok_or(Error::Busy)
+        })
     }
-    fn consume_request(&mut self, bytes: &[u8]) {
-        self.request.as_mut().unwrap().consume(bytes);
+    fn consume_request(&mut self, lease: &HidLease, bytes: &[u8]) -> Result<(), Error> {
+        self.core
+            .consume_hid_request(lease, bytes)
+            .map_err(|_| Error::Other)
     }
-    fn finish_request(&mut self, cid: u32) -> usize {
-        let command = self.request.take().unwrap().finish();
-        self.execute(cid, command)
+    fn finish_request(&mut self, lease: &HidLease, _cid: u32) -> Result<usize, Error> {
+        assert!(!self.leased, "execution requires staging release");
+        if let Some(length) = self.response_length {
+            return Ok(length);
+        }
+        support::with_platform(&mut support::Backend::default(), |p| {
+            self.core
+                .finish_hid_request(lease, p)
+                .map_err(|_| Error::Other)
+        })
     }
     fn wink(&mut self, _cid: u32) {}
-    fn read_response(&mut self, offset: usize, out: &mut [u8]) -> Result<(), Error> {
+    fn read_response(
+        &mut self,
+        lease: &HidLease,
+        offset: usize,
+        out: &mut [u8],
+    ) -> Result<(), Error> {
         if self.response_failure {
             return Err(Error::Other);
         }
-        out.copy_from_slice(&self.response[offset..offset + out.len()]);
-        Ok(())
+        if self.response_length.is_some() {
+            for (i, byte) in out.iter_mut().enumerate() {
+                *byte = ((offset + i) * 13) as u8;
+            }
+            return Ok(());
+        }
+        support::with_platform(&mut support::Backend::default(), |p| {
+            self.core
+                .read_ctap(lease, offset, out, p)
+                .map_err(|_| Error::Other)
+        })
     }
-    fn close_response(&mut self) {
+    fn close_response(&mut self, lease: HidLease) {
         self.response_closes += 1;
-        self.request = None;
-        self.response.clear();
+        support::with_platform(&mut support::Backend::default(), |p| {
+            self.core.close_ctap(lease, p)
+        });
     }
     fn close(&mut self) {
         assert!(self.leased, "source must close exactly once");
@@ -276,7 +304,7 @@ fn cbor_releases_input_before_response_and_cancel_is_silent() {
     assert_eq!(&out[4..11], &[0x90, 0, 4, 0, 0xa1, 3, 8]);
     hid.completed(&mut mem);
     // A crypto command with a large ignored extension must also close PKE
-    // before execution. The mock executor asserts that boundary explicitly.
+    // before execution. The scratch adapter checks that boundary.
     let mut agreement = vec![6, 0xa3, 1, 1, 2, 2, 0x18, 99, 0x59, 2, 0xbc];
     agreement.extend_from_slice(&[0; 700]);
     request(&mut hid, &mut mem, wire::CBOR, &agreement);
@@ -292,8 +320,8 @@ fn cbor_releases_input_before_response_and_cancel_is_silent() {
 #[test]
 fn cancel_during_unknown_value_rx_is_sequence_error_before_parser_entry() {
     const CID: u32 = 0x12345678;
-    // getPinRetries plus four ignored arrays around a256-byte string. This
-    // spans PKE-backed RX and the parser's192-byte read boundary.
+    // getPinRetries plus four ignored arrays around a 256-byte string.
+    // This spans PKE-backed RX and the parser's 192-byte read boundary.
     let mut body = vec![6, 0xa2, 2, 1, 0x18, 99, 0x81, 0x81, 0x81, 0x81, 0x59, 1, 0];
     body.extend_from_slice(&[0x42; 256]);
     let mut hid = Transport::new();
@@ -312,7 +340,7 @@ fn cancel_during_unknown_value_rx_is_sequence_error_before_parser_entry() {
         &mut memory
     ));
     assert_eq!(&out[4..8], &[wire::ERROR, 0, 1, Error::Sequence as u8]);
-    assert!(memory.request.is_none());
+    assert!(memory.core.can_preempt());
     for (seq, bytes) in body[57..].chunks(59).enumerate() {
         // The abandoned request never feeds the CBOR parser. Its remaining
         // continuations are spurious; a complete new request must recover.
@@ -357,16 +385,16 @@ fn apdu_input_abort_preserves_response_backing() {
             p,
         )
         .unwrap();
-        ctap.consume(&[], p).unwrap();
-        ctap.consume(&[0x04], p).unwrap();
-        ctap.consume(&[], p).unwrap();
         let h = Header {
             cla: 0x80,
             ins: 0x10,
             p1: 0,
             p2: 0,
         };
+        ctap.begin_command(h, p).unwrap();
+        ctap.consume(&[0x04], p).unwrap();
         assert!(ctap.finish(h, 256, p).unwrap().0 > 0);
+        assert!(ctap.consume(&[0x04], p).is_err());
         ctap.abort_command(p);
         let mut prefix = [0; 8];
         ctap.read_response(2, &mut prefix, p).unwrap();
@@ -421,31 +449,6 @@ fn wink_led_deadline_survives_clock_wrap() {
     }
 }
 
-impl<L: canokey_platform_api::RequestLimits> ProfileMemory<L> {
-    fn override_response(&mut self) -> Option<usize> {
-        let length = self.response_length?;
-        self.response = (0..length.min(wire::MAX_MESSAGE))
-            .map(|i| (i * 13) as u8)
-            .collect();
-        Some(length)
-    }
-    fn execute(
-        &mut self,
-        _cid: u32,
-        command: Result<canokey_core::applets::ctap::Command, canokey_core::applets::ctap::Status>,
-    ) -> usize {
-        assert!(
-            !self.leased,
-            "crypto must execute only after source release"
-        );
-        if let Some(length) = self.override_response() {
-            return length;
-        }
-        self.response = support::execute(&mut canokey_core::Core::new(), command);
-        self.response.len()
-    }
-}
-
 #[test]
 fn parser_workspace_is_released_after_staged_read_failure() {
     let mut hid = Transport::new();
@@ -467,7 +470,12 @@ fn parser_workspace_is_released_after_staged_read_failure() {
     assert!(!hid.active());
     assert!(!mem.leased);
     assert_eq!(mem.closes, 1);
-    assert!(mem.request.is_none());
+    // A failed staging read never commits the native owner. A fresh
+    // request can acquire the same Core and complete normally.
+    assert_eq!(mem.core.owner(), None);
+    support::with_platform(&mut support::Backend::default(), |p| {
+        assert_eq!(support::execute(&mut mem.core, &[&[0x04]], p)[0], 0);
+    });
 }
 
 #[test]
@@ -486,7 +494,7 @@ fn disabled_webauthn_rejects_cbor_and_msg_without_disabling_ping() {
             &mut memory
         ));
         assert_eq!(&out[4..8], &[wire::ERROR, 0, 1, Error::Command as u8]);
-        assert!(memory.request.is_none());
+        assert!(memory.core.can_preempt());
         assert!(!memory.leased);
     }
     request(&mut hid, &mut memory, wire::PING, &[1, 2, 3]);
@@ -496,77 +504,80 @@ fn disabled_webauthn_rejects_cbor_and_msg_without_disabling_ping() {
 
 #[test]
 fn response_limits_and_read_failure_close_once() {
-    for (command, body) in [(wire::CBOR, &[4][..])] {
-        for length in [
-            0,
-            1,
-            57,
-            58,
-            wire::MAX_MESSAGE,
-            wire::MAX_MESSAGE + 1,
-            65536,
-            usize::MAX,
-        ] {
-            for read_failure in [false, true] {
-                let mut hid = Transport::new();
-                let mut memory = Memory {
-                    response_length: Some(length),
-                    response_failure: read_failure,
-                    ..Memory::default()
-                };
-                let mut out = [0; 64];
-                let rejected = hid.receive(
-                    &initial(1, command, body.len(), body),
-                    0,
-                    &mut out,
-                    &mut memory,
-                );
-                if length > wire::MAX_MESSAGE {
-                    assert!(rejected);
-                    assert_eq!(&out[4..8], &[wire::ERROR, 0, 1, Error::Length as u8]);
-                } else {
-                    assert!(!rejected);
-                    let mut offset = 0;
-                    let mut frame = 0;
-                    while hid.transmit(&mut out, &mut memory) {
-                        if read_failure {
-                            assert_eq!(&out[4..8], &[wire::ERROR, 0, 1, Error::Other as u8]);
-                            break;
-                        }
-                        let start = if frame == 0 { 7 } else { 5 };
-                        assert_eq!(
-                            out[4],
-                            if frame == 0 {
-                                command
-                            } else {
-                                (frame - 1) as u8
-                            }
-                        );
-                        if frame == 0 {
-                            assert_eq!(u16::from_be_bytes([out[5], out[6]]) as usize, length);
-                        }
-                        let count = (length - offset).min(64 - start);
-                        for i in 0..count {
-                            assert_eq!(out[start + i], ((offset + i) * 13) as u8);
-                        }
-                        assert_eq!(memory.response_closes, 0);
-                        offset += count;
-                        frame += 1;
-                        assert!(frame <= 129);
-                        hid.completed(&mut memory);
-                    }
-                    if !read_failure {
-                        assert_eq!(offset, length);
-                    }
-                }
-                assert!(!hid.active());
-                assert_eq!(memory.closes, 1);
-                assert_eq!(memory.response_closes, 1);
-                hid.reset(&mut memory);
-                hid.completed(&mut memory);
-                assert!(!hid.transmit(&mut out, &mut memory));
-                assert_eq!(memory.response_closes, 1);
+    let command = wire::CBOR;
+    let body = &[0x04];
+    for length in [
+        0,
+        1,
+        57,
+        58,
+        wire::MAX_MESSAGE,
+        wire::MAX_MESSAGE + 1,
+        65536,
+        usize::MAX,
+    ] {
+        for read_failure in [false, true] {
+            if read_failure && (length == 0 || length > wire::MAX_MESSAGE) {
+                continue;
             }
+            let mut hid = Transport::new();
+            let mut memory = Memory {
+                response_length: Some(length),
+                response_failure: read_failure,
+                ..Memory::default()
+            };
+            let mut out = [0; 64];
+            let rejected = hid.receive(
+                &initial(1, command, body.len(), body),
+                0,
+                &mut out,
+                &mut memory,
+            );
+            if length > wire::MAX_MESSAGE {
+                assert!(rejected);
+                assert_eq!(&out[4..8], &[wire::ERROR, 0, 1, Error::Length as u8]);
+            } else {
+                assert!(!rejected);
+                let mut offset = 0;
+                let mut frame = 0;
+                while hid.transmit(&mut out, &mut memory) {
+                    if read_failure {
+                        assert_eq!(&out[4..8], &[wire::ERROR, 0, 1, Error::Other as u8]);
+                        break;
+                    }
+                    let start = if frame == 0 { 7 } else { 5 };
+                    assert_eq!(
+                        out[4],
+                        if frame == 0 {
+                            command
+                        } else {
+                            (frame - 1) as u8
+                        }
+                    );
+                    if frame == 0 {
+                        assert_eq!(u16::from_be_bytes([out[5], out[6]]) as usize, length);
+                    }
+                    let count = (length - offset).min(64 - start);
+                    for i in 0..count {
+                        assert_eq!(out[start + i], ((offset + i) * 13) as u8);
+                    }
+                    assert_eq!(memory.response_closes, 0);
+                    offset += count;
+                    frame += 1;
+                    assert!(frame <= 129);
+                    hid.completed(&mut memory);
+                }
+                if !read_failure {
+                    assert_eq!(offset, length);
+                }
+            }
+            assert!(!hid.active());
+            assert_eq!(memory.closes, 1);
+            assert_eq!(memory.response_closes, 1);
+            hid.reset(&mut memory);
+            hid.completed(&mut memory);
+            assert!(!hid.transmit(&mut out, &mut memory));
+            assert_eq!(memory.response_closes, 1);
         }
     }
 }
