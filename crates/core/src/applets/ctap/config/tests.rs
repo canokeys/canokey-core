@@ -530,7 +530,6 @@ fn token_authorization_refresh_and_expiry_follow_successful_uses_across_wrap() {
                 let mut session = Session::new();
                 session.pin.with_token_secret_mut(|secret| secret.fill(7));
                 session.pin.start_token(pin::PERMISSION_CONFIG, start);
-                session.pin.mark_token_used(start);
                 session.pin.bind_token_rp(Some([0x5a; 32]));
                 let mut store = Backend::default();
                 let mut crypto = Backend {

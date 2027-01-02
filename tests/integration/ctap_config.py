@@ -5,7 +5,7 @@ import argparse
 import hashlib
 from fido2 import cbor
 from fido2.ctap2.base import AuthenticatorData
-from fido2.ctap2.pin import PinProtocolV1, PinProtocolV2
+from fido2.ctap2.pin import PinProtocolV1
 from card_test import Card, connection
 from ctap_fixture import (ATTESTATION_KEY_BYTES, provision, mixed_management, verify_credential,
                           RFC9864_ALGORITHMS, DEFAULT_SM2_ALGORITHM)
@@ -385,62 +385,10 @@ def registration_publication(wire, algorithm):
     print(f"CTAP registration publication {algorithm}: 6 material failures, {len(card.checks)} checks passed")
 
 
-def legacy_token_rp_binding(wire):
-    card = Card(wire)
-    verify_attestation = provision(card)
-    card.cmd("fido", 0xa4, 4, data=bytes.fromhex("f043414e4f464944"))
-    def call(command, params=None, status=0):
-        data = bytes([command]) + (cbor.encode(params) if params is not None else b"")
-        output = card.cmd("ctap", 0x10, cla=0x80, data=data)
-        assert output[0] == status, (command, output.hex(), status)
-        return cbor.decode(output[1:]) if len(output) > 1 else {}
-
-    challenge = hashlib.sha256(b"legacy token RP binding").digest()
-    user = {"id": b"legacy", "name": "legacy@example.com"}
-    credentials = {}
-    for rp in ("rp-a.example", "rp-b.example", "rp-c.example"):
-        result = call(1, {1: challenge, 2: {"id": rp}, 3: user,
-                          4: [{"type": "public-key", "alg": -7}], 6: {"credProtect": 3}})
-        verify_attestation(result, challenge)
-        auth = AuthenticatorData(result[2])
-        credentials[rp] = ({"id": auth.credential_data.credential_id, "type": "public-key"},
-                           auth.credential_data.public_key)
-
-    for protocol in (PinProtocolV1(), PinProtocolV2()):
-        version = protocol.VERSION
-        public, secret = protocol.encapsulate(call(6, {1: version, 2: 2})[1])
-        if version == 1:
-            encrypted = protocol.encrypt(secret, b"12345678".ljust(64, b"\0"))
-            call(6, {1: version, 2: 3, 3: public, 4: protocol.authenticate(secret, encrypted), 5: encrypted})
-        hashed = protocol.encrypt(secret, hashlib.sha256(b"12345678").digest()[:16])
-
-        token = protocol.decrypt(secret, call(6, {1: version, 2: 5, 3: public, 6: hashed})[2])
-        for index, (rp, (handle, key)) in enumerate(credentials.items()):
-            params = {1: rp, 2: challenge, 3: [handle], 5: {"up": False},
-                      6: protocol.authenticate(token, challenge), 7: version}
-            answer = call(2, params, 0x33 if index > 0 else 0)
-            if index == 0:
-                auth = AuthenticatorData(answer[2])
-                assert auth.is_user_verified() and not auth.is_user_present()
-                key.verify(answer[2] + challenge, answer[3])
-        wire.command("POLL 30000")
-        call(2, params, 0x33)
-
-        token = protocol.decrypt(secret, call(6, {1: version, 2: 5, 3: public, 6: hashed})[2])
-        params = {1: "rp-a.example", 2: challenge, 3: [credentials["rp-a.example"][0]],
-                  5: {"up": False}, 7: version}
-        call(2, params | {6: protocol.authenticate(token, b"wrong message")}, 0x33)
-        answer = call(2, params | {6: protocol.authenticate(token, challenge)})
-        assert AuthenticatorData(answer[2]).is_user_verified()
-    print(f"Legacy token RP binding: {len(card.checks)} checks passed")
-
-
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--host", required=True)
     args = parser.parse_args()
-    with connection(args.host) as wire:
-        legacy_token_rp_binding(wire)
     with connection(args.host) as wire:
         run(wire)
     for algorithm in [-7, -8, -35, -49, -48, -50]:

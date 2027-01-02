@@ -363,6 +363,15 @@ def run(wire):
     assert AuthenticatorData(payment_answer[2]).extensions == {"thirdPartyPayment": True}
     payment_auth.credential_data.public_key.verify(payment_answer[2]+assertion_hash, payment_answer[3])
 
+    def protected_credential(origin):
+        result = call(1, make_options | {2: {"id": origin}, 6: {"credProtect": 3}})
+        verify_attestation(result, client_hash)
+        credential = AuthenticatorData(result[2]).credential_data
+        return {"id": credential.credential_id, "type": "public-key"}, credential.public_key
+
+    protected, protected_key = protected_credential(rp)
+    other_rp = "other.example"
+    other, _ = protected_credential(other_rp)
     pin = b"12345678"
     for protocol in [PinProtocolV1(), PinProtocolV2()]:
         version = protocol.VERSION
@@ -373,6 +382,25 @@ def run(wire):
             call(6, {1: version, 2: 3, 3: public, 4: protocol.authenticate(secret, encrypted), 5: encrypted})
         check_pin_probe(True)
         hashed = protocol.encrypt(secret, hashlib.sha256(pin).digest()[:16])
+
+        # A bad MAC for another RP must leave the legacy token unbound.
+        legacy = protocol.decrypt(secret, call(6, {1: version, 2: 5, 3: public, 6: hashed})[2])
+        bound = {1: rp, 2: assertion_hash, 3: [protected], 5: {"up": False},
+                 6: protocol.authenticate(legacy, assertion_hash), 7: version}
+        cross_rp = bound | {1: other_rp, 3: [other]}
+        call(2, cross_rp | {6: protocol.authenticate(legacy, client_hash)}, 0x33)
+        silent = call(2, bound)
+        protected_key.verify(silent[2] + assertion_hash, silent[3])
+        flags = AuthenticatorData(silent[2])
+        assert flags.is_user_verified() and not flags.is_user_present()
+        call(2, cross_rp, 0x33)
+        call(2, bound)
+        # A rejected request halfway through the idle window must not extend it.
+        wire.command(f"POLL {USB_TOKEN_IDLE_MS // 2}")
+        call(2, cross_rp, 0x33)
+        wire.command(f"POLL {USB_TOKEN_IDLE_MS // 2}")
+        call(2, bound, 0x33)
+
         token = protocol.decrypt(secret, call(6, {1: version, 2: 9, 3: public, 6: hashed, 9: 0x22, 10: rp})[2])
         params = {1: rp, 2: assertion_hash, 3: [descriptor], 6: protocol.authenticate(token, assertion_hash), 7: version}
         call(2, params | {1: "wrong.example"}, 0x33) # token RP mismatch, not credential lookup
